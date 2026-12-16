@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getVersion } from '@tauri-apps/api/app'
-  import { api, errText } from './api'
+  import { api, errText, formatBytes, progressText, type Settings } from './api'
   import Btn from './Btn.svelte'
   import Icon from './Icon.svelte'
+  import JobStatus from './JobStatus.svelte'
   import { COMPONENTS, LICENSE_URL, NOTICES_URL, REPO_URL } from './licences'
+  import { updater } from './update.svelte'
 
-  let { onError }: { onError: (msg: string) => void } = $props()
+  let { settings = $bindable(), onError }: { settings: Settings | null; onError: (msg: string) => void } = $props()
 
   let version = $state('')
   onMount(() => {
@@ -52,6 +54,52 @@
       <li><Icon name="link" /><a href={REPO_URL} title="Open the project on GitHub in your browser">Project on GitHub</a></li>
       <li><Icon name="file" /><a href={LICENSE_URL} title="Open the MIT License text on GitHub in your browser">MIT License</a></li>
     </ul>
+  </div>
+  <div class="card">
+    <div class="card-h">
+      <h2>Updates</h2>
+      <Btn
+        icon="refresh"
+        label={updater.checking ? 'Checking…' : 'Check for updates'}
+        class="ghost sm"
+        title="Ask GitHub whether a newer Talkerbox release exists (sends no personal data)"
+        disabled={updater.checking || updater.job.busy}
+        onclick={updater.check}
+      />
+    </div>
+    {#if updater.info}
+      <p class="help">
+        Talkerbox {updater.info.version} is available ({formatBytes(updater.info.size)}). Updating downloads the installer
+        from GitHub, closes Talkerbox, installs the new version and starts it again. Your settings and downloaded models stay.
+      </p>
+      <div class="acts">
+        {#if updater.job.busy}
+          <Btn icon="x" label="Cancel" class="ghost sm" onclick={() => updater.job.cancel()} />
+        {:else}
+          <Btn icon="download" label="Update now" title="Download the new version, install it and restart Talkerbox" onclick={updater.install} />
+          <Btn icon="link" label="Release notes" class="ghost sm" onclick={updater.notes} />
+        {/if}
+      </div>
+      <JobStatus job={updater.job} text={progressText(updater.job.progress)} />
+    {:else if updater.error}
+      <p class="err-text" role="alert">{updater.error}</p>
+    {:else if updater.checked}
+      <p class="ok-text">Talkerbox {version} is up to date.</p>
+    {:else}
+      <p class="help">Compares your version with the newest release on GitHub. Nothing is downloaded until you click Update now.</p>
+    {/if}
+    {#if settings}
+      <button
+        type="button"
+        class="switch"
+        role="switch"
+        aria-checked={settings.checkUpdates}
+        aria-label="Check for updates when Talkerbox starts"
+        title={settings.checkUpdates ? 'Talkerbox asks GitHub once when it opens; click to turn this off' : 'Click to have Talkerbox look for updates when it opens'}
+        onclick={() => settings && (settings.checkUpdates = !settings.checkUpdates)}
+        ><span class="track"></span><span class="swl">Check for updates at startup</span></button
+      >
+    {/if}
   </div>
   <div class="card">
     <div class="card-h">

@@ -18,6 +18,7 @@ mod term;
 mod testsrv;
 mod tinyvoca;
 mod tts;
+mod updater;
 
 use config::{Settings, TtsEngine};
 use ollama::{ChatMessage, ModelInfo};
@@ -1449,6 +1450,8 @@ pub fn run() {
             rig::avatar_save_fill,
             links::open_link,
             links::open_notices,
+            updater::check_update,
+            updater::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Talkerbox");

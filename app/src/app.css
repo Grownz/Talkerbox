@@ -733,6 +733,13 @@ svg.flag {
 .banner.warn > .i {
   color: var(--busy);
 }
+.banner.info {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok-fill) 40%, transparent);
+}
+.banner.info > .i {
+  color: var(--ok);
+}
 .banner.err {
   background: var(--err-soft);
   border-color: color-mix(in srgb, var(--err-fill) 40%, transparent);

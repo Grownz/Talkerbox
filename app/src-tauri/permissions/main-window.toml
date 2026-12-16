@@ -81,4 +81,6 @@ permissions = [
   "allow-avatar-save-fill",
   "allow-open-link",
   "allow-open-notices",
+  "allow-check-update",
+  "allow-install-update",
 ]

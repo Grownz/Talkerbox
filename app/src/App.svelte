@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize, type Window } from '@tauri-apps/api/window'
-  import { api, errText, type OllamaStatus, type Settings } from './lib/api'
+  import { api, errText, progressText, type OllamaStatus, type Settings } from './lib/api'
   import { avatar, docked, puppetRetransparent, sendToPuppet, undock, watchPuppet, type AvatarOptions } from './lib/avatar.svelte'
   import About from './lib/About.svelte'
+  import { updater } from './lib/update.svelte'
+  import JobStatus from './lib/JobStatus.svelte'
   import AvatarCard from './lib/AvatarCard.svelte'
   import Btn from './lib/Btn.svelte'
   import Chat from './lib/Chat.svelte'
@@ -107,6 +109,7 @@
     ;(async () => {
       settings = await api.getSettings()
       avatar.docked = settings.avatarDocked
+      if (settings.checkUpdates) updater.check()
       await refresh()
       if (status && !status.running) {
         if (!status.exe) showPathDialog = true
@@ -312,6 +315,25 @@
       </div>
     {/if}
 
+    {#if updater.info && !updater.dismissed}
+      <div class="banners">
+        <div class="banner info" role="status">
+          <Icon name="download" />
+          <div class="body">
+            Talkerbox {updater.info.version} is available (you have {updater.current}).
+            <JobStatus job={updater.job} text={progressText(updater.job.progress)} />
+          </div>
+          {#if !updater.job.busy}
+            <button type="button" class="ghost sm" title="Open the release notes in your browser" onclick={updater.notes}>Release notes</button>
+            <button type="button" class="ghost sm" title="Hide this notice until the next start" onclick={() => (updater.dismissed = true)}>Later</button>
+            <button type="button" class="sm" title="Download the new version, install it and restart Talkerbox" onclick={updater.install}>Update now</button>
+          {:else}
+            <button type="button" class="ghost sm" onclick={() => updater.job.cancel()}>Cancel</button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
     {#if settings}
       <section class="view" hidden={view !== 'chat'} aria-label="Chat">
         <Chat bind:settings running={!!status?.running} {modelsVersion} />
@@ -382,7 +404,7 @@
     </section>
 
     <section class="view page" hidden={view !== 'about'} aria-label="About and licences">
-      <About onError={(m) => (error = m)} />
+      <About bind:settings onError={(m) => (error = m)} />
     </section>
   </div>
 </div>

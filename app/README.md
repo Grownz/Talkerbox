@@ -34,6 +34,17 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   folder (`open_notices`, fixed path in the resource dir) and falls back to the copy on GitHub when it is missing (dev
   runs). Links open in the default browser through `open_link`, which only accepts https URLs to an allow-listed host
   (`src-tauri/src/links.rs`; a Rust test checks every link in `licences.ts` and `About.svelte` against it).
+- **Updates** (`src-tauri/src/updater.rs`, `src/lib/update.svelte.ts`, notice in `App.svelte`, card on the About page): at
+  startup (setting `checkUpdates`, default on) and on "Check for updates" the backend asks
+  `api.github.com/repos/Grownz/Talkerbox/releases/latest` and compares the tag with its own version (numeric `x.y.z`;
+  drafts and pre-releases never count). A newer release shows a notice with "Update now", "Later" and "Release notes".
+  `install_update` fetches the release again (the webview supplies no URL or path), accepts only this repository's
+  `releases/download/<tag>/Talkerbox_<version>_x64-setup.exe`, downloads it to `updates` in the app data dir with the
+  SHA-256 GitHub reports as the asset `digest` (no digest, no update), starts it detached with `/P /R /UPDATE` (Tauri's NSIS
+  switches: progress window only, restart the app afterwards, keep user data) and exits. There is no signature file, so
+  this protects against corrupt or swapped downloads, not against a compromised GitHub account. The check errors of
+  the startup check stay silent; the About card shows them. Release process: the installer must be uploaded as
+  `Talkerbox_<version>_x64-setup.exe` to a normal (non-pre-release, non-draft) release.
 - **Light/dark mode**: follows the Windows setting by default. The sun/moon switch at the bottom of the sidebar
   overrides it; the choice is kept in the webview's localStorage.
 - **Chat**: streamed replies (`/api/chat`), model picker (`/api/tags`), history kept in memory, stop button.

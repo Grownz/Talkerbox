@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
+### Added
+- **Updates**: Talkerbox checks GitHub for a newer release when it starts (switch it off on the About page) and when you
+  click "Check for updates". A newer version shows a notice with "Update now": the installer is downloaded, checked
+  against the SHA-256 GitHub reports, started, and Talkerbox restarts with the new version. The installer is not
+  code-signed.
+
 ## [0.7.1] - 2026-12-16
 
 ### Added
@@ -260,7 +268,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Grownz/Talkerbox/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Grownz/Talkerbox/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Grownz/Talkerbox/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Grownz/Talkerbox/compare/v0.6.1...v0.6.2

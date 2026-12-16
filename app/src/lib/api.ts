@@ -31,6 +31,8 @@ export interface Settings {
   avatarDocked: boolean
   /** System prompt per Ollama model id (chat header button). */
   systemPrompts: Record<string, SystemPromptChoice>
+  /** Ask GitHub for a newer release when the app opens. */
+  checkUpdates: boolean
 }
 
 export interface InputDevice {
@@ -107,6 +109,15 @@ export interface ChatResult {
 export interface LogLine {
   seq: number
   line: string
+}
+
+/** A newer GitHub release than the running app. */
+export interface UpdateInfo {
+  version: string
+  /** The release page (release notes). */
+  pageUrl: string
+  /** Installer size in bytes. */
+  size: number
 }
 
 export interface Progress {
@@ -217,6 +228,10 @@ export const api = {
   setTinyvocaDir: (path: string | null) => invoke<TtsStatus>('set_tinyvoca_dir', { path }),
   deleteTinyvocaFiles: () => invoke<TtsStatus>('delete_tinyvoca_files'),
   /** Downloads the missing TinyVoca files; true if cancelled. */
+  checkUpdate: () => invoke<UpdateInfo | null>('check_update'),
+  /** Downloads the installer, starts it and quits the app; true if cancelled. */
+  installUpdate: (id: string, onProgress: (p: Progress) => void) =>
+    invoke<boolean>('install_update', { id, onProgress: channel(onProgress) }),
   downloadTinyvoca: (id: string, onProgress: (p: Progress) => void) =>
     invoke<boolean>('download_tinyvoca', { id, onProgress: channel(onProgress) }),
   ttsStart: () => invoke<TtsStatus>('tts_start'),

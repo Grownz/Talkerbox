@@ -5,7 +5,7 @@ A Windows desktop chatbot that talks back. Talkerbox chats with a language model
 or [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German) speech engine, listens to your voice, and can show a talking avatar made from your own picture. Everything runs on
 your computer; after the one-time model downloads it works offline.
 
-> Status: early release (0.7.1). The installer is not code-signed, so Windows SmartScreen warns on first start.
+> Status: early release (0.8.0). The installer is not code-signed, so Windows SmartScreen warns on first start.
 
 [Changelog](CHANGELOG.md) · [Developer documentation](app/README.md) · [TTS sidecar](tts-sidecar/README.md) ·
 [Security](SECURITY.md) · [MIT licence](LICENSE)
@@ -26,6 +26,7 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
   and gestures while it speaks; on a normal, green-screen or transparent background, or docked into the sidebar.
 - **Editors for the avatar**: cut the figure out (with one-click "Smart select"), mark eyes, mouth, lips, arms and
   legs, and preview the animation.
+- **Updates**: Talkerbox tells you when a newer release is on GitHub and updates itself on one click (About page).
 - **Light and dark mode**, a sidebar that collapses to an icon rail, works down to 720 x 520.
 - **Private by design**: no account, no cloud, no telemetry. Models are downloaded only when you ask for them and
   can be removed again.
@@ -124,7 +125,9 @@ Settings are stored in `%APPDATA%\com.talkerbox.app\settings.json`.
 ### Privacy
 All processing happens on your computer: the language model in your Ollama, speech in the bundled Kokoro or
 Kartoffel TinyVoca engine, speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes online to download files you ask for
-(each Smart select and Kartoffel TinyVoca file is checked against a fixed checksum). Microphone audio is never written to disk.
+(each Smart select and Kartoffel TinyVoca file is checked against a fixed checksum) and, once at startup, to ask GitHub whether
+a newer release exists (no personal data is sent; switch it off on the About page). An update is only downloaded when you click
+"Update now"; the installer is checked against the SHA-256 that GitHub reports for it, but it is not code-signed. Microphone audio is never written to disk.
 
 ## Install
 
@@ -135,6 +138,8 @@ Kartoffel TinyVoca engine, speech recognition in Vosk, Smart select in ONNX Runt
    signed ("More info" > "Run anyway").
 3. Start Talkerbox, open **Speech**, download the Kokoro voice files (or, for German only, the Kartoffel TinyVoca
    files) and tick "Speak replies" in the chat.
+
+To update later, use **Update now** on the About page (or in the notice at the top), or run the new installer over the old one.
 
 Requirements: Windows 10 or 11 (x64) with the WebView2 runtime (preinstalled on Windows 11). Smart select also needs
 the Microsoft Visual C++ Redistributable (x64), which most PCs already have.

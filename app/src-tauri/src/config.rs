@@ -47,6 +47,8 @@ pub struct Settings {
     pub avatar_on_top: bool,
     /// System prompt per Ollama model id (chat header button); written by the UI, checked by `clean_prompts`.
     pub system_prompts: HashMap<String, SystemPrompt>,
+    /// Ask GitHub for a newer release when the app opens (the only request Talkerbox makes by itself).
+    pub check_updates: bool,
 }
 
 /// One model's system prompt choice. The UI composes the message from it (`src/lib/systemPrompts.ts`).
@@ -103,6 +105,7 @@ impl Default for Settings {
             avatar_docked: false,
             avatar_on_top: false,
             system_prompts: HashMap::new(),
+            check_updates: true,
         }
     }
 }
@@ -346,6 +349,20 @@ mod tests {
 
     fn prompt(template: Option<&str>, text: &str) -> SystemPrompt {
         SystemPrompt { template: template.map(Into::into), text: text.into() }
+    }
+
+    #[test]
+    fn update_check_defaults_on_and_is_a_ui_setting() {
+        let d = dir("updates");
+        let f = d.join("settings.json");
+        assert!(load_from(&f).check_updates, "new and old settings files check for updates");
+        std::fs::write(&f, br#"{"lastModel":"m"}"#).unwrap();
+        assert!(load_from(&f).check_updates);
+        let mut s = Settings::default();
+        let ui = Settings { check_updates: false, ..Settings::default() };
+        from_ui(&mut s, ui);
+        assert!(!s.check_updates);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
