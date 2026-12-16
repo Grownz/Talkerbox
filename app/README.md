@@ -37,6 +37,18 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
 - **Light/dark mode**: follows the Windows setting by default. The sun/moon switch at the bottom of the sidebar
   overrides it; the choice is kept in the webview's localStorage.
 - **Chat**: streamed replies (`/api/chat`), model picker (`/api/tags`), history kept in memory, stop button.
+- **System prompt per model** (`src/lib/systemPrompts.ts`, `src/lib/SystemPromptDialog.svelte`): the speech-bubble
+  button next to the model picker (a dot when the selected model has one; disabled like the picker without Ollama or
+  a model) opens a dialog with "No template" or one of three templates (`friendly-chat`, `spoken-replies`,
+  `critical-thinker`; the template text is shown read-only) plus optional free text, at most 4000 characters (counter;
+  longer text is refused, never cut). `composeSystem` builds the prompt: template text, a blank line, then the free
+  text; free text alone without a template; nothing at all means no system message. It is composed on every send, so
+  a change applies from the next message on, and passed to `chat` as `system`, never added to the in-memory history
+  or the transcript. The backend (`ollama::chat_body`) puts it first as the only `system` message (system messages in
+  the history are dropped) and rejects prompts over `MAX_SYSTEM_CHARS` (8200 chars). Stored per Ollama model id in
+  `systemPrompts` (`{ template, text }`, a UI-owned setting): `save_settings` rejects texts over 4000 characters,
+  turns unknown template ids into none and drops empty entries; a Rust test keeps the template ids in step with the
+  TypeScript list.
 - **Markdown replies** (`src/lib/markdown.ts`, `src/lib/Reply.svelte`): a cheap check (a line starting with `#`, `-`,
   `*`, `1.`, `>`, a fence or `|...|`, or `**bold**`, `` `code` `` or `[text](url)` anywhere; bounded spans, no
   backtracking blow-up) picks Markdown; otherwise the reply is escaped plain text with its line breaks. Rendering uses
@@ -362,7 +374,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   open elsewhere fails the rename and leaves the model intact; a leftover is deleted on the next status refresh.
 - **Settings** (`settings.json` in the app config dir, `%APPDATA%\com.talkerbox.app`): Ollama path, last model, voice,
   TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background,
-  opacity, window bounds, selected character and whether the avatar is docked.
+  opacity, window bounds, selected character, whether the avatar is docked and the system prompt per model.
 
 Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%\com.talkerbox.app`): `gguf\` (temporary),
 `tts\` (Kokoro files, `voices\`, `packs\` and `tinyvoca\`), `stt\` (speech input models, removable on the Speech page), `sam\` (smart select: `onnxruntime.dll` and the two MobileSAM `.onnx` files, about 64 MB;

@@ -1081,6 +1081,64 @@ svg.flag {
   flex: 0 1 220px;
   min-width: 170px;
 }
+.prompt-btn {
+  position: relative;
+  flex: none;
+}
+/* A system prompt is set for the selected model. */
+.prompt-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--acc);
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+.sp-model {
+  overflow-wrap: anywhere;
+}
+.sp-templates {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-templates legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.sp-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.sp-opt input {
+  margin-top: 3px;
+  accent-color: var(--acc);
+}
+.sp-opt > span {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--fs-sm);
+}
+.sp-preview {
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  resize: vertical;
+}
+.sp-count {
+  align-self: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+.sp-clear {
+  margin-right: auto;
+}
 .vhead .sep {
   width: 1px;
   height: 20px;

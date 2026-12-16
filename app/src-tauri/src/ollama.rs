@@ -246,31 +246,53 @@ struct StreamMessage {
     thinking: String,
 }
 
-/// Streams a reply. `think_off` sends `"think": false`; only pass it for models with the "thinking" capability.
+/// Longest system prompt `chat` accepts, in chars: the UI allows 4000 chars of free text plus the longest template
+/// (under 1000 chars) and a blank line; the rest is margin. Mirrored as `MAX_SYSTEM_CHARS` in `src/lib/systemPrompts.ts`.
+pub const MAX_SYSTEM_CHARS: usize = 8200;
+
+/// The `/api/chat` request body. A non-blank `system` becomes the one and only system message, first in the list;
+/// system messages in `messages` are dropped so it can never be duplicated. Over-long prompts are rejected, not cut.
+fn chat_body(model: &str, system: Option<&str>, messages: &[ChatMessage], think_off: bool) -> Result<Value, String> {
+    let system = system.filter(|s| !s.trim().is_empty());
+    if let Some(n) = system.map(|s| s.chars().count()).filter(|&n| n > MAX_SYSTEM_CHARS) {
+        return Err(format!("The system prompt has {n} characters; at most {MAX_SYSTEM_CHARS} are allowed."));
+    }
+    let sys = system.map(|s| ChatMessage { role: "system".into(), content: s.into() });
+    let all: Vec<&ChatMessage> = sys.iter().chain(messages.iter().filter(|m| m.role != "system")).collect();
+    let mut body = json!({ "model": model, "messages": all, "stream": true });
+    if think_off {
+        body["think"] = json!(false);
+    }
+    Ok(body)
+}
+
+/// Streams a reply. `system` (if not blank) is sent as the first message; `think_off` sends `"think": false`; only
+/// pass it for models with the "thinking" capability.
+#[allow(clippy::too_many_arguments)]
 pub async fn chat(
     http: &reqwest::Client,
     model: &str,
+    system: Option<&str>,
     messages: &[ChatMessage],
     think_off: bool,
     cancel: &Notify,
     on_piece: impl FnMut(Piece) -> Result<(), String>,
 ) -> Result<ChatResult, String> {
-    chat_at(http, BASE, model, messages, think_off, cancel, on_piece).await
+    chat_at(http, BASE, model, system, messages, think_off, cancel, on_piece).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn chat_at(
     http: &reqwest::Client,
     base: &str,
     model: &str,
+    system: Option<&str>,
     messages: &[ChatMessage],
     think_off: bool,
     cancel: &Notify,
     mut on_piece: impl FnMut(Piece) -> Result<(), String>,
 ) -> Result<ChatResult, String> {
-    let mut body = json!({ "model": model, "messages": messages, "stream": true });
-    if think_off {
-        body["think"] = json!(false);
-    }
+    let mut body = chat_body(model, system, messages, think_off)?;
     let mut retried = false;
     let resp = loop {
         let r = tokio::select! {
@@ -476,7 +498,7 @@ mod tests {
         let c = calls.clone();
         let base = serve(responses.len(), move |_| responses[c.fetch_add(1, std::sync::atomic::Ordering::SeqCst)].clone());
         let mut seen = Vec::new();
-        let r = tauri::async_runtime::block_on(chat_at(&reqwest::Client::new(), &base, "m", &[], think_off, &Notify::new(), |p| {
+        let r = tauri::async_runtime::block_on(chat_at(&reqwest::Client::new(), &base, "m", None, &[], think_off, &Notify::new(), |p| {
             seen.push(p);
             Ok(())
         }));
@@ -543,7 +565,7 @@ mod tests {
             let t0 = std::time::Instant::now();
             let (mut first_think, mut first_content) = (None, None);
             let mut kinds = Vec::new();
-            let r = tauri::async_runtime::block_on(chat_at(&reqwest::Client::new(), &base, &model, &msgs, think_off, &Notify::new(), |p| {
+            let r = tauri::async_runtime::block_on(chat_at(&reqwest::Client::new(), &base, &model, None, &msgs, think_off, &Notify::new(), |p| {
                 match &p {
                     Piece::Thinking(_) => first_think = first_think.or(Some(t0.elapsed())),
                     Piece::Content(_) => first_content = first_content.or(Some(t0.elapsed())),
@@ -557,6 +579,47 @@ mod tests {
             assert!(matches!(kinds.last(), Some(Piece::Content(_))));
             assert_eq!(think_off, first_think.is_none(), "{kinds:?}");
         }
+    }
+
+    fn msg(role: &str, content: &str) -> ChatMessage {
+        ChatMessage { role: role.into(), content: content.into() }
+    }
+
+    #[test]
+    fn chat_body_prepends_the_system_prompt_once() {
+        let history = [msg("user", "Hi"), msg("assistant", "Hello"), msg("system", "stale"), msg("user", "Again")];
+        let body = chat_body("m", Some("Be brief."), &history, true).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "model": "m",
+                "messages": [
+                    {"role": "system", "content": "Be brief."},
+                    {"role": "user", "content": "Hi"},
+                    {"role": "assistant", "content": "Hello"},
+                    {"role": "user", "content": "Again"},
+                ],
+                "stream": true,
+                "think": false,
+            })
+        );
+        // No or a blank prompt: no system message at all, and no `think` unless asked.
+        for system in [None, Some(""), Some(" \n ")] {
+            let body = chat_body("m", system, &history[..1], false).unwrap();
+            assert_eq!(body, json!({"model": "m", "messages": [{"role": "user", "content": "Hi"}], "stream": true}));
+        }
+    }
+
+    #[test]
+    fn chat_body_rejects_overlong_system_prompts() {
+        let ok = "\u{e4}".repeat(MAX_SYSTEM_CHARS); // counted in chars, not bytes
+        assert!(chat_body("m", Some(&ok), &[], false).is_ok());
+        let long = format!("{ok}x");
+        let err = chat_body("m", Some(&long), &[], false).unwrap_err();
+        assert_eq!(err, format!("The system prompt has {} characters; at most {MAX_SYSTEM_CHARS} are allowed.", MAX_SYSTEM_CHARS + 1));
+        // Rejected before any request is made (nothing listens on this port).
+        let r = tauri::async_runtime::block_on(chat_at(&reqwest::Client::new(), "http://127.0.0.1:9", "m", Some(&long), &[], false, &Notify::new(), |_| Ok(())));
+        assert_eq!(r.unwrap_err(), err);
     }
 
     #[test]

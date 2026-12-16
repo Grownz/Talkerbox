@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+- **System prompt per model**: a button next to the model picker opens a dialog to choose "No template" or one of
+  three templates (Friendly chat partner, Spoken replies, Critical thinker) and add your own text (up to 4000
+  characters). Each model keeps its own choice; it is sent with every message from the next one on and is not shown
+  in the chat. A dot on the button shows that the selected model has a prompt.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

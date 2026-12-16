@@ -45,6 +45,38 @@ pub struct Settings {
     pub avatar_docked: bool,
     /// The avatar window stays above other windows (its pin button); owned by the backend.
     pub avatar_on_top: bool,
+    /// System prompt per Ollama model id (chat header button); written by the UI, checked by `clean_prompts`.
+    pub system_prompts: HashMap<String, SystemPrompt>,
+}
+
+/// One model's system prompt choice. The UI composes the message from it (`src/lib/systemPrompts.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemPrompt {
+    /// Template id from `SYSTEM_TEMPLATES`, or None.
+    pub template: Option<String>,
+    /// Free text, at most `MAX_PROMPT_CHARS` chars.
+    pub text: String,
+}
+
+/// Template ids the UI offers (`TEMPLATES` in src/lib/systemPrompts.ts; a test keeps both lists in step).
+const SYSTEM_TEMPLATES: [&str; 3] = ["friendly-chat", "spoken-replies", "critical-thinker"];
+/// Most chars of free text in one system prompt (`MAX_PROMPT_CHARS` in the UI, which enforces it too).
+const MAX_PROMPT_CHARS: usize = 4000;
+
+/// Rejects over-long texts (never cuts them), turns unknown template ids into None and drops empty entries.
+fn clean_prompts(prompts: &mut HashMap<String, SystemPrompt>) -> Result<(), String> {
+    for (model, p) in prompts.iter_mut() {
+        let n = p.text.chars().count();
+        if n > MAX_PROMPT_CHARS {
+            return Err(format!("The system prompt for {model} has {n} characters; at most {MAX_PROMPT_CHARS} are allowed."));
+        }
+        if p.template.as_deref().is_some_and(|t| !SYSTEM_TEMPLATES.contains(&t)) {
+            p.template = None;
+        }
+    }
+    prompts.retain(|_, p| p.template.is_some() || !p.text.trim().is_empty());
+    Ok(())
 }
 
 impl Default for Settings {
@@ -70,6 +102,7 @@ impl Default for Settings {
             avatar_active: None,
             avatar_docked: false,
             avatar_on_top: false,
+            system_prompts: HashMap::new(),
         }
     }
 }
@@ -132,7 +165,8 @@ fn keep_bad(path: &Path) -> Result<(), String> {
 }
 
 /// Saves settings coming from the UI. Fields owned by backend commands keep their stored values.
-pub fn save_from_ui(app: &AppHandle, ui: Settings) -> Result<(), String> {
+pub fn save_from_ui(app: &AppHandle, mut ui: Settings) -> Result<(), String> {
+    clean_prompts(&mut ui.system_prompts)?;
     update(app, |s| from_ui(s, ui))
 }
 
@@ -308,6 +342,55 @@ mod tests {
         let s = load_from(&f);
         assert_eq!((s.tts_engine, s.voice.as_deref()), (TtsEngine::Kokoro, Some("m10")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn prompt(template: Option<&str>, text: &str) -> SystemPrompt {
+        SystemPrompt { template: template.map(Into::into), text: text.into() }
+    }
+
+    #[test]
+    fn system_prompts_default_and_round_trip() {
+        let d = dir("prompts");
+        let f = d.join("settings.json");
+        // A settings file from before system prompts existed.
+        std::fs::write(&f, br#"{"lastModel":"m"}"#).unwrap();
+        assert!(load_from(&f).system_prompts.is_empty());
+        let mut ui = Settings::default();
+        ui.system_prompts.insert("m:1b".into(), prompt(Some("spoken-replies"), "Call me Sam."));
+        ui.system_prompts.insert("x".into(), prompt(None, "Only text"));
+        update_at(&f, |s| from_ui(s, ui.clone())).unwrap();
+        assert_eq!(load_from(&f).system_prompts, ui.system_prompts);
+        // A hand-edited entry of the wrong shape falls back alone; the other fields stay.
+        std::fs::write(&f, br#"{"lastModel":"m","systemPrompts":{"m":{"text":5}}}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.last_model.as_deref(), s.system_prompts.len()), (Some("m"), 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clean_prompts_checks_ids_and_length() {
+        let mut p = HashMap::from([
+            ("a".to_string(), prompt(Some("from-a-newer-version"), "keep")),
+            ("b".to_string(), prompt(Some("from-a-newer-version"), " ")),
+            ("c".to_string(), prompt(None, "")),
+            ("d".to_string(), prompt(Some("critical-thinker"), "")),
+            ("e".to_string(), prompt(None, &"\u{e4}".repeat(MAX_PROMPT_CHARS))),
+        ]);
+        clean_prompts(&mut p).unwrap();
+        let mut keys: Vec<_> = p.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["a", "d", "e"]);
+        assert_eq!(p["a"], prompt(None, "keep"));
+        let mut long = HashMap::from([("m".to_string(), prompt(None, &"x".repeat(MAX_PROMPT_CHARS + 1)))]);
+        assert_eq!(clean_prompts(&mut long).unwrap_err(), "The system prompt for m has 4001 characters; at most 4000 are allowed.");
+        assert_eq!(long["m"].text.len(), MAX_PROMPT_CHARS + 1, "never truncated");
+    }
+
+    #[test]
+    fn template_ids_match_the_ui() {
+        let ts = include_str!("../../src/lib/systemPrompts.ts");
+        let ui: Vec<&str> = ts.lines().filter_map(|l| l.trim().strip_prefix("id: '")?.strip_suffix("',")).collect();
+        assert_eq!(ui, SYSTEM_TEMPLATES);
     }
 
     #[test]

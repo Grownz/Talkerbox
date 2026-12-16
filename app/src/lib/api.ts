@@ -2,6 +2,7 @@
 import type { AvatarBg } from './avatar.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { Point, Rig } from './rig'
+import type { SystemPromptChoice } from './systemPrompts'
 import type { VoiceDetail } from './voices'
 
 export interface Settings {
@@ -28,6 +29,8 @@ export interface Settings {
   avatarActive: string | null
   /** The avatar is shown in the sidebar instead of its own window (restored at start). */
   avatarDocked: boolean
+  /** System prompt per Ollama model id (chat header button). */
+  systemPrompts: Record<string, SystemPromptChoice>
 }
 
 export interface InputDevice {
@@ -167,14 +170,28 @@ export const api = {
   /**
    * Streams the answer to `onToken`. Thinking models send their reasoning to `onThinking` first (never part of the
    * answer); `think: false` turns reasoning off for models that support it (default true = the model's default).
+   * `system` (composed by `composeSystem`) is sent as the first message; empty = none.
    */
   chat: (
     id: string,
     model: string,
     messages: ChatMessage[],
     onToken: (t: string) => void,
-    { think = true, onThinking = () => {} }: { think?: boolean; onThinking?: (t: string) => void } = {},
-  ) => invoke<ChatResult>('chat', { id, model, messages, think, onToken: channel(onToken), onThinking: channel(onThinking) }),
+    {
+      think = true,
+      system = '',
+      onThinking = () => {},
+    }: { think?: boolean; system?: string; onThinking?: (t: string) => void } = {},
+  ) =>
+    invoke<ChatResult>('chat', {
+      id,
+      model,
+      messages,
+      system: system || null,
+      think,
+      onToken: channel(onToken),
+      onThinking: channel(onThinking),
+    }),
   ollamaLog: () => invoke<LogLine[]>('ollama_log'),
   ollamaLogClear: () => invoke<void>('ollama_log_clear'),
   cancel: (id: string) => invoke<void>('cancel', { id }),

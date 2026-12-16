@@ -360,13 +360,17 @@ async fn model_capabilities(state: State<'_, AppState>, model: String) -> Res<Ve
 }
 
 /// Streams reply tokens over `on_token` and the model's reasoning (if any) over `on_thinking`. `think: false`
-/// switches reasoning off for models that support it. Resolves with cancellation flag and Ollama's final eval stats.
+/// switches reasoning off for models that support it. `system` (the model's system prompt, composed by the UI) is sent
+/// as the first message; over `ollama::MAX_SYSTEM_CHARS` chars it is rejected. Resolves with cancellation flag and
+/// Ollama's final eval stats.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // command arguments come from the frontend by name
 async fn chat(
     state: State<'_, AppState>,
     id: String,
     model: String,
     messages: Vec<ChatMessage>,
+    system: Option<String>,
     think: bool,
     on_token: Channel<String>,
     on_thinking: Channel<String>,
@@ -375,7 +379,7 @@ async fn chat(
     // Unknown support (lookup failed) counts as none: `think` must not reach models without it.
     let think_off = !think
         && model_capabilities(state.clone(), model.clone()).await.is_ok_and(|c| c.iter().any(|c| c == "thinking"));
-    ollama::chat(&state.http, &model, &messages, think_off, &op.notify, |p| {
+    ollama::chat(&state.http, &model, system.as_deref(), &messages, think_off, &op.notify, |p| {
         match p {
             ollama::Piece::Content(t) => send(&on_token, t),
             ollama::Piece::Thinking(t) => send(&on_thinking, t),

@@ -20,6 +20,8 @@
   import { fit } from './fit'
   import Icon from './Icon.svelte'
   import Reply from './Reply.svelte'
+  import SystemPromptDialog from './SystemPromptDialog.svelte'
+  import { composeSystem, promptLabel, type SystemPromptChoice } from './systemPrompts'
   import VoicePicker from './VoicePicker.svelte'
   import { pickVoice } from './voices'
 
@@ -104,6 +106,37 @@
     )
     return () => (live = false)
   })
+
+  // ---------- system prompt of the selected model ----------
+  let promptOpen = $state(false)
+  let promptBtn: HTMLButtonElement | undefined = $state()
+  const modelName = $derived(models.find((m) => m.name === settings.lastModel)?.displayName ?? settings.lastModel ?? '')
+  const promptChoice = $derived(settings.lastModel ? settings.systemPrompts?.[settings.lastModel] : undefined)
+  const promptName = $derived(promptLabel(promptChoice))
+  const promptTip = $derived(
+    !running
+      ? 'Start Ollama to set a system prompt'
+      : !models.length || !settings.lastModel
+        ? 'Choose a model first to set its system prompt'
+        : promptName
+          ? `System prompt for ${modelName}: ${promptName}`
+          : `Set a system prompt for ${modelName}`,
+  )
+
+  /** Stores (or with null removes) the prompt of the selected model; it applies from the next message on. */
+  function savePrompt(choice: SystemPromptChoice | null) {
+    const model = settings.lastModel
+    if (model) {
+      const { [model]: _old, ...rest } = settings.systemPrompts ?? {}
+      settings.systemPrompts = choice ? { ...rest, [model]: choice } : rest
+    }
+    closePrompt()
+  }
+
+  function closePrompt() {
+    promptOpen = false
+    tick().then(() => promptBtn?.focus())
+  }
 
   async function loadModels() {
     try {
@@ -356,6 +389,14 @@
     const text = (given ?? input).trim()
     const model = settings.lastModel
     if (!text || !model || opId) return
+    // Composed per request, so a changed prompt applies from this message on; never part of `messages`.
+    let system: string
+    try {
+      system = composeSystem(settings.systemPrompts?.[model])
+    } catch (e) {
+      error = errText(e)
+      return
+    }
     if (given === undefined) input = ''
     error = ''
     messages.push({ role: 'user', content: text })
@@ -387,6 +428,7 @@
         },
         {
           think: settings.think,
+          system,
           onThinking: (t) => {
             reply.thinkStart ??= performance.now()
             reply.thinking = (reply.thinking ?? '') + t
@@ -449,6 +491,17 @@
         {#each models as m (m.name)}<option value={m.name} title={m.name}>{m.displayName}</option>{/each}
       </select><Icon name="chev-down" />
     </span>
+    <button
+      type="button"
+      class="icon-only ghost prompt-btn"
+      bind:this={promptBtn}
+      title={promptTip}
+      aria-label={promptTip}
+      aria-haspopup="dialog"
+      disabled={!running || !models.length || !settings.lastModel}
+      onclick={() => (promptOpen = true)}
+      ><Icon name="prompt" />{#if promptName}<span class="prompt-dot" aria-hidden="true"></span>{/if}</button
+    >
     {#if canThink}
       <Btn
         icon="bulb"
@@ -518,6 +571,10 @@
       </div>
     {/if}
   </div>
+{/if}
+
+{#if promptOpen && settings.lastModel}
+  <SystemPromptDialog model={modelName} current={promptChoice} onSave={savePrompt} onClose={closePrompt} />
 {/if}
 
 <div class="scroll" bind:this={log}>
