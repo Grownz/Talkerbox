@@ -1,5 +1,6 @@
 // Kokoro voice ids are '<lang><gender>_<name>' (see hexgrad/Kokoro-82M VOICES.md), e.g. af_heart, bm_george.
 // Language packs add voices whose language comes from the sidecar (espeak-ng code).
+// Kartoffel TinyVoca (German) voice ids are '<f|m|s><2 digits>': female, male, studio/narrator, e.g. m10.
 // Pure module (no asset imports) so it can be unit-tested with `node --test`.
 
 /** espeak-ng language code -> display name and ISO 3166 country code of the flag. */
@@ -86,7 +87,16 @@ export interface VoiceInfo {
 
 const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
+const TINYVOCA_KIND: Record<string, 'female' | 'male' | 'studio'> = { f: 'female', m: 'male', s: 'studio' }
+
 export function voiceInfo(id: string, detail?: VoiceDetail, packName?: string): VoiceInfo {
+  const tv = /^([fms])(\d{2})$/.exec(id)
+  if (tv && detail?.language === 'de' && !detail.pack) {
+    const kind = TINYVOCA_KIND[tv[1]]
+    const gender = kind === 'studio' ? null : kind
+    const name = id.toUpperCase()
+    return { id, language: 'German', group: `German · ${kind}`, country: 'de', gender, name, label: `${name} (${kind})`, fallback: detail.fallback }
+  }
   const m = /^([a-z])([fm])_(.+)$/.exec(id)
   const gender = m ? (m[2] === 'f' ? 'female' : 'male') : null
   const name = m ? m[3].split('_').map(capitalise).join(' ') : id
@@ -122,4 +132,13 @@ export function groupVoices(ids: string[], details: VoiceDetail[] = [], packName
   return [...groups.keys()]
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
     .map((name) => ({ name, country: groups.get(name)![0].country, voices: groups.get(name)! }))
+}
+
+/** Preferred voice when none is chosen or the chosen one is gone (e.g. after switching the engine). */
+export const DEFAULT_VOICES = ['af_heart', 'm10']
+
+/** The stored voice if the engine still offers it, else a default voice, else the first one (null if none). */
+export function pickVoice(voices: string[], current: string | null): string | null {
+  if (current && voices.includes(current)) return current
+  return DEFAULT_VOICES.find((v) => voices.includes(v)) ?? voices[0] ?? null
 }

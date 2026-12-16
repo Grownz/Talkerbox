@@ -21,6 +21,7 @@
   import Icon from './Icon.svelte'
   import Reply from './Reply.svelte'
   import VoicePicker from './VoicePicker.svelte'
+  import { pickVoice } from './voices'
 
   let { settings = $bindable(), running, modelsVersion }: { settings: Settings; running: boolean; modelsVersion: number } =
     $props()
@@ -119,9 +120,7 @@
       voices = list.voices
       voiceDetails = list.details
       packNames = Object.fromEntries((await api.listPacks().catch(() => [])).map((p) => [p.id, p.name]))
-      if (!settings.voice || !voices.includes(settings.voice)) {
-        settings.voice = voices.includes('af_heart') ? 'af_heart' : (voices[0] ?? null)
-      }
+      settings.voice = pickVoice(voices, settings.voice)
     } catch (e) {
       error = `Could not load voices: ${errText(e)}`
     }
@@ -534,7 +533,7 @@
           <p>Add one in the Models view.</p>
         {:else}
           <h3>Say hello to {models.find((m) => m.name === settings.lastModel)?.displayName ?? settings.lastModel}</h3>
-          <p>Replies are generated locally by Ollama and can be read aloud by Kokoro.</p>
+          <p>Replies are generated locally by Ollama and can be read aloud offline.</p>
         {/if}
       </div>
     {/if}

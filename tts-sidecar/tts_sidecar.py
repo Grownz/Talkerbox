@@ -1,6 +1,8 @@
-"""Talkerbox local TTS sidecar: a tiny HTTP server around kokoro-onnx.
+"""Talkerbox local TTS sidecar: a tiny HTTP server around kokoro-onnx or Kartoffel TinyVoca.
 
-Usage: tts-sidecar --port <int> --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin> [--voices-dir <dir>] [--packs-dir <dir>]
+Usage: tts-sidecar --port <int> [--engine kokoro] --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin>
+                   [--voices-dir <dir>] [--packs-dir <dir>]
+       tts-sidecar --port <int> --engine tinyvoca --tinyvoca-dir <dir>
 Binds 127.0.0.1 only, exclusively (--port 0 picks a free port). Prints "READY port=<port>" once serving and exits
 when stdin closes.
 """
@@ -22,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
+
+import tinyvoca
 
 MAX_TEXT_CHARS = 2000
 MAX_BODY_BYTES = 64 * 1024
@@ -271,14 +275,11 @@ def validate(payload, voices):
     return text, voice, float(speed)
 
 
-def make_handler(kokoro, voices, packs, voices_path):
-    """voices: {id: Voice}; packs: {pack id: pack dict}; pack models load on first use."""
-    lock = threading.Lock()  # one inference (and pack model load) at a time; onnxruntime already uses all cores
+def kokoro_synth(kokoro, packs, voices_path):
+    """Kokoro synthesis: (text, Voice, speed) -> (samples, rate, model name). packs: {pack id: pack dict}; pack models
+    load on first use. Call with the handler's lock held."""
     models = {}
     failed = {}  # pack id -> (model file signature, error): a broken model is not reloaded on every sentence
-    voice_list = sorted(voices)
-    details = [{"id": vid, "pack": voices[vid].pack, "language": voices[vid].language,
-                "fallback": voices[vid].fallback} for vid in voice_list]
 
     def signature(path):
         try:
@@ -309,6 +310,27 @@ def make_handler(kokoro, voices, packs, voices_path):
                 raise
             failed.pop(pack_id, None)
         return models[pack_id]
+
+    def synth(text, v, speed):
+        samples, rate = model_for(v.pack).create(text, voice=v.style, speed=speed, lang=v.language)
+        return samples, rate, v.pack or "base"
+
+    return synth
+
+
+def tinyvoca_engine(directory):
+    """TinyVoca voices and synthesis; a Voice's style is its speaker id."""
+    tv = tinyvoca.TinyVoca(directory)
+    voices = {vid: Voice(i, None, "de", False, "tinyvoca") for i, vid in enumerate(tinyvoca.VOICES)}
+    return voices, lambda text, v, speed: (*tv.synthesize(text, v.style, speed), "tinyvoca")
+
+
+def make_handler(voices, synth):
+    """voices: {id: Voice}; synth(text, Voice, speed) -> (samples, rate, model name for X-TTS-Model)."""
+    lock = threading.Lock()  # one inference (and pack model load) at a time; onnxruntime already uses all cores
+    voice_list = sorted(voices)
+    details = [{"id": vid, "pack": voices[vid].pack, "language": voices[vid].language,
+                "fallback": voices[vid].fallback} for vid in voice_list]
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "tts-sidecar"
@@ -371,11 +393,13 @@ def make_handler(kokoro, voices, packs, voices_path):
             v = voices[voice]
             try:
                 with lock:
-                    samples, rate = model_for(v.pack).create(text, voice=v.style, speed=speed, lang=v.language)
+                    samples, rate, model = synth(text, v, speed)
+            except tinyvoca.TextError as e:  # e.g. only punctuation: nothing to pronounce
+                return self.send(422, {"error": str(e)})
             except Exception as e:  # e.g. text that yields no phonemes, or a pack model that fails to load
                 sys.stderr.write(f"synthesis failed: {e!r}\n")
                 return self.send(500, {"error": f"synthesis failed: {e}"})
-            headers = [("X-TTS-Model", v.pack or "base")] + ([("X-TTS-Fallback", "1")] if v.fallback else [])
+            headers = [("X-TTS-Model", model)] + ([("X-TTS-Fallback", "1")] if v.fallback else [])
             self.send(200, to_wav(samples, rate), "audio/wav", headers)
 
     return Handler
@@ -392,15 +416,27 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
-def main():
-    p = argparse.ArgumentParser(description="Talkerbox local TTS sidecar (kokoro-onnx)")
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Talkerbox local TTS sidecar (kokoro-onnx or Kartoffel TinyVoca)")
     p.add_argument("--port", type=int, required=True)
-    p.add_argument("--model", required=True, help="path to kokoro-v1.0.onnx")
-    p.add_argument("--voices", required=True, help="path to voices-v1.0.bin")
-    p.add_argument("--voices-dir", help="optional directory with extra voices (*.npy, *.npz, *.bin, *.pt)")
-    p.add_argument("--packs-dir", help="optional directory of language packs (subfolders with pack.json)")
-    a = p.parse_args()
+    p.add_argument("--engine", choices=("kokoro", "tinyvoca"), default="kokoro")
+    k = p.add_argument_group("--engine kokoro (default)")
+    k.add_argument("--model", help="path to kokoro-v1.0.onnx (required)")
+    k.add_argument("--voices", help="path to voices-v1.0.bin (required)")
+    k.add_argument("--voices-dir", help="optional directory with extra voices (*.npy, *.npz, *.bin, *.pt)")
+    k.add_argument("--packs-dir", help="optional directory of language packs (subfolders with pack.json)")
+    t = p.add_argument_group("--engine tinyvoca")
+    t.add_argument("--tinyvoca-dir", help=f"folder with {', '.join(tinyvoca.FILES)} (required)")
+    a = p.parse_args(argv)
+    if a.engine == "kokoro" and not (a.model and a.voices):
+        p.error("--engine kokoro needs --model and --voices")
+    if a.engine == "tinyvoca" and not a.tinyvoca_dir:
+        p.error("--engine tinyvoca needs --tinyvoca-dir")
+    return a
 
+
+def load_kokoro(a):
+    """--engine kokoro: (voices, synth). Exits on missing or broken model files."""
     for label, path in (("model", a.model), ("voices", a.voices)):
         if not os.path.isfile(path):
             sys.exit(f"error: {label} file not found: {path}")
@@ -432,10 +468,21 @@ def main():
     for pack in packs:
         for vid, style in pack["voices"].items():
             add(vid, Voice(style, pack["id"], pack["language"], False, f"pack {pack['id']}"))
+    return voices, kokoro_synth(kokoro, {pk["id"]: pk for pk in packs}, a.voices)
+
+
+def main():
+    a = parse_args()
+    if a.engine == "tinyvoca":
+        try:
+            voices, synth = tinyvoca_engine(a.tinyvoca_dir)
+        except Exception as e:
+            sys.exit(f"error: failed to load the TinyVoca files: {e}")
+    else:
+        voices, synth = load_kokoro(a)
 
     try:
-        handler = make_handler(kokoro, voices, {pk["id"]: pk for pk in packs}, a.voices)
-        httpd = Server(("127.0.0.1", a.port), handler)
+        httpd = Server(("127.0.0.1", a.port), make_handler(voices, synth))
     except OSError as e:
         sys.exit(f"error: cannot bind 127.0.0.1:{a.port}: {e}")
 

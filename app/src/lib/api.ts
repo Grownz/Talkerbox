@@ -117,6 +117,9 @@ export interface TtsFile {
   size: number
 }
 
+/** Speech engine whose voices the sidecar serves (one at a time). */
+export type TtsEngine = 'kokoro' | 'tinyvoca'
+
 export interface TtsStatus {
   sidecarPresent: boolean
   sidecarError: string | null
@@ -128,6 +131,15 @@ export interface TtsStatus {
   customDir: boolean
   defaultModelUrl: string
   defaultVoicesUrl: string
+  engine: TtsEngine
+  tinyvoca: {
+    ready: boolean
+    /** Every engine file in a fixed order; size 0 = missing. */
+    files: TtsFile[]
+    modelDir: string
+    customDir: boolean
+    downloadSize: number
+  }
 }
 
 /** Unique id used to cancel a running operation. */
@@ -182,6 +194,14 @@ export const api = {
   deleteCustomVoice: (name: string) => invoke<void>('delete_custom_voice', { name }),
   downloadTtsFile: (id: string, url: string, onProgress: (p: Progress) => void) =>
     invoke<boolean>('download_tts_file', { id, url, onProgress: channel(onProgress) }),
+  /** Restarts a running sidecar with the other engine. */
+  setTtsEngine: (engine: TtsEngine) => invoke<TtsStatus>('set_tts_engine', { engine }),
+  /** null = back to the default folder in the app data dir. */
+  setTinyvocaDir: (path: string | null) => invoke<TtsStatus>('set_tinyvoca_dir', { path }),
+  deleteTinyvocaFiles: () => invoke<TtsStatus>('delete_tinyvoca_files'),
+  /** Downloads the missing TinyVoca files; true if cancelled. */
+  downloadTinyvoca: (id: string, onProgress: (p: Progress) => void) =>
+    invoke<boolean>('download_tinyvoca', { id, onProgress: channel(onProgress) }),
   ttsStart: () => invoke<TtsStatus>('tts_start'),
   ttsStop: () => invoke<TtsStatus>('tts_stop'),
   ttsVoices: () => invoke<{ voices: string[]; details: VoiceDetail[] }>('tts_voices'),

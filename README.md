@@ -2,7 +2,7 @@
 
 A Windows desktop chatbot that talks back. Talkerbox chats with a language model on your own
 [Ollama](https://ollama.com) server, reads the replies aloud with the bundled [Kokoro](https://github.com/thewh1teagle/kokoro-onnx)
-speech engine, listens to your voice, and can show a talking avatar made from your own picture. Everything runs on
+or [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German) speech engine, listens to your voice, and can show a talking avatar made from your own picture. Everything runs on
 your computer; after the one-time model downloads it works offline.
 
 > Status: early pre-release (0.6.2). The installer is not code-signed, so Windows SmartScreen warns on first start.
@@ -19,7 +19,8 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
 
 - **Chat with a local LLM**: streamed replies with Markdown formatting, visible (or switched-off) thinking, model picker, stop button, live tokens per second.
 - **Spoken replies**: every reply is read aloud sentence by sentence, with a play/stop button on each reply, voice
-  picker, speed slider, extra voices and language packs (two German voices with one click).
+  picker, speed slider, extra voices and language packs (two German voices with one click), or the small German
+  Kartoffel TinyVoca engine with 74 voices.
 - **Speech input**: dictate with the microphone, fully offline (German or English).
 - **Talking avatar**: a separate window with a figure cut out of your own image that moves its lips, blinks, sways
   and gestures while it speaks; on a normal, green-screen or transparent background, or docked into the sidebar.
@@ -47,9 +48,12 @@ Ollama itself: if it is not found, it asks you where it is.
 ### Spoken replies
 Tick "Speak replies" in the chat and every answer is read aloud, sentence by sentence, while it is still being
 written. Each finished reply has a play button to hear it again; while a reply is read aloud its button turns into a
-red stop button. On the **Speech** page you download the Kokoro
-voice files (about 350 MB, once), choose and preview voices (grouped by language, with flags), add voices or
-language packs from a link, and install the featured German voices Martin and Kerstin with one click.
+red stop button. The **Speech** page has one tab per speech engine and one for speech input. On the **Kokoro** tab
+you download the Kokoro voice files (about 350 MB, once), add voices or language packs from a link, and install the
+featured German voices Martin and Kerstin with one click. The **Kartoffel TinyVoca** tab downloads a small German
+engine (about 60 MB) with 74 voices; it reads German text only, so English words, accented loanwords and some
+abbreviations can come out wrong. One engine is active at a time: its voices fill the voice picker in the chat
+(grouped by language, with flags), and "Use this engine" switches.
 
 ### Speech input
 Press the microphone button in the chat and talk: the live transcript appears in the message box and is sent after
@@ -107,6 +111,7 @@ Nothing large is bundled: you download what you use, and everything stays in
 | What | Size | Download on | Remove |
 |---|---|---|---|
 | Kokoro voices (spoken replies) | about 350 MB | Speech page | "Delete files" on the Speech page |
+| Kartoffel TinyVoca (spoken replies, German) | about 60 MB (28 MB ONNX model, 32 MB pronunciation data) | Speech page | "Delete files" on the Speech page |
 | Language packs and extra voices | 1-330 MB each | Speech page | "Delete pack" / delete button on the Speech page |
 | Speech input model (German or English) | about 45 MB each | Speech page | trash button next to the model on the Speech page |
 | Smart select (MobileSAM + ONNX Runtime) | about 60 MB | mask editor or part editor | "Remove model…" on the Avatar page or the trash button in the Smart select bar |
@@ -117,9 +122,9 @@ Nothing large is bundled: you download what you use, and everything stays in
 Settings are stored in `%APPDATA%\com.talkerbox.app\settings.json`.
 
 ### Privacy
-All processing happens on your computer: the language model in your Ollama, speech in the bundled Kokoro engine,
-speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes online to download files you ask for
-(each Smart select file is checked against a fixed checksum). Microphone audio is never written to disk.
+All processing happens on your computer: the language model in your Ollama, speech in the bundled Kokoro or
+Kartoffel TinyVoca engine, speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes online to download files you ask for
+(each Smart select and Kartoffel TinyVoca file is checked against a fixed checksum). Microphone audio is never written to disk.
 
 ## Install
 
@@ -128,7 +133,8 @@ speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes on
 2. Run `Talkerbox_<version>_x64-setup.exe` from the [releases](https://github.com/Grownz/Talkerbox/releases). It
    installs for the current user, without admin rights. Windows SmartScreen will warn because the installer is not
    signed ("More info" > "Run anyway").
-3. Start Talkerbox, open **Speech**, download the Kokoro voice files and tick "Speak replies" in the chat.
+3. Start Talkerbox, open **Speech**, download the Kokoro voice files (or, for German only, the Kartoffel TinyVoca
+   files) and tick "Speak replies" in the chat.
 
 Requirements: Windows 10 or 11 (x64) with the WebView2 runtime (preinstalled on Windows 11). Smart select also needs
 the Microsoft Visual C++ Redistributable (x64), which most PCs already have.
@@ -159,7 +165,8 @@ Copy-Item tts-sidecar\dist\tts-sidecar-x86_64-pc-windows-msvc.exe app\src-tauri\
 ```
 
 `build.ps1` creates `tts-sidecar\.venv` with the default `py -3` interpreter, installs the pinned `requirements-lock.txt`
-(kokoro-onnx, PyInstaller, pytest, exact versions) and writes a single-file exe of about 38 MB to `tts-sidecar\dist\`. Tauri bundles
+(kokoro-onnx, PyInstaller, pytest, exact versions) and writes a single-file exe of about 38 MB to `tts-sidecar\dist\`. It also
+bundles the vendored `tts-sidecar\dizione` package (Kartoffel TinyVoca's German text front-end; no extra packages). Tauri bundles
 `app\src-tauri\binaries\tts-sidecar-x86_64-pc-windows-msvc.exe`, so that file must exist. To build without spoken
 replies, create an empty placeholder instead; the app then reports speech as unavailable:
 
@@ -258,7 +265,7 @@ described in [app/README.md](app/README.md). The sidecar has its own pytest suit
 | Path | Contents |
 |---|---|
 | [`app/`](app) | Tauri v2 app: Rust backend (`src-tauri/`), Svelte 5 + TypeScript frontend (`src/`), unit tests (`tests/`) |
-| [`tts-sidecar/`](tts-sidecar) | Python Kokoro TTS server (local HTTP), built to a single exe with PyInstaller |
+| [`tts-sidecar/`](tts-sidecar) | Python TTS server (Kokoro and Kartoffel TinyVoca, local HTTP), built to a single exe with PyInstaller |
 
 ## Third-party notices
 
@@ -269,9 +276,12 @@ the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runt
 `libgcc_s_seh-1.dll` (GPL-3.0 with the GCC Runtime Library Exception) and `libwinpthread-1.dll` (MIT-style licence),
 and the TTS sidecar, a separate program the app talks to over local HTTP. The sidecar is a PyInstaller one-file
 executable (bootloader GPL-2.0-or-later with the PyInstaller exception) built from kokoro-onnx (MIT), ONNX Runtime
-(MIT), NumPy (BSD-3-Clause) and the Python runtime (PSF-2.0) with espeak-ng (GPL-3.0-or-later) and phonemizer
+(MIT), NumPy (BSD-3-Clause), the dizione German text front-end of Kartoffel TinyVoca (CC-BY-4.0) and the Python
+runtime (PSF-2.0) with espeak-ng (GPL-3.0-or-later) and phonemizer
 (GPL-3.0-or-later), so the sidecar is distributed under the GPL-3.0; the app itself stays MIT.
-Downloaded on demand, not bundled: the Kokoro model and voices (Apache-2.0), the Vosk small models (Apache-2.0), and for
+Downloaded on demand, not bundled: the Kokoro model and voices (Apache-2.0), the Kartoffel-TinyVoca-v0.1 model by
+SebastianBodza (CC-BY-4.0; its ONNX files are converted and modified by Talkerbox) with its pronunciation data, the
+Vosk small models (Apache-2.0), and for
 Smart select ONNX Runtime 1.31.1 (`onnxruntime.dll`, MIT) and the MobileSAM ONNX export from `Acly/MobileSAM` on
 Hugging Face (MobileSAM weights and the Segment Anything mask decoder Apache-2.0, export repository MIT), and for the
 AI fill the LaMa inpainting model (Apache-2.0) as exported by the OpenCV Zoo (`opencv/inpainting_lama`, Apache-2.0),

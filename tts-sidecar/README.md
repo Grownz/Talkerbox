@@ -1,13 +1,20 @@
 # tts-sidecar
 
-Local text-to-speech server for Talkerbox, built on [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx).
-It ships as one Windows exe and the Tauri app starts it as a sidecar.
+Local text-to-speech server for Talkerbox with two engines: [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx)
+(default) and [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German).
+It ships as one Windows exe and the Tauri app starts it as a sidecar. One process serves one engine.
 
 ## Contract
 
 ```
-tts-sidecar.exe --port <int> --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin> [--voices-dir <dir>] [--packs-dir <dir>]
+tts-sidecar.exe --port <int> [--engine kokoro] --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin> [--voices-dir <dir>] [--packs-dir <dir>]
+tts-sidecar.exe --port <int> --engine tinyvoca --tinyvoca-dir <dir>
 ```
+
+`--engine` defaults to `kokoro`, so the Kokoro call is unchanged. Each engine needs its own arguments; a missing one
+is a usage error (exit code 2). The HTTP contract below is the same for both engines.
+
+### Kokoro
 
 `--voices-dir` is optional. It loads extra voices from the given directory, in addition to the built-in voices:
 - `*.npy`: one voice, a float array of shape (N, 1, 256). The voice id is the file stem.
@@ -62,6 +69,38 @@ The **language** of a voice:
 - A `--voices-dir` voice whose first letter is none of these, such as `xx_test`, is a **fallback** voice.
   It is synthesized with the base model and en-us phonemes, and is flagged so the app can warn the user.
 
+### Kartoffel TinyVoca
+
+`--tinyvoca-dir` is a folder with these files (`tinyvoca.FILES`):
+
+| File | Source |
+|---|---|
+| `acoustic_encoder.onnx`, `acoustic_decoder.onnx` | exported from the model's `model.safetensors` (fp32, opset 17) |
+| `vocoder.onnx` | the model's `onnx/vocoder.onnx` with its sine-phase `CumSum` computed in float64 (the float32 original drifts on input longer than a few seconds) |
+| `lexicon.tsv`, `case_lexicon.tsv`, `g2p.npz`, `g2p.json` | `src/dizione/built/` of the model repository, unchanged |
+
+The app downloads the three ONNX files from the `tinyvoca-onnx-1` release of the Talkerbox repository and the
+other four from the model repository at revision `a7ba7dc2`, each pinned by size and SHA-256 (`app/src-tauri/src/tinyvoca.rs`).
+
+- The German text front-end is the vendored [`dizione/`](dizione) package (pure Python and NumPy, no espeak), a
+  subset of the model repository's `src/dizione`; see [`dizione/NOTICE.md`](dizione/NOTICE.md). Its `data/*.txt`
+  tables are bundled into the exe; the large built data comes from `--tinyvoca-dir`.
+- Inference (`tinyvoca.py`): dizione -> `acoustic_encoder` -> length regulator in NumPy (durations divided by `speed`)
+  -> `acoustic_decoder` -> `vocoder`, 24 kHz, peak-normalised. No torch.
+- The model accepts at most 512 tokens (about 580 characters) and 3000 frames (about 32 s) per utterance. The sidecar
+  splits longer text into chunks, preferably after sentence ends, with fewer tokens per chunk at slower speeds, and
+  joins them with 0.12 s of silence. Each chunk is phonemised in context first, so numbers and abbreviations are
+  expanded as in the full sentence.
+- `/voices` lists 74 voices (`f01`...`f32` female, `m02`...`m32` male, `s01`...`s23` studio), all with language
+  `de`, no pack and no fallback. `X-TTS-Model` is `tinyvoca`.
+- Text with nothing to pronounce (only punctuation, emoji) gets a 422.
+- Load takes about 0.5 s and 270 MB (mostly the lexicon). While speaking, memory grows by about 10 MB per second of
+  audio in the chunk.
+- Weak spots are model limits: English words are read with German rules, accented loanwords lose letters, and some
+  abbreviations (`Hauptstr.`) and mixed tokens (`GPT-4o`, `3x`) are read wrongly.
+
+### Both engines
+
 - Listens on `127.0.0.1:<port>` only. `--port 0` lets the OS choose a free port.
 - Requests of every kind, `/health` included, must carry a `Host` header of exactly `127.0.0.1:<port>`
   or `localhost:<port>`, where `<port>` is the port actually bound. Any other Host gets a 403. This
@@ -78,14 +117,15 @@ The **language** of a voice:
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /voices` | `{"voices":["af_alloy", ...], "details":[{"id":str,"pack":null\|"<pack id>","language":"<espeak code>","fallback":bool}, ...]}` |
-| `POST /synthesize` `{"text":str,"voice":str,"speed":float}` | `audio/wav`, 16-bit PCM, mono, 24 kHz, with headers `X-TTS-Model: base\|<pack id>` and `X-TTS-Fallback: 1` (fallback voices only) |
+| `POST /synthesize` `{"text":str,"voice":str,"speed":float}` | `audio/wav`, 16-bit PCM, mono, 24 kHz, with headers `X-TTS-Model: base\|<pack id>\|tinyvoca` and `X-TTS-Fallback: 1` (fallback voices only) |
 
 Errors are JSON `{"error": "..."}`:
 - 400: body missing or not valid JSON
 - 403: wrong Host header
 - 413: body larger than 64 KB
 - 415: Content-Type is not application/json
-- 422: validation failed (empty text, more than 2000 characters, unknown voice, speed outside 0.5-2.0)
+- 422: validation failed (empty text, more than 2000 characters, unknown voice, speed outside 0.5-2.0), or (TinyVoca)
+  nothing to pronounce
 - 500: synthesis failed
 - 404: unknown path
 
@@ -112,6 +152,9 @@ curl.exe -L -o models\packs\de-martin\kokoro-martin.onnx "$h/kokoro-martin.onnx"
 curl.exe -L -o models\packs\de-martin\voices-martin.npz "$h/voices-martin.npz"
 '{"id":"de-martin","name":"German (Martin)","language":"de","model":"kokoro-martin.onnx","voices":["voices-martin.npz"]}' | Set-Content models\packs\de-martin\pack.json
 
+# optional: the Kartoffel TinyVoca files (about 60 MB, see above) in any folder; test_real_tinyvoca uses them
+$env:TALKERBOX_TINYVOCA_DIR = "<folder with the 7 files>"
+
 .venv\Scripts\python -m pytest -s test_sidecar.py            # tests the Python source
 $env:SIDECAR_EXE = "dist\tts-sidecar.exe"; .venv\Scripts\python -m pytest -s test_sidecar.py   # tests the exe
 ```
@@ -124,5 +167,6 @@ $env:SIDECAR_EXE = "dist\tts-sidecar.exe"; .venv\Scripts\python -m pytest -s tes
 
 This builds `dist\tts-sidecar.exe` (one file, about 38 MB) and a copy named
 `dist\tts-sidecar-x86_64-pc-windows-msvc.exe`, the name Tauri's `externalBin` expects.
-The model files are not bundled. The app passes their paths at startup.
+The model files are not bundled. The app passes their paths at startup. The vendored `dizione` package is bundled
+(its code through the import in `tinyvoca.py`, its `data\*.txt` through `--add-data`).
 espeak-ng comes bundled through `espeakng_loader`, so it does not need to be installed on the system.

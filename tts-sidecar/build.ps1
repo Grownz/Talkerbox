@@ -26,7 +26,10 @@ try {
         "sympy", "mpmath", "pygments", "pytest", "_pytest", "setuptools", "pkg_resources",
         "distutils", "pydoc_data", "tkinter", "pyreadline3", "ssl", "_ssl", "_hashlib"
     ) | ForEach-Object { "--exclude-module", $_ }
+    # The vendored dizione package (TinyVoca's German front-end) is found through the import in tinyvoca.py; its
+    # data\*.txt tables are read next to the code, so they are added as data.
     & $py -m PyInstaller --noconfirm --clean --onefile --console --noupx --name tts-sidecar `
+        --add-data "dizione\data;dizione\data" `
         --collect-all kokoro_onnx `
         --collect-all espeakng_loader `
         --collect-all phonemizer `

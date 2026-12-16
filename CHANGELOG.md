@@ -14,6 +14,17 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
   Requests, Status checks, Other) with line counts and Overview / Loading / All presets, combined with the level chips
   and search. Runs of lines hidden by a topic collapse into one "N lines hidden" button that shows that topic; status
   checks and model details start hidden. Bare `Error:` start-up failures now count as errors.
+- **Kartoffel TinyVoca**, a second speech engine: a small German model (Kartoffel-TinyVoca-v0.1 by SebastianBodza,
+  CC-BY-4.0) with 74 voices (female, male, studio), about 60 MB of files downloaded on request with fixed checksums, or
+  used from an existing folder. It runs in the same sidecar on ONNX Runtime and NumPy (no espeak); long text is split
+  into chunks the model accepts. One engine is active at a time: its voices are the ones in the voice picker, and
+  switching restarts speech if it is on. A stored voice the new engine does not have falls back to its default voice
+  (`af_heart` or `m10`). The sidecar takes `--engine tinyvoca --tinyvoca-dir <dir>`; the Kokoro arguments are unchanged.
+
+### Changed
+- The Speech page is split into tabs: Kokoro (model, featured and installed language packs, voices from a link, custom
+  voices), Kartoffel TinyVoca, and Speech input (Vosk). Each engine tab shows whether it is the active engine and can
+  make it active. Arrow keys, Home and End move between the tabs.
 
 ## [0.6.2] - 2026-11-14
 

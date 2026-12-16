@@ -6,7 +6,7 @@ the app does from a user's point of view, installation and the step-by-step buil
 
 Tauri v2 (Rust backend in `src-tauri/`), Svelte 5 + TypeScript frontend in `src/`, Vite, unit tests in `tests/`.
 The LLM comes from a locally installed [Ollama](https://ollama.com), which Talkerbox never installs. Speech comes from the
-separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX).
+separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
 
 ## Features in detail
 
@@ -248,6 +248,24 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX).
   `mouth.corners` (two points), `mouth.warp` (0..1) and `fill` (`mode`, optional `image`/`rect`/`sig`) (format stays
   `version: 1`, older files load unchanged). Undo, redo,
   Ctrl+S, Esc and Revert work as in the mask editor. The avatar window animates the saved parts (see Avatar window).
+- **Speech page tabs**: Kokoro, Kartoffel TinyVoca and Speech input (Vosk), as a WAI-ARIA tablist (`role="tab"`,
+  `aria-selected`, roving `tabindex`; arrow keys wrap, Home/End jump, a tab activates on focus; key handling in
+  `src/lib/tabs.ts`, tested). The open tab lives in component state; until one is picked, the active engine's tab is
+  shown. The language pack, featured pack, link and custom voice sections belong to the Kokoro tab.
+- **Speech engines** (setting `ttsEngine`: `kokoro` or `tinyvoca`, default `kokoro`): the sidecar serves one engine,
+  so the voice picker lists that engine's voices only. Each engine tab shows an "Active" badge or a "Use this engine"
+  button (`set_tts_engine`, refused while the engine's files are missing); switching restarts a running sidecar with
+  the other engine's arguments. A stored voice the engine does not offer is replaced by `af_heart` or `m10`
+  (`pickVoice` in `src/lib/voices.ts`, tested), else the first voice. Deleting an engine's files stops the sidecar
+  only when that engine is active.
+- **Kartoffel TinyVoca** (`src-tauri/src/tinyvoca.rs`): the seven files of `tinyvoca::FILES` (three converted ONNX
+  files from this repository's `tinyvoca-onnx-1` release, four front-end data files from the model repository at a
+  fixed revision) with exact sizes and SHA-256. "Download" (`download_tinyvoca`) fetches the files that do not have
+  their pinned size yet, one after another in one cancellable job; each file resumes and is checked like every other
+  download, so a missing release asset shows as `Download failed: HTTP 404`. The files go to `tts\tinyvoca`, or "Use
+  existing folder…" (`set_tinyvoca_dir`, setting `tinyvocaDir`) points at a folder that holds all seven files (each at
+  least half its pinned size, so another upstream version also works). Files in a folder you chose are never deleted.
+  Voices `f01`... are shown as "M10 (male)" etc., grouped as German female, male and studio.
 - **Extra voices**: on the Speech page, "Add model or voice from link" accepts a HuggingFace link (`/blob/` pages are turned into
   `/resolve/` links) or any direct URL to a `.pt`/`.npy`/`.npz`/`.bin` file of at most 50 MB. Files are stored in
   `tts\voices` in the local app data dir. The sidecar gets `--voices-dir` when that folder holds a voice file, and a
@@ -307,7 +325,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX).
   bundled SVG flags from [flag-icons](https://github.com/lipis/flag-icons) (MIT). A native `<select>` cannot show
   images, and Windows has no flag emoji. Voice labels look like "Heart (female)", with the raw id as tooltip. The
   language mapping lives in `src/lib/voices.ts` (Kokoro prefix letters a/b/e/f/h/i/j/p/z per Kokoro-82M VOICES.md).
-  Unknown prefixes get a globe.
+  Unknown prefixes get a globe. Kartoffel TinyVoca voices (`f01`, `m10`, `s01`, language `de` from the sidecar) are
+  grouped as German female, male and studio.
 - **Speech input** (`src-tauri/src/stt.rs`, offline, in-process): the microphone button in the composer starts and
   stops listening (red while listening). Audio from the chosen recording device is captured with `cpal`, downmixed
   to mono, resampled to 16 kHz (box-filter averaging) and fed to Vosk in 100 ms chunks on its own thread, off the
@@ -342,11 +361,11 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX).
   speech input is listening with that model, and the folder is first renamed to `stt\.remove-<model>`, so a file held
   open elsewhere fails the rename and leaves the model intact; a leftover is deleted on the next status refresh.
 - **Settings** (`settings.json` in the app config dir, `%APPDATA%\com.talkerbox.app`): Ollama path, last model, voice,
-  TTS on/off and speed, speech input language, idle time and microphone, Ollama auto-start, avatar background,
+  TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background,
   opacity, window bounds, selected character and whether the avatar is docked.
 
 Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%\com.talkerbox.app`): `gguf\` (temporary),
-`tts\`, `stt\` (speech input models, removable on the Speech page), `sam\` (smart select: `onnxruntime.dll` and the two MobileSAM `.onnx` files, about 64 MB;
+`tts\` (Kokoro files, `voices\`, `packs\` and `tinyvoca\`), `stt\` (speech input models, removable on the Speech page), `sam\` (smart select: `onnxruntime.dll` and the two MobileSAM `.onnx` files, about 64 MB;
 removable on the Avatar page), `inpaint\` (the LaMa model for the AI fill, about 93 MB; removable in the part editor),
 `face\` (the two MediaPipe face models, about 5 MB; removable in the part editor),
 `avatars\` (each character's `rig.json`, image and optional `fill.png`) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
@@ -403,11 +422,12 @@ Where the app looks for the sidecar:
    `binaries/` changes.
 
 The sidecar is started as
-`tts-sidecar.exe --port <free port> --model <*.onnx> --voices <*.bin>`, with a stdin pipe that stays open. The
+`tts-sidecar.exe --port <free port> --model <*.onnx> --voices <*.bin>` (Kokoro) or
+`tts-sidecar.exe --port <free port> --engine tinyvoca --tinyvoca-dir <dir>`, with a stdin pipe that stays open. The
 sidecar exits when that pipe closes, so it never outlives the app. The app waits for `GET /health`, reads
 `GET /voices`, and sends `POST /synthesize` (`{"text","voice","speed"}` -> WAV) for each sentence.
 
-Kokoro files: **Speech -> Text-to-speech model** shows them as installed once a `.onnx` of at least 20 MB and a
+Kokoro files: **Speech -> Kokoro -> Text-to-speech model** shows them as installed once a `.onnx` of at least 20 MB and a
 `.bin` of at least 1 MB are present (`kokoro-v1.0.onnx` and `voices-v1.0.bin` are preferred). In that state the
 download buttons are hidden behind "Re-download…", and "Delete files" removes them. You can also choose "Use existing
 folder…" (for example `tts-sidecar\models`). Files in a folder you chose are never deleted by the app.
@@ -595,6 +615,7 @@ src-tauri/src/
   term.rs            ring buffer + events for the Ollama terminal view (unit-tested)
   download.rs        resumable streaming downloads
   tts.rs             sidecar lifecycle and HTTP calls
+  tinyvoca.rs        Kartoffel TinyVoca files: pinned URLs, sizes, SHA-256, sidecar arguments (unit-tested)
   stt.rs             speech input: mic capture, resampling, Vosk, idle timer, model zip install (unit-tested)
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
   rig.rs             avatar characters: rig.json model, validation, image import (unit-tested)

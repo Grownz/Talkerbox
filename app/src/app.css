@@ -1857,6 +1857,55 @@ button.mic.on.locked {
   gap: 8px;
   min-height: var(--h);
 }
+/* Tabs (Speech page): underline tabs; the row scrolls sideways instead of overflowing a narrow window. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 3px 3px 0; /* room for focus rings */
+  margin: -3px -3px 0;
+}
+.tab {
+  position: relative;
+  height: 38px;
+  gap: 8px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r) var(--r) 0 0;
+  background: none;
+  color: var(--text-2);
+}
+.tab:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.tab[aria-selected='true'] {
+  color: var(--acc-text);
+}
+.tab[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--acc);
+}
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+.tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.tabpanel:focus-visible {
+  outline-offset: 4px;
+}
 .srv {
   display: flex;
   align-items: center;

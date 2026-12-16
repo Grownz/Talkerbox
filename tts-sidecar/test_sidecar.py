@@ -362,7 +362,7 @@ def stub_server(tmp_path, monkeypatch):
     model.write_bytes(b"half")
     voices = {"af_base": tts_sidecar.Voice(style, None, "en-us", False, "test"),
               "pk_voice": tts_sidecar.Voice(style, "pk", "de", False, "test")}
-    handler = tts_sidecar.make_handler(StubKokoro(), voices, {"pk": {"model": model, "vocab": None}}, "unused")
+    handler = tts_sidecar.make_handler(voices, tts_sidecar.kokoro_synth(StubKokoro(), {"pk": {"model": model, "vocab": None}}, "unused"))
     httpd = tts_sidecar.Server(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_address[1]}", loads, model
@@ -412,7 +412,7 @@ def test_port_is_exclusive_and_reads_time_out(stub_server):
             s.bind(("127.0.0.1", port))
     finally:
         s.close()
-    assert tts_sidecar.make_handler(None, {}, {}, "").timeout == 30
+    assert tts_sidecar.make_handler({}, None).timeout == 30
 
 
 def test_pack_model_loads_lazily_once(server):
@@ -513,3 +513,135 @@ def test_missing_model_exits_nonzero():
     r = subprocess.run(command("--port", "0", "--model", "nope.onnx", "--voices", "nope.bin"),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode != 0 and "not found" in r.stderr
+
+
+# ---------- Kartoffel TinyVoca engine ----------
+
+import tinyvoca  # noqa: E402
+from dizione import symbols  # noqa: E402
+
+
+def test_engine_args():
+    legacy = tts_sidecar.parse_args(["--port", "0", "--model", "m.onnx", "--voices", "v.bin"])
+    assert legacy.engine == "kokoro" and legacy.model == "m.onnx"
+    tv = tts_sidecar.parse_args(["--port", "0", "--engine", "tinyvoca", "--tinyvoca-dir", "d"])
+    assert tv.engine == "tinyvoca" and tv.tinyvoca_dir == "d"
+    for bad in (["--port", "0"], ["--port", "0", "--model", "m.onnx"], ["--port", "0", "--engine", "tinyvoca"],
+                ["--port", "0", "--engine", "piper", "--model", "m", "--voices", "v"]):
+        with pytest.raises(SystemExit):
+            tts_sidecar.parse_args(bad)
+
+
+def word(n, phone="a"):
+    return [(phone, 0)] * n
+
+
+def flat_words(chunks):
+    return [w for c in chunks for punct, value in c if not punct for w in value]
+
+
+def test_chunks_break_at_sentences_and_fit_the_budget():
+    sentence = [(False, [word(5), word(6)]), (True, ","), (False, [word(4)]), (True, ".")]
+    pieces = sentence * 40 + [(True, "!")]
+    chunks = tinyvoca.chunk_pieces(pieces, 60)
+    assert len(chunks) > 1
+    for c in chunks:
+        assert len(symbols.tokenize(c).ids) <= 60
+        assert c[-1] in ((True, "."), (True, "!"))  # every break is at a sentence end
+    assert flat_words(chunks) == flat_words([pieces])
+
+
+def test_overlong_sentence_and_word_are_split():
+    long_clause = [(False, [word(7)] * 30)]  # one clause of 240 tokens, no punctuation
+    giant = [(False, [word(500, "t")])]  # one "word" longer than any chunk
+    for pieces in (long_clause, giant, long_clause + [(True, ";")] + giant):
+        chunks = tinyvoca.chunk_pieces(pieces, 64)
+        assert all(len(symbols.tokenize(c).ids) <= 64 for c in chunks)
+        phones = sum(len(w) for w in flat_words(chunks))
+        assert phones == sum(len(w) for w in flat_words([pieces]))
+
+
+def test_punctuation_only_gives_no_chunks():
+    assert tinyvoca.chunk_pieces([(True, "."), (True, "!")], 300) == []
+    assert tinyvoca.chunk_pieces([], 300) == []
+
+
+def test_token_budget_follows_speed():
+    assert tinyvoca.token_budget(1.0) == 300
+    assert tinyvoca.token_budget(0.5) == 150 and tinyvoca.token_budget(2.0) == tinyvoca.MAX_TOKENS
+
+
+def test_voice_list():
+    assert len(tinyvoca.VOICES) == 74 and len(set(tinyvoca.VOICES)) == 74
+    assert tinyvoca.VOICES.index("f32") == 25 and tinyvoca.VOICES.index("m10") == 33
+    assert tinyvoca.VOICES[26] == "m02" and tinyvoca.VOICES[51] == "s01" and tinyvoca.VOICES[-1] == "s23"
+
+
+def test_nothing_to_pronounce_is_a_text_error():
+    tv = object.__new__(tinyvoca.TinyVoca)  # no model files: phonemizer stub that finds no words
+    tv.phonemizer = types.SimpleNamespace(pieces=lambda text: [(True, "."), (True, "?")])
+    with pytest.raises(tinyvoca.TextError):
+        tv.synthesize("...?", 33)
+
+
+@pytest.fixture
+def stub_tinyvoca_server():
+    def synth(text, v, speed):
+        if not any(c.isalnum() for c in text):
+            raise tinyvoca.TextError("the text has nothing to pronounce")
+        return np.zeros(2400, np.float32), 24000, "tinyvoca"
+
+    voices = {vid: tts_sidecar.Voice(i, None, "de", False, "tinyvoca") for i, vid in enumerate(tinyvoca.VOICES)}
+    httpd = tts_sidecar.Server(("127.0.0.1", 0), tts_sidecar.make_handler(voices, synth))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_tinyvoca_http_contract(stub_tinyvoca_server):
+    url = stub_tinyvoca_server
+    data = json.loads(request(url + "/voices")[2])
+    assert data["voices"] == sorted(tinyvoca.VOICES)
+    assert data["details"][0] == {"id": "f01", "pack": None, "language": "de", "fallback": False}
+    status, h, body = synth(url, "m10", "Guten Tag.")
+    assert status == 200 and body[:4] == b"RIFF" and h["X-TTS-Model"] == "tinyvoca" and h.get("X-TTS-Fallback") is None
+    assert synth(url, "m10", "... !")[0] == 422
+    assert synth(url, "af_heart")[0] == 422  # not a TinyVoca voice
+    assert synth(url, "m10", "x" * 2001)[0] == 422
+    assert request(url + "/synthesize", {"text": "Hallo", "voice": "m10", "speed": 3})[0] == 422
+
+
+def test_tinyvoca_missing_files_exits_nonzero(tmp_path):
+    (tmp_path / "vocoder.onnx").write_bytes(b"x")
+    r = subprocess.run(command("--port", "0", "--engine", "tinyvoca", "--tinyvoca-dir", str(tmp_path)),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "missing" in r.stderr and "lexicon.tsv" in r.stderr
+
+
+TINYVOCA_DIR = os.environ.get("TALKERBOX_TINYVOCA_DIR")  # folder with tinyvoca.FILES, see README
+
+
+@pytest.mark.skipif(not TINYVOCA_DIR, reason="TALKERBOX_TINYVOCA_DIR not set")
+def test_real_tinyvoca():
+    proc = subprocess.Popen(command("--port", "0", "--engine", "tinyvoca", "--tinyvoca-dir", TINYVOCA_DIR),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline().strip()
+    assert line.startswith("READY port="), f"unexpected startup line: {line!r}"
+    url = f"http://127.0.0.1:{line.split('=')[1]}"
+    try:
+        assert len(json.loads(request(url + "/voices")[2])["voices"]) == 74
+        t = time.perf_counter()
+        status, h, body = synth(url, "m10", "Guten Tag! Das ist ein Test der deutschen Stimme.")
+        print(f"tinyvoca first synth: {time.perf_counter() - t:.2f}s")
+        assert status == 200 and body[:4] == b"RIFF" and h["X-TTS-Model"] == "tinyvoca"
+        assert int.from_bytes(body[24:28], "little") == 24000
+        pcm = np.frombuffer(body[44:], "<i2")
+        assert len(pcm) > 24000 and np.abs(pcm).max() > 1000  # > 1 s, audible
+        assert synth(url, "m10", " ... ?! ")[0] == 422
+        # Far over the model's 512-token / 3000-frame limits: split into chunks, at the slowest speed too.
+        long = "Am 3. Oktober 2024 um 14:30 Uhr kostete das Buch 12,50 €, also ca. 15 % weniger. " * 22
+        status, _, body = request(url + "/synthesize", {"text": long[:2000], "voice": "f01", "speed": 0.5})
+        assert status == 200 and len(body) > 24000 * 2 * 60  # well over a minute of audio
+    finally:
+        stop_server(proc)

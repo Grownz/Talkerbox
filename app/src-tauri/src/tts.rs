@@ -1,9 +1,11 @@
 //! TTS sidecar (`tts-sidecar.exe`) lifecycle and HTTP calls.
-//! Contract: `--port <n> --model <onnx> --voices <bin>`; GET /health, GET /voices, POST /synthesize -> audio/wav.
+//! Contract: `--port <n>` plus the engine's arguments (`kokoro_args`, `tinyvoca::args`); GET /health, GET /voices,
+//! POST /synthesize -> audio/wav.
 
 use crate::net_err;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -186,24 +188,23 @@ fn ready_port(line: &str) -> Option<u16> {
     line.trim().strip_prefix("READY port=")?.parse().ok().filter(|&p| p != 0)
 }
 
-/// Starts the sidecar on a port it picks itself (`--port 0`, bound exclusively), so no other process can grab the
-/// port between choosing and binding it. The port arrives on the receiver once the sidecar prints its READY line.
-pub fn spawn(
-    exe: &Path,
-    model: &Path,
-    voices: &Path,
-    voices_dir: Option<&Path>,
-    packs_dir: Option<&Path>,
-    log: &Path,
-) -> Result<(Child, std::sync::mpsc::Receiver<u16>), String> {
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--port").arg("0").arg("--model").arg(model).arg("--voices").arg(voices);
+/// Sidecar arguments for the Kokoro engine (the sidecar's default engine, so older sidecars understand them too).
+pub fn kokoro_args(model: &Path, voices: &Path, voices_dir: Option<&Path>, packs_dir: Option<&Path>) -> Vec<OsString> {
+    let mut a: Vec<OsString> = vec!["--model".into(), model.into(), "--voices".into(), voices.into()];
     if let Some(d) = voices_dir {
-        cmd.arg("--voices-dir").arg(d);
+        a.extend(["--voices-dir".into(), d.into()]);
     }
     if let Some(d) = packs_dir {
-        cmd.arg("--packs-dir").arg(d);
+        a.extend(["--packs-dir".into(), d.into()]);
     }
+    a
+}
+
+/// Starts the sidecar on a port it picks itself (`--port 0`, bound exclusively), so no other process can grab the
+/// port between choosing and binding it. The port arrives on the receiver once the sidecar prints its READY line.
+pub fn spawn(exe: &Path, engine_args: &[OsString], log: &Path) -> Result<(Child, std::sync::mpsc::Receiver<u16>), String> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--port").arg("0").args(engine_args);
     crate::background(&mut cmd, log)?;
     // The sidecar exits when its stdin closes. The pipe stays open while the Child is held, and closes
     // when Talkerbox exits or dies, so the sidecar never outlives us.
@@ -292,7 +293,18 @@ pub async fn synthesize(http: &reqwest::Client, port: u16, text: &str, voice: &s
 
 #[cfg(test)]
 mod tests {
-    use super::{base_file_url, link_kind, pinned_sha256, ready_port, voice_url, LinkKind, KOKORO_MODEL_URL, KOKORO_VOICES_URL};
+    use super::{base_file_url, kokoro_args, link_kind, pinned_sha256, ready_port, voice_url, LinkKind, KOKORO_MODEL_URL, KOKORO_VOICES_URL};
+    use std::path::Path;
+
+    #[test]
+    fn kokoro_args_unchanged() {
+        let (m, v) = (Path::new("m.onnx"), Path::new("v.bin"));
+        assert_eq!(kokoro_args(m, v, None, None), ["--model", "m.onnx", "--voices", "v.bin"]);
+        assert_eq!(
+            kokoro_args(m, v, Some(Path::new("vd")), Some(Path::new("pd"))),
+            ["--model", "m.onnx", "--voices", "v.bin", "--voices-dir", "vd", "--packs-dir", "pd"]
+        );
+    }
 
     #[test]
     fn ready_line() {

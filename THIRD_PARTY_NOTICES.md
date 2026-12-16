@@ -51,6 +51,7 @@ HTTP on `127.0.0.1`. It contains:
 | phonemizer | 3.6.0 | GPL-3.0-or-later | Copyright 2015-2021 Mathieu Bernard; https://github.com/bootphon/phonemizer | bundled |
 | espeakng-loader | 0.2.4 | MIT | Copyright (c) 2025 thewh1teagle; https://github.com/thewh1teagle/espeakng-loader | bundled |
 | kokoro-onnx | 0.6.1 | MIT | Copyright (c) 2025 github.com/thewh1teagle | bundled |
+| dizione (German text front-end of Kartoffel TinyVoca) | subset of `src/dizione` (Python code and `data/*.txt`) at revision `a7ba7dc2417b00ec6d0aea0f24835e9b35635ef9`, unmodified, in `tts-sidecar/dizione` | CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/; the repository licence, no separate licence is given for the folder) | SebastianBodza, https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1 | bundled |
 | ONNX Runtime (Python package) | 1.23.2 | MIT (ships its own `ThirdPartyNotices.txt`, https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt) | Copyright (c) Microsoft Corporation | bundled |
 | NumPy | 2.2.6, with OpenBLAS (`libscipy_openblas64_*.dll`) | BSD-3-Clause; OpenBLAS and LAPACK BSD-3-Clause; the GCC runtime inside the OpenBLAS DLL GPL-3.0 with the GCC Runtime Library Exception (details in NumPy's `LICENSE.txt`) | Copyright (c) 2005-2024, NumPy Developers | bundled |
 | Python runtime | CPython used for the build (3.10.11 for the current build) | PSF-2.0 (full history: https://docs.python.org/3/license.html) | Copyright (c) 2001 Python Software Foundation | bundled |
@@ -74,6 +75,7 @@ These files are fetched only when you start the download in the app.
 | Kokoro-82M model and voices | v1.0 ONNX export: `kokoro-v1.0.onnx`, `voices-v1.0.bin` (from https://github.com/thewh1teagle/kokoro-onnx releases) | Apache-2.0 | hexgrad, https://huggingface.co/hexgrad/Kokoro-82M | downloaded |
 | German voice "Martin" | `kokoro-martin.onnx`, `voices-martin.npz` | Apache-2.0 (declared on the model card; lineage in section 5) | https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin | downloaded |
 | German voice "Kerstin" | `onnx/model.onnx`, `voices/df_kerstin.bin` | Apache-2.0; voice trained on Kerstin 1.0 (CC0-1.0) | https://huggingface.co/crane-local-ai/Kokoro-82M-v1.0-German-ONNX | downloaded |
+| Kartoffel-TinyVoca-v0.1 (German TTS) | `acoustic_encoder.onnx`, `acoustic_decoder.onnx`, `vocoder.onnx` (release `tinyvoca-onnx-1` of the Talkerbox repository); `lexicon.tsv`, `case_lexicon.tsv`, `g2p.npz`, `g2p.json` (from `src/dizione/built/` of the model repository, unmodified) | CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/); the ONNX files are modified, see section 5 | SebastianBodza, https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1 | downloaded |
 | Vosk speech models | `vosk-model-small-de-0.15`, `vosk-model-small-en-us-0.15` | Apache-2.0 | Alpha Cephei, https://alphacephei.com/vosk/models | downloaded |
 | ONNX Runtime (Smart select) | `onnxruntime.dll` 1.31.1 from the PyPI wheel | MIT | Copyright (c) Microsoft Corporation | downloaded |
 | MobileSAM ONNX export | `mobile_sam_image_encoder.onnx`, `sam_mask_decoder_single.onnx` | export repository MIT; MobileSAM weights Apache-2.0; Segment Anything mask decoder Apache-2.0 | https://huggingface.co/Acly/MobileSAM, https://github.com/ChaoningZhang/MobileSAM, https://github.com/facebookresearch/segment-anything | downloaded |
@@ -145,6 +147,14 @@ that card could not be fetched).
 **German voice "Kerstin"** (https://huggingface.co/crane-local-ai/Kokoro-82M-v1.0-German-ONNX, Apache-2.0) is a
 fine-tune of Kokoro-82M; its `df_kerstin` voice was trained on the Kerstin 1.0 dataset (CC0-1.0), stewarded by the
 Open Home Foundation.
+
+**Kartoffel-TinyVoca-v0.1** (https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) by SebastianBodza is
+licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changes made by Talkerbox: the acoustic model
+weights (`model.safetensors`) were converted to two ONNX graphs (`acoustic_encoder.onnx`, `acoustic_decoder.onnx`;
+the duration rounding and length regulator moved to NumPy code in `tts-sidecar/tinyvoca.py`), and the repository's
+`onnx/vocoder.onnx` was patched to compute its sine-phase cumulative sum in float64. The pronunciation data and the
+dizione front-end code are used unchanged. The pronunciation lexicon was built from external dictionary sources; for
+their terms, see the model repository.
 
 ## 6. Licence texts
 

@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in test runner with TypeScript type stripping).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { groupVoices, languageInfo, voiceInfo, type VoiceDetail } from '../src/lib/voices.ts'
+import { groupVoices, languageInfo, pickVoice, voiceInfo, type VoiceDetail } from '../src/lib/voices.ts'
 
 // All 54 Kokoro v1.0 voices (hexgrad/Kokoro-82M VOICES.md).
 const KOKORO_V1 = `af_heart af_alloy af_aoede af_bella af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky
@@ -83,4 +83,30 @@ test('pack voices use the pack language and are grouped by pack name', () => {
     ],
   )
   assert.equal(voiceInfo('xm_odd', details[2]).fallback, true)
+})
+
+test('Kartoffel TinyVoca voices are German, grouped by kind', () => {
+  const ids = ['m10', 's01', 'f01', 'm02']
+  const details: VoiceDetail[] = ids.map((id) => ({ id, pack: null, language: 'de', fallback: false }))
+  assert.deepEqual(
+    groupVoices(ids, details).map((g) => [g.name, g.country, g.voices.map((v) => v.label)]),
+    [
+      ['German · female', 'de', ['F01 (female)']],
+      ['German · male', 'de', ['M10 (male)', 'M02 (male)']],
+      ['German · studio', 'de', ['S01 (studio)']],
+    ],
+  )
+  assert.equal(voiceInfo('s01', details[1]).gender, null)
+  // Without the sidecar's German detail the id is not taken for a TinyVoca voice.
+  assert.equal(voiceInfo('m10').group, 'Other')
+})
+
+test('a voice the engine does not offer falls back to a default', () => {
+  const kokoro = ['af_bella', 'af_heart', 'bm_george']
+  const tinyvoca = ['f01', 'm02', 'm10', 's01']
+  assert.equal(pickVoice(kokoro, 'bm_george'), 'bm_george')
+  assert.equal(pickVoice(tinyvoca, 'bm_george'), 'm10') // switched to TinyVoca
+  assert.equal(pickVoice(kokoro, 'm10'), 'af_heart') // and back
+  assert.equal(pickVoice(['zz_a', 'zz_b'], null), 'zz_a')
+  assert.equal(pickVoice([], 'af_heart'), null)
 })

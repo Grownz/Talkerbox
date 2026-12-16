@@ -19,6 +19,10 @@ pub struct Settings {
     pub tts_speed: f32,
     /// Folder with the Kokoro files; None = `tts` in the app data dir.
     pub tts_model_dir: Option<String>,
+    /// Speech engine whose voices the sidecar serves; owned by the backend (`set_tts_engine`).
+    pub tts_engine: TtsEngine,
+    /// Folder with the Kartoffel TinyVoca files; None = `tts\tinyvoca` in the app data dir.
+    pub tinyvoca_dir: Option<String>,
     /// Display names keyed by Ollama model id.
     pub display_names: HashMap<String, String>,
     /// Speech input language ("de" or "en").
@@ -53,6 +57,8 @@ impl Default for Settings {
             tts_enabled: true,
             tts_speed: 1.0,
             tts_model_dir: None,
+            tts_engine: TtsEngine::Kokoro,
+            tinyvoca_dir: None,
             display_names: HashMap::new(),
             stt_language: "en".into(),
             stt_idle_secs: 5,
@@ -66,6 +72,14 @@ impl Default for Settings {
             avatar_on_top: false,
         }
     }
+}
+
+/// One sidecar serves one engine at a time. An unknown stored value falls back to Kokoro (see `parse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TtsEngine {
+    Kokoro,
+    Tinyvoca,
 }
 
 // Serialises load-modify-save cycles from different commands.
@@ -126,6 +140,8 @@ fn from_ui(s: &mut Settings, ui: Settings) {
     *s = Settings {
         ollama_path: s.ollama_path.take(),
         tts_model_dir: s.tts_model_dir.take(),
+        tts_engine: s.tts_engine,
+        tinyvoca_dir: s.tinyvoca_dir.take(),
         display_names: std::mem::take(&mut s.display_names),
         avatar_bounds: s.avatar_bounds.take(),
         avatar_on_top: s.avatar_on_top,
@@ -253,6 +269,8 @@ mod tests {
         update_at(&f, |s| {
             s.ollama_path = Some("C:/ollama.exe".into());
             s.tts_model_dir = Some("D:/tts".into());
+            s.tts_engine = TtsEngine::Tinyvoca;
+            s.tinyvoca_dir = Some("D:/tv".into());
             s.display_names.insert("m".into(), "Name".into());
             s.avatar_bounds = Some([1.0, 2.0, 3.0, 4.0]);
             s.avatar_on_top = true;
@@ -264,10 +282,31 @@ mod tests {
         let s = load_from(&f);
         assert_eq!(s.ollama_path.as_deref(), Some("C:/ollama.exe"));
         assert_eq!(s.tts_model_dir.as_deref(), Some("D:/tts"));
+        assert_eq!((s.tts_engine, s.tinyvoca_dir.as_deref()), (TtsEngine::Tinyvoca, Some("D:/tv")));
         assert_eq!(s.display_names.get("m").map(String::as_str), Some("Name"));
         assert_eq!(s.avatar_bounds, Some([1.0, 2.0, 3.0, 4.0]));
         assert!(s.avatar_on_top);
         assert_eq!((s.last_model.as_deref(), s.stt_idle_secs), (Some("new"), 9));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tts_engine_defaults_and_round_trips() {
+        let d = dir("engine");
+        let f = d.join("settings.json");
+        // A settings file from before the engine setting existed.
+        std::fs::write(&f, br#"{"voice":"af_heart","ttsModelDir":"D:/tts"}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.tts_engine, s.tinyvoca_dir, s.voice.as_deref()), (TtsEngine::Kokoro, None, Some("af_heart")));
+        std::fs::write(&f, br#"{"ttsEngine":"tinyvoca","tinyvocaDir":"E:/tv"}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.tts_engine, s.tinyvoca_dir.as_deref()), (TtsEngine::Tinyvoca, Some("E:/tv")));
+        update_at(&f, |_| ()).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains(r#""ttsEngine": "tinyvoca""#));
+        // An unknown engine (e.g. from a newer version) falls back alone; the other fields stay.
+        std::fs::write(&f, br#"{"ttsEngine":"piper","voice":"m10"}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.tts_engine, s.voice.as_deref()), (TtsEngine::Kokoro, Some("m10")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -16,9 +16,10 @@ mod stt;
 mod term;
 #[cfg(test)]
 mod testsrv;
+mod tinyvoca;
 mod tts;
 
-use config::Settings;
+use config::{Settings, TtsEngine};
 use ollama::{ChatMessage, ModelInfo};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -462,6 +463,21 @@ struct TtsStatus {
     custom_dir: bool,
     default_model_url: &'static str,
     default_voices_url: &'static str,
+    /// Engine whose voices the sidecar serves.
+    engine: TtsEngine,
+    tinyvoca: TinyVocaStatus,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TinyVocaStatus {
+    ready: bool,
+    /// Every file of `tinyvoca::FILES`, in that order; size 0 = missing or too small.
+    files: Vec<TtsFile>,
+    model_dir: String,
+    custom_dir: bool,
+    /// Bytes of all files together (the full download).
+    download_size: u64,
 }
 
 /// Active Kokoro folder and whether it is user-chosen.
@@ -469,6 +485,14 @@ fn tts_dir(app: &AppHandle) -> Res<(PathBuf, bool)> {
     Ok(match config::load(app).tts_model_dir {
         Some(d) => (PathBuf::from(d), true),
         None => (data_dir(app)?.join("tts"), false),
+    })
+}
+
+/// Active TinyVoca folder and whether it is user-chosen.
+fn tinyvoca_dir(app: &AppHandle) -> Res<(PathBuf, bool)> {
+    Ok(match config::load(app).tinyvoca_dir {
+        Some(d) => (PathBuf::from(d), true),
+        None => (data_dir(app)?.join("tts").join("tinyvoca"), false),
     })
 }
 
@@ -491,6 +515,8 @@ fn tts_status(app: AppHandle, state: State<'_, AppState>) -> Res<TtsStatus> {
     };
     let sidecar = tts::sidecar_path();
     let files = tts::model_files(&dir);
+    let (tv_dir, tv_custom) = tinyvoca_dir(&app)?;
+    let tv_files = tinyvoca::present(&tv_dir);
     Ok(TtsStatus {
         sidecar_present: sidecar.is_ok(),
         sidecar_error: sidecar.err(),
@@ -502,6 +528,18 @@ fn tts_status(app: AppHandle, state: State<'_, AppState>) -> Res<TtsStatus> {
         custom_dir,
         default_model_url: tts::KOKORO_MODEL_URL,
         default_voices_url: tts::KOKORO_VOICES_URL,
+        engine: config::load(&app).tts_engine,
+        tinyvoca: TinyVocaStatus {
+            ready: tv_files.iter().all(Option::is_some),
+            files: tinyvoca::FILES
+                .iter()
+                .zip(&tv_files)
+                .map(|(f, p)| TtsFile { name: f.name.into(), size: p.as_ref().map_or(0, |p| p.1) })
+                .collect(),
+            model_dir: tv_dir.display().to_string(),
+            custom_dir: tv_custom,
+            download_size: tinyvoca::total_size(),
+        },
     })
 }
 
@@ -527,7 +565,10 @@ async fn delete_tts_files(app: AppHandle, state: State<'_, AppState>) -> Res<Tts
     }
     {
         let _life = state.tts_life.lock().await;
-        stop_tts_locked(&state).await;
+        // Stop first: the sidecar may hold the files open.
+        if config::load(&app).tts_engine == TtsEngine::Kokoro {
+            stop_tts_locked(&state).await;
+        }
         if let Some((m, v)) = tts::model_files(&dir) {
             for f in [m, v] {
                 std::fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -544,6 +585,78 @@ async fn download_tts_file(app: AppHandle, state: State<'_, AppState>, id: Strin
     let sha = tts::pinned_sha256(url.as_str());
     let op = state.op(&id);
     download::download(&state.http, url, &dest, None, sha, &op.notify, |p| send(&on_progress, p)).await
+}
+
+/// Points Talkerbox at an existing folder with the TinyVoca files (None = back to the app data dir).
+#[tauri::command]
+fn set_tinyvoca_dir(app: AppHandle, state: State<'_, AppState>, path: Option<String>) -> Res<TtsStatus> {
+    let path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if let Some(p) = &path {
+        let missing: Vec<&str> = tinyvoca::FILES.iter().zip(tinyvoca::present(Path::new(p))).filter(|(_, x)| x.is_none()).map(|(f, _)| f.name).collect();
+        if !missing.is_empty() {
+            return Err(format!("Missing in {p}: {}", missing.join(", ")));
+        }
+    }
+    config::update(&app, |s| s.tinyvoca_dir = path)?;
+    tts_status(app, state)
+}
+
+/// Deletes the TinyVoca files from the app data dir (never from a user-chosen folder).
+#[tauri::command]
+async fn delete_tinyvoca_files(app: AppHandle, state: State<'_, AppState>) -> Res<TtsStatus> {
+    let (dir, custom) = tinyvoca_dir(&app)?;
+    if custom {
+        return Err("Files in a user-chosen folder are not deleted; switch back to the default folder instead".into());
+    }
+    {
+        let _life = state.tts_life.lock().await;
+        if config::load(&app).tts_engine == TtsEngine::Tinyvoca {
+            stop_tts_locked(&state).await;
+        }
+        for f in &tinyvoca::FILES {
+            let p = dir.join(f.name);
+            if p.is_file() {
+                std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
+        }
+    }
+    tts_status(app, state)
+}
+
+/// Downloads every TinyVoca file that is not complete yet (exact size, SHA-256 checked) into the default folder.
+/// Ok(true) if cancelled; finished files stay and partial ones resume next time.
+#[tauri::command]
+async fn download_tinyvoca(app: AppHandle, state: State<'_, AppState>, id: String, on_progress: Channel<Progress>) -> Res<bool> {
+    let (dir, custom) = tinyvoca_dir(&app)?;
+    if custom {
+        return Err("Downloads go to the default folder; switch back to it first".into());
+    }
+    let op = state.op(&id);
+    let todo: Vec<&tinyvoca::ModelFile> = tinyvoca::FILES.iter().filter(|f| tinyvoca::needs_download(&dir, f)).collect();
+    for (n, f) in todo.iter().enumerate() {
+        let (url, _) = download::safe_file_name(f.url)?;
+        let label = format!("{} ({}/{})", f.name, n + 1, todo.len());
+        let on = |p: Progress| send(&on_progress, Progress { message: format!("{label}: {}", p.message), ..p });
+        if download::download(&state.http, url, &dir.join(f.name), Some(f.size), Some(f.sha256), &op.notify, on).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Selects the engine whose voices the sidecar serves and restarts a running sidecar with it.
+#[tauri::command]
+async fn set_tts_engine(app: AppHandle, state: State<'_, AppState>, engine: TtsEngine) -> Res<TtsStatus> {
+    let ready = match engine {
+        TtsEngine::Kokoro => tts::model_files(&tts_dir(&app)?.0).is_some(),
+        TtsEngine::Tinyvoca => tinyvoca::ready(&tinyvoca_dir(&app)?.0),
+    };
+    if !ready {
+        return Err("Download or choose this engine's files first".into());
+    }
+    config::update(&app, |s| s.tts_engine = engine)?;
+    restart_tts_if_running(&app, &state).await?;
+    tts_status(app, state)
 }
 
 /// Extra voices live in `tts/voices` of the app data dir (never in a user-chosen model folder).
@@ -859,15 +972,20 @@ async fn start_tts_locked(app: &AppHandle, state: &AppState) -> Res<()> {
         return Ok(());
     }
     let exe = tts::sidecar_path()?;
-    let (model, voices) = tts::model_files(&tts_dir(app)?.0).ok_or("Kokoro model files are missing; download them in the Models view")?;
-    let (child, ready) = tts::spawn(
-        &exe,
-        &model,
-        &voices,
-        tts::voices_dir_arg(&voices_dir(app)?),
-        packs::dir_arg(&packs_dir(app)?),
-        &data_dir(app)?.join("logs").join("sidecar.log"),
-    )?;
+    let args = match config::load(app).tts_engine {
+        TtsEngine::Kokoro => {
+            let (model, voices) = tts::model_files(&tts_dir(app)?.0).ok_or("Kokoro model files are missing; download them on the Speech page")?;
+            tts::kokoro_args(&model, &voices, tts::voices_dir_arg(&voices_dir(app)?), packs::dir_arg(&packs_dir(app)?))
+        }
+        TtsEngine::Tinyvoca => {
+            let dir = tinyvoca_dir(app)?.0;
+            if !tinyvoca::ready(&dir) {
+                return Err("Kartoffel TinyVoca files are missing; download them on the Speech page".into());
+            }
+            tinyvoca::args(&dir)
+        }
+    };
+    let (child, ready) = tts::spawn(&exe, &args, &data_dir(app)?.join("logs").join("sidecar.log"))?;
     state.track(&child);
     state.tts.lock().unwrap().child = Some(child);
     let ready = tts::wait_ready(&state.http, ready, || state.tts.lock().unwrap().child.as_mut().and_then(exited)).await;
@@ -1269,6 +1387,10 @@ pub fn run() {
             set_tts_model_dir,
             delete_tts_files,
             download_tts_file,
+            set_tts_engine,
+            set_tinyvoca_dir,
+            delete_tinyvoca_files,
+            download_tinyvoca,
             list_custom_voices,
             download_voice,
             delete_custom_voice,

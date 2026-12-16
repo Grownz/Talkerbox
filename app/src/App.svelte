@@ -21,7 +21,7 @@
   const NAV: { id: View; label: string; icon: IconName; tip: string }[] = [
     { id: 'chat', label: 'Chat', icon: 'chat', tip: 'Talk to the selected model and hear its replies' },
     { id: 'models', label: 'Models', icon: 'cube', tip: 'Manage Ollama models: pull, import, delete' },
-    { id: 'speech', label: 'Speech', icon: 'wave', tip: 'Kokoro speech files, voices and language packs' },
+    { id: 'speech', label: 'Speech', icon: 'wave', tip: 'Speech engines (Kokoro, Kartoffel TinyVoca), voices and speech input' },
     { id: 'avatar', label: 'Avatar', icon: 'figure', tip: 'Avatar window, characters, mask and part editors' },
     { id: 'server', label: 'Server', icon: 'plug', tip: 'Ollama server status, install path and log' },
   ]
