@@ -102,7 +102,7 @@
     aria-haspopup="listbox"
     aria-expanded={open}
     aria-label={`Voice: ${current ? `${current.label}, ${current.language}` : 'none'}`}
-    title={value ? `Choose the voice that reads replies (current: ${value})` : 'Choose the voice that reads replies'}
+    title={current ? `Choose the voice that reads replies (current: ${current.label})` : 'Choose the voice that reads replies'}
     disabled={!voices.length}
     onclick={() => (open ? close() : show())}
     onkeydown={onButtonKey}
@@ -136,7 +136,7 @@
                 role="option"
                 aria-selected={v.id === value}
                 class:active={i === active}
-                title={`Use voice ${v.id} (${v.language})`}
+                title={`Use voice ${v.label} (${v.language})`}
                 onclick={() => choose(v.id)}
                 onpointermove={() => (active = i)}
               >

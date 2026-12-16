@@ -1,6 +1,7 @@
 // Kokoro voice ids are '<lang><gender>_<name>' (see hexgrad/Kokoro-82M VOICES.md), e.g. af_heart, bm_george.
 // Language packs add voices whose language comes from the sidecar (espeak-ng code).
-// Kartoffel TinyVoca (German) voice ids are '<f|m|s><2 digits>': female, male, studio/narrator, e.g. m10.
+// Kartoffel TinyVoca (German) voice ids are '<f|m|s><2 digits>', e.g. m10. The letter is the model's own label and does
+// not match what is heard, so the picker shows a kind (female, male, studio) and a word assigned by listening to each voice.
 // Pure module (no asset imports) so it can be unit-tested with `node --test`.
 
 /** espeak-ng language code -> display name and ISO 3166 country code of the flag. */
@@ -83,19 +84,102 @@ export interface VoiceInfo {
   label: string
   /** Spoken with the base model although its language is unknown. */
   fallback: boolean
+  /** Kartoffel TinyVoca only: the characterising word, which orders the voices of a group. */
+  word?: string
 }
 
 const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-const TINYVOCA_KIND: Record<string, 'female' | 'male' | 'studio'> = { f: 'female', m: 'male', s: 'studio' }
+type TinyvocaKind = 'female' | 'male' | 'studio'
+
+/** The model's own id letter, the fallback for a voice that is not in `TINYVOCA_TRAITS`. */
+const TINYVOCA_KIND: Record<string, TinyvocaKind> = { f: 'female', m: 'male', s: 'studio' }
+
+/** Kind and one characterising word per voice, assigned by listening (a test keeps the table complete). */
+const TINYVOCA_TRAITS: Record<string, [TinyvocaKind, string]> = {
+  f01: ['female', 'Student3'],
+  f02: ['male', 'Funnystory4'],
+  f03: ['female', 'Soothing'],
+  f04: ['male', 'Storyteller6'],
+  f05: ['male', 'Oldtimer'],
+  f06: ['female', 'Soft'],
+  f07: ['female', 'Announcer'],
+  f11: ['male', 'Funnystory3'],
+  f12: ['female', 'Sprint'],
+  f13: ['female', 'Teacher'],
+  f14: ['male', 'Announcer5'],
+  f15: ['male', 'Tenor4'],
+  f16: ['female', 'News4'],
+  f18: ['male', 'Storyteller4'],
+  f19: ['male', 'Tenor3'],
+  f20: ['female', 'Slow'],
+  f21: ['male', 'Tenor2'],
+  f24: ['male', 'Storyteller5'],
+  f25: ['female', 'Radio1'],
+  f26: ['male', 'Announcer4'],
+  f27: ['female', 'Student2'],
+  f28: ['female', 'Radio2'],
+  f29: ['female', 'Soft2'],
+  f30: ['male', 'Funnystory5'],
+  f31: ['female', 'News3'],
+  f32: ['male', 'Oldtimer2'],
+  m02: ['female', 'Warm'],
+  m03: ['male', 'Tenor5'],
+  m04: ['male', 'Tenor'],
+  m06: ['female', 'News2'],
+  m07: ['male', 'Storyteller1'],
+  m08: ['studio', 'Radio4'],
+  m09: ['studio', 'Radio5'],
+  m10: ['studio', 'Radio6'],
+  m11: ['female', 'News1'],
+  m12: ['studio', 'News3'],
+  m13: ['male', 'Announcer2'],
+  m14: ['male', 'Announcer'],
+  m15: ['studio', 'Radio2'],
+  m16: ['studio', 'Fairytale'],
+  m17: ['male', 'Advertising2'],
+  m20: ['male', 'Sprint'],
+  m21: ['studio', 'Radio3'],
+  m22: ['studio', 'Weather'],
+  m24: ['studio', 'Radio7'],
+  m25: ['female', 'Softer'],
+  m26: ['male', 'Reverb'],
+  m27: ['female', 'Storyteller1'],
+  m29: ['studio', 'News2'],
+  m30: ['studio', 'News5'],
+  m32: ['studio', 'News4'],
+  s01: ['male', 'Obelix2'],
+  s02: ['male', 'Storyteller7'],
+  s03: ['studio', 'Hiss'],
+  s04: ['studio', 'Tagesschau2'],
+  s05: ['female', 'Warm2'],
+  s06: ['female', 'Storyteller'],
+  s07: ['male', 'Storyteller3'],
+  s08: ['male', 'Obelix'],
+  s09: ['studio', 'News6'],
+  s10: ['studio', 'Radio1'],
+  s11: ['studio', 'News1'],
+  s12: ['male', 'Storyteller2'],
+  s13: ['female', 'Soothing2'],
+  s14: ['female', 'Student'],
+  s15: ['male', 'Announcer6'],
+  s16: ['male', 'Funnystory6'],
+  s17: ['male', 'Advertising'],
+  s18: ['studio', 'Hiss2'],
+  s19: ['male', 'Funnystory2'],
+  s20: ['male', 'Funnystory1'],
+  s21: ['male', 'Announcer3'],
+  s22: ['female', 'Student4'],
+  s23: ['female', 'Child'],
+}
 
 export function voiceInfo(id: string, detail?: VoiceDetail, packName?: string): VoiceInfo {
   const tv = /^([fms])(\d{2})$/.exec(id)
   if (tv && detail?.language === 'de' && !detail.pack) {
-    const kind = TINYVOCA_KIND[tv[1]]
+    const [kind, word] = TINYVOCA_TRAITS[id] ?? [TINYVOCA_KIND[tv[1]], '']
     const gender = kind === 'studio' ? null : kind
-    const name = id.toUpperCase()
-    return { id, language: 'German', group: `German · ${kind}`, country: 'de', gender, name, label: `${name} (${kind})`, fallback: detail.fallback }
+    const name = word || id.toUpperCase()
+    return { id, language: 'German', group: `German · ${kind}`, country: 'de', gender, name, label: `${name} (${kind})`, fallback: detail.fallback, word: name }
   }
   const m = /^([a-z])([fm])_(.+)$/.exec(id)
   const gender = m ? (m[2] === 'f' ? 'female' : 'male') : null
@@ -112,13 +196,18 @@ export function voiceInfo(id: string, detail?: VoiceDetail, packName?: string): 
   return { id, language, group: language, country: lang?.country ?? null, gender, name, label, fallback }
 }
 
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+const byWord = (voices: VoiceInfo[]) =>
+  voices.every((v) => v.word) ? [...voices].sort((a, b) => collator.compare(a.word!, b.word!) || a.id.localeCompare(b.id)) : voices
+
 export interface VoiceGroup {
   name: string
   country: string | null
   voices: VoiceInfo[]
 }
 
-/** Groups voices: built-in languages in Kokoro order, then packs by name, then 'Other'; voice order is kept. */
+/** Groups voices: built-in languages in Kokoro order, then packs by name, then 'Other'. Voice order is kept, except for
+ * Kartoffel TinyVoca: its voices are listed alphabetically by their word (numbers in order, the id breaks ties). */
 export function groupVoices(ids: string[], details: VoiceDetail[] = [], packNames: Record<string, string> = {}): VoiceGroup[] {
   const byId = new Map(details.map((d) => [d.id, d]))
   const groups = new Map<string, VoiceInfo[]>()
@@ -131,7 +220,7 @@ export function groupVoices(ids: string[], details: VoiceDetail[] = [], packName
   const rank = (name: string) => (name === 'Other' ? 1000 : base.includes(name) ? base.indexOf(name) : 100)
   return [...groups.keys()]
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
-    .map((name) => ({ name, country: groups.get(name)![0].country, voices: groups.get(name)! }))
+    .map((name) => ({ name, country: groups.get(name)![0].country, voices: byWord(groups.get(name)!) }))
 }
 
 /** Preferred voice when none is chosen or the chosen one is gone (e.g. after switching the engine). */

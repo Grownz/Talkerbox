@@ -28,7 +28,8 @@ GAP_SECONDS = 0.12  # silence between chunks of one request
 FILES = ("acoustic_encoder.onnx", "acoustic_decoder.onnx", "vocoder.onnx",
          "lexicon.tsv", "case_lexicon.tsv", "g2p.npz", "g2p.json")
 
-# Speaker ids are the indices into this list (from the model's config): f = female, m = male, s = studio/narrator.
+# Speaker ids are the indices into this list (from the model's config). The f/m/s letters are the model's own labels and
+# do not match what is heard; the app shows kinds assigned by listening (TINYVOCA_TRAITS in app/src/lib/voices.ts).
 VOICES = (tuple(f"f{n:02d}" for n in (1, 2, 3, 4, 5, 6, 7, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26, 27, 28,
                                        29, 30, 31, 32))
           + tuple(f"m{n:02d}" for n in (2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 21, 22, 24, 25, 26, 27,

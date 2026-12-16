@@ -91,7 +91,7 @@ other four from the model repository at revision `a7ba7dc2`, each pinned by size
   splits longer text into chunks, preferably after sentence ends, with fewer tokens per chunk at slower speeds, and
   joins them with 0.12 s of silence. Each chunk is phonemised in context first, so numbers and abbreviations are
   expanded as in the full sentence.
-- `/voices` lists 74 voices (`f01`...`f32` female, `m02`...`m32` male, `s01`...`s23` studio), all with language
+- `/voices` lists 74 voices (`f01`...`f32`, `m02`...`m32`, `s01`...`s23`: the model's own labels, which do not match the voices heard; the app assigns kinds itself), all with language
   `de`, no pack and no fallback. `X-TTS-Model` is `tinyvoca`.
 - Text with nothing to pronounce (only punctuation, emoji) gets a 422.
 - Load takes about 0.5 s and 270 MB (mostly the lexicon). While speaking, memory grows by about 10 MB per second of

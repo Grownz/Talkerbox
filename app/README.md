@@ -288,7 +288,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   download, so a missing release asset shows as `Download failed: HTTP 404`. The files go to `tts\tinyvoca`, or "Use
   existing folder…" (`set_tinyvoca_dir`, setting `tinyvocaDir`) points at a folder that holds all seven files (each at
   least half its pinned size, so another upstream version also works). Files in a folder you chose are never deleted.
-  Voices `f01`... are shown as "M10 (male)" etc., grouped as German female, male and studio.
+  Voices are shown as "Radio6 (studio)" etc., sorted alphabetically by that word within each group (the id is not shown): the model's id letter (f/m/s) does not match what is heard, so kind
+  (female, male, studio) and one characterising word come from listening to every voice (`TINYVOCA_TRAITS` in
+  `src/lib/voices.ts`; a test keeps it complete). The ids themselves, and so stored settings, are unchanged.
 - **Extra voices**: on the Speech page, "Add model or voice from link" accepts a HuggingFace link (`/blob/` pages are turned into
   `/resolve/` links) or any direct URL to a `.pt`/`.npy`/`.npz`/`.bin` file of at most 50 MB. Files are stored in
   `tts\voices` in the local app data dir. The sidecar gets `--voices-dir` when that folder holds a voice file, and a
@@ -349,7 +351,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   images, and Windows has no flag emoji. Voice labels look like "Heart (female)", with the raw id as tooltip. The
   language mapping lives in `src/lib/voices.ts` (Kokoro prefix letters a/b/e/f/h/i/j/p/z per Kokoro-82M VOICES.md).
   Unknown prefixes get a globe. Kartoffel TinyVoca voices (`f01`, `m10`, `s01`, language `de` from the sidecar) are
-  grouped as German female, male and studio.
+  grouped as German female, male and studio by `TINYVOCA_TRAITS` (assigned by listening, not by the id letter).
 - **Speech input** (`src-tauri/src/stt.rs`, offline, in-process): the microphone button in the composer starts and
   stops listening (red while listening). Audio from the chosen recording device is captured with `cpal`, downmixed
   to mono, resampled to 16 kHz (box-filter averaging) and fed to Vosk in 100 ms chunks on its own thread, off the
