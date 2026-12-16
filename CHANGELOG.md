@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-16
+
 ### Added
 - **System prompt per model**: a button next to the model picker opens a dialog to choose "No template" or one of
   three templates (Friendly chat partner, Spoken replies, Critical thinker) and add your own text (up to 4000
@@ -258,7 +260,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/Grownz/Talkerbox/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Grownz/Talkerbox/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Grownz/Talkerbox/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Grownz/Talkerbox/compare/v0.6.0...v0.6.1
