@@ -7,7 +7,9 @@ import {
   TEMPLATES,
   composeSystem,
   promptError,
+  overLimit,
   promptLabel,
+  withPrompt,
 } from '../src/lib/systemPrompts.ts'
 
 const friendly = TEMPLATES.find((t) => t.id === 'friendly-chat')!
@@ -50,4 +52,26 @@ test('templates are distinct and the longest prompt fits the backend limit', () 
     const longest = composeSystem({ template: t.id, text: 'a'.repeat(MAX_PROMPT_CHARS) })
     assert.ok(longest.length + 100 <= MAX_SYSTEM_CHARS, `${t.id}: ${longest.length}`)
   }
+})
+
+test("a model's prompt is set, replaced and removed without changing the others", () => {
+  const a = { template: 'spoken-replies', text: '' }
+  const b = { template: null, text: 'Call me Sam.' }
+  const all = { m1: a, m2: b }
+  assert.deepEqual(withPrompt(all, 'm1', null), { m2: b }) // deleting model m1 removes its prompt
+  assert.deepEqual(withPrompt(all, 'm3', null), all)
+  assert.deepEqual(withPrompt(all, 'm2', a), { m1: a, m2: a })
+  assert.deepEqual(withPrompt(undefined, 'm1', b), { m1: b })
+  assert.deepEqual(withPrompt(undefined, 'm1', null), {})
+  assert.deepEqual(all, { m1: a, m2: b }, 'the input is not changed')
+})
+
+test('overLimit: typing or pasting past the limit, selections make room', () => {
+  const full = 'x'.repeat(MAX_PROMPT_CHARS)
+  assert.equal(overLimit(full, 0, 1), true)
+  assert.equal(overLimit(full.slice(1), 0, 1), false)
+  assert.equal(overLimit(full, 5, 5), false) // replaces a selection of the same size
+  assert.equal(overLimit(full, 5, 6), true)
+  assert.equal(overLimit('', 0, MAX_PROMPT_CHARS), false)
+  assert.equal(overLimit('', 0, MAX_PROMPT_CHARS + 1), true)
 })

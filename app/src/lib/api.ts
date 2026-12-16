@@ -228,6 +228,9 @@ export const api = {
   setTinyvocaDir: (path: string | null) => invoke<TtsStatus>('set_tinyvoca_dir', { path }),
   deleteTinyvocaFiles: () => invoke<TtsStatus>('delete_tinyvoca_files'),
   /** Downloads the missing TinyVoca files; true if cancelled. */
+  /** Downloads installed speech model files again when they no longer match this version's pinned checksums; true if cancelled. */
+  updateTtsFiles: (id: string, onProgress: (p: Progress) => void) =>
+    invoke<boolean>('update_tts_files', { id, onProgress: channel(onProgress) }),
   checkUpdate: () => invoke<UpdateInfo | null>('check_update'),
   /** Downloads the installer, starts it and quits the app; true if cancelled. */
   installUpdate: (id: string, onProgress: (p: Progress) => void) =>

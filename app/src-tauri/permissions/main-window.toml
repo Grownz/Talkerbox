@@ -83,4 +83,5 @@ permissions = [
   "allow-open-notices",
   "allow-check-update",
   "allow-install-update",
+  "allow-update-tts-files",
 ]

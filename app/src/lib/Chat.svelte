@@ -21,7 +21,7 @@
   import Icon from './Icon.svelte'
   import Reply from './Reply.svelte'
   import SystemPromptDialog from './SystemPromptDialog.svelte'
-  import { composeSystem, promptLabel, type SystemPromptChoice } from './systemPrompts'
+  import { composeSystem, promptLabel, withPrompt, type SystemPromptChoice } from './systemPrompts'
   import VoicePicker from './VoicePicker.svelte'
   import { pickVoice } from './voices'
 
@@ -127,8 +127,7 @@
   function savePrompt(choice: SystemPromptChoice | null) {
     const model = settings.lastModel
     if (model) {
-      const { [model]: _old, ...rest } = settings.systemPrompts ?? {}
-      settings.systemPrompts = choice ? { ...rest, [model]: choice } : rest
+      settings.systemPrompts = withPrompt(settings.systemPrompts, model, choice)
     }
     closePrompt()
   }

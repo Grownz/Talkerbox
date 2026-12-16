@@ -21,6 +21,7 @@
   import { STT_LANGUAGES, sttLanguageName } from './stt'
   import { Job } from './job.svelte'
   import JobStatus from './JobStatus.svelte'
+  import { withPrompt } from './systemPrompts'
   import Btn from './Btn.svelte'
   import { fit } from './fit'
   import Icon, { type IconName } from './Icon.svelte'
@@ -101,6 +102,7 @@
       return
     try {
       await api.deleteModel(name)
+      settings.systemPrompts = withPrompt(settings.systemPrompts, name, null) // its system prompt goes with it
       await refresh()
       onModelsChanged()
     } catch (e) {

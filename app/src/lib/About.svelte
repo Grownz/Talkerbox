@@ -95,7 +95,7 @@
         role="switch"
         aria-checked={settings.checkUpdates}
         aria-label="Check for updates when Talkerbox starts"
-        title={settings.checkUpdates ? 'Talkerbox asks GitHub once when it opens; click to turn this off' : 'Click to have Talkerbox look for updates when it opens'}
+        title={settings.checkUpdates ? 'Talkerbox asks GitHub once when it opens, and updates downloaded speech model files that a new Talkerbox version replaces; click to turn this off' : 'Click to have Talkerbox look for updates when it opens'}
         onclick={() => settings && (settings.checkUpdates = !settings.checkUpdates)}
         ><span class="track"></span><span class="swl">Check for updates at startup</span></button
       >

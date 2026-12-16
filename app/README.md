@@ -44,7 +44,17 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   switches: progress window only, restart the app afterwards, keep user data) and exits. There is no signature file, so
   this protects against corrupt or swapped downloads, not against a compromised GitHub account. The check errors of
   the startup check stay silent; the About card shows them. Release process: the installer must be uploaded as
-  `Talkerbox_<version>_x64-setup.exe` to a normal (non-pre-release, non-draft) release.
+  `Talkerbox_<version>_x64-setup.exe` to a normal (non-pre-release, non-draft) release. At startup `clean_installed`
+  deletes downloaded installers in `updates` whose version is not newer than the running one (a newer or partial
+  download of a newer version stays for resuming).
+- **Speech model files follow the pinned checksums** (`src-tauri/src/ttsupdate.rs`, command `update_tts_files`, started
+  at startup with the same `checkUpdates` switch): the default Kokoro files and, if all seven are installed, the TinyVoca
+  files are hashed and every installed file that differs from its pinned SHA-256 is downloaded again from its pinned
+  address (shown as a banner while it runs; nothing happens, and no network is used, when all match). So a Talkerbox
+  version that pins a newer model export updates the installed files by itself. Nothing newer is adopted from upstream
+  on its own (an unpinned file could not be verified). Files in a user-chosen folder and files that are not installed are
+  never touched; the check is skipped while the speech engine runs. A Kokoro model saved under another file name is
+  not affected.
 - **Light/dark mode**: follows the Windows setting by default. The sun/moon switch at the bottom of the sidebar
   overrides it; the choice is kept in the webview's localStorage.
 - **Chat**: streamed replies (`/api/chat`), model picker (`/api/tags`), history kept in memory, stop button.

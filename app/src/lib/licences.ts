@@ -24,7 +24,7 @@ export const COMPONENTS: Component[] = [
   { name: 'eSpeak NG (TTS sidecar)', licence: 'GPL-3.0-or-later', url: 'https://github.com/espeak-ng/espeak-ng', source: 'shipped' },
   { name: 'phonemizer (TTS sidecar)', licence: 'GPL-3.0-or-later', url: 'https://github.com/bootphon/phonemizer', source: 'shipped' },
   { name: 'kokoro-onnx', licence: 'MIT', url: 'https://github.com/thewh1teagle/kokoro-onnx', source: 'shipped' },
-  { name: 'dizione German text front-end (TTS sidecar), by SebastianBodza', licence: 'CC-BY-4.0', url: 'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1', source: 'shipped' },
+  { name: 'dizione German text front-end (TTS sidecar), by SebastianBodza', licence: 'CC-BY-4.0 (a commit in the repository says Apache-2.0)', url: 'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1', source: 'shipped' },
   { name: 'ONNX Runtime', licence: 'MIT', url: 'https://github.com/microsoft/onnxruntime', source: 'shipped' },
   { name: 'NumPy', licence: 'BSD-3-Clause', url: 'https://github.com/numpy/numpy', source: 'shipped' },
   { name: 'Python runtime', licence: 'PSF-2.0', url: 'https://docs.python.org/3/license.html', source: 'shipped' },
@@ -32,7 +32,7 @@ export const COMPONENTS: Component[] = [
   { name: 'Kokoro-82M model and voices', licence: 'Apache-2.0', url: 'https://huggingface.co/hexgrad/Kokoro-82M', source: 'download' },
   {
     name: 'Kartoffel-TinyVoca-v0.1 model and front-end data, by SebastianBodza',
-    licence: 'CC-BY-4.0; the ONNX files are converted and modified (vocoder patched) by Talkerbox',
+    licence: 'CC-BY-4.0; the ONNX files are converted and modified (vocoder patched) by Talkerbox. The pronunciation lexicon seems to come from Wiktionary (CC BY-SA); its terms are unverified',
     url: 'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1',
     source: 'download',
   },

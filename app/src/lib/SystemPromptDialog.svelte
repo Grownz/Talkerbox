@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import Icon from './Icon.svelte'
-  import { MAX_PROMPT_CHARS, TEMPLATES, promptError, templateById, type SystemPromptChoice } from './systemPrompts'
+  import { MAX_PROMPT_CHARS, TEMPLATES, overLimit, promptError, templateById, type SystemPromptChoice } from './systemPrompts'
 
   let {
     model,
@@ -22,6 +22,23 @@
   // svelte-ignore state_referenced_locally
   let text = $state(current?.text ?? '')
   let dialog: HTMLElement | undefined = $state()
+
+  // Typing or pasting past the limit is refused by `maxlength`; the field shakes and turns red to say why.
+  let hit = $state(false)
+  let hitTimer: ReturnType<typeof setTimeout> | undefined
+  async function limitHit() {
+    hit = false
+    await tick() // restarts the animation when it is hit again
+    hit = true
+    clearTimeout(hitTimer)
+    hitTimer = setTimeout(() => (hit = false), 900)
+  }
+  function onBeforeInput(e: InputEvent) {
+    if (!e.inputType.startsWith('insert')) return
+    const el = e.currentTarget as HTMLTextAreaElement
+    const inserted = e.data ?? e.dataTransfer?.getData('text/plain') ?? '\n' // a line break has no data
+    if (overLimit(el.value, el.selectionEnd - el.selectionStart, inserted.length)) limitHit()
+  }
 
   const chosen = $derived(templateById(template))
   const error = $derived(promptError({ template, text }))
@@ -91,12 +108,15 @@
           bind:value={text}
           rows="4"
           maxlength={MAX_PROMPT_CHARS}
+          class="sp-text"
+          class:hit
+          onbeforeinput={onBeforeInput}
           aria-describedby="sp-count"
           aria-invalid={!!error}
           title={chosen ? 'Added after the template text, separated by a blank line' : 'Sent as the whole system prompt'}
           placeholder={chosen ? 'e.g. Call me Sam.' : 'e.g. You are a patient language tutor.'}
         ></textarea>
-        <span id="sp-count" class="help sp-count" class:err-text={!!error}>{text.length} / {MAX_PROMPT_CHARS} characters</span>
+        <span id="sp-count" class="help sp-count" class:err-text={!!error || hit} aria-live="polite">{text.length} / {MAX_PROMPT_CHARS} characters{hit ? ': limit reached' : ''}</span>
       </label>
       {#if error}<p class="err-text" role="alert">{error}</p>{/if}
     </div>

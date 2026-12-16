@@ -14,6 +14,8 @@ class Updater {
   /** The user hid the banner for this session. */
   dismissed = $state(false)
   readonly job = new Job()
+  /** Re-download of speech model files that no longer match this version's checksums (usually nothing to do). */
+  readonly models = new Job()
 
   /** Asks GitHub; errors stay in `error` (the startup check never interrupts the user with them). */
   check = async () => {
@@ -35,6 +37,10 @@ class Updater {
   /** Downloads and starts the installer; the backend quits the app once it runs. */
   install = () => {
     this.job.run((id, p) => api.installUpdate(id, p), 'Starting the installer…')
+  }
+
+  updateModels = () => {
+    this.models.run((id, p) => api.updateTtsFiles(id, p), 'Speech model files updated.')
   }
 
   notes = () => {

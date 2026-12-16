@@ -5,7 +5,7 @@ A Windows desktop chatbot that talks back. Talkerbox chats with a language model
 or [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German) speech engine, listens to your voice, and can show a talking avatar made from your own picture. Everything runs on
 your computer; after the one-time model downloads it works offline.
 
-> Status: early release (0.8.1). The installer is not code-signed, so Windows SmartScreen warns on first start.
+> Status: early release (0.8.2). The installer is not code-signed, so Windows SmartScreen warns on first start.
 
 [Changelog](CHANGELOG.md) · [Developer documentation](app/README.md) · [TTS sidecar](tts-sidecar/README.md) ·
 [Security](SECURITY.md) · [MIT licence](LICENSE)
@@ -126,7 +126,9 @@ Settings are stored in `%APPDATA%\com.talkerbox.app\settings.json`.
 All processing happens on your computer: the language model in your Ollama, speech in the bundled Kokoro or
 Kartoffel TinyVoca engine, speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes online to download files you ask for
 (each Smart select and Kartoffel TinyVoca file is checked against a fixed checksum) and, once at startup, to ask GitHub whether
-a newer release exists (no personal data is sent; switch it off on the About page). An update is only downloaded when you click
+a newer release exists (no personal data is sent; switch it off on the About page). With that switch on, installed speech model
+files are also checked against the checksums this version expects (no network unless a file differs) and downloaded again
+if a new Talkerbox version replaces them. An update is only downloaded when you click
 "Update now"; the installer is checked against the SHA-256 that GitHub reports for it, but it is not code-signed. Microphone audio is never written to disk.
 
 ## Install
@@ -281,11 +283,11 @@ the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runt
 `libgcc_s_seh-1.dll` (GPL-3.0 with the GCC Runtime Library Exception) and `libwinpthread-1.dll` (MIT-style licence),
 and the TTS sidecar, a separate program the app talks to over local HTTP. The sidecar is a PyInstaller one-file
 executable (bootloader GPL-2.0-or-later with the PyInstaller exception) built from kokoro-onnx (MIT), ONNX Runtime
-(MIT), NumPy (BSD-3-Clause), the dizione German text front-end of Kartoffel TinyVoca (CC-BY-4.0) and the Python
+(MIT), NumPy (BSD-3-Clause), the dizione German text front-end of Kartoffel TinyVoca (CC-BY-4.0; a commit there says Apache-2.0) and the Python
 runtime (PSF-2.0) with espeak-ng (GPL-3.0-or-later) and phonemizer
 (GPL-3.0-or-later), so the sidecar is distributed under the GPL-3.0; the app itself stays MIT.
 Downloaded on demand, not bundled: the Kokoro model and voices (Apache-2.0), the Kartoffel-TinyVoca-v0.1 model by
-SebastianBodza (CC-BY-4.0; its ONNX files are converted and modified by Talkerbox) with its pronunciation data, the
+SebastianBodza (CC-BY-4.0; its ONNX files are converted and modified by Talkerbox) with its pronunciation data (a lexicon that seems to be built from Wiktionary, CC BY-SA; the model repository names no source, so its terms are unverified), the
 Vosk small models (Apache-2.0), and for
 Smart select ONNX Runtime 1.31.1 (`onnxruntime.dll`, MIT) and the MobileSAM ONNX export from `Acly/MobileSAM` on
 Hugging Face (MobileSAM weights and the Segment Anything mask decoder Apache-2.0, export repository MIT), and for the

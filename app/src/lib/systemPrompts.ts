@@ -65,6 +65,20 @@ export const TEMPLATES: SystemTemplate[] = [
 
 export const templateById = (id: string | null | undefined) => TEMPLATES.find((t) => t.id === id)
 
+/** The prompts with the entry of `model` set to `choice`, or removed for null (the input is not changed). */
+export function withPrompt(prompts: Record<string, SystemPromptChoice> | undefined, model: string, choice: SystemPromptChoice | null): Record<string, SystemPromptChoice> {
+  const { [model]: _old, ...rest } = prompts ?? {}
+  return choice ? { ...rest, [model]: choice } : rest
+}
+
+/**
+ * Whether typing or pasting `inserted` characters over the selection would pass the limit of the free text.
+ * `value` is the current text, `selected` how many of its characters the insertion replaces.
+ */
+export function overLimit(value: string, selected: number, inserted: number): boolean {
+  return value.length - selected + inserted > MAX_PROMPT_CHARS
+}
+
 /** Error text when the free text is too long, else null. */
 export function promptError(choice: SystemPromptChoice | undefined): string | null {
   const n = choice?.text.length ?? 0

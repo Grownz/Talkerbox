@@ -1139,6 +1139,25 @@ svg.flag {
   font-size: var(--fs-sm);
   resize: vertical;
 }
+.sp-text.hit {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px var(--err-soft);
+  animation: sp-shake 0.35s;
+}
+@keyframes sp-shake {
+  20% {
+    transform: translateX(-6px);
+  }
+  40% {
+    transform: translateX(6px);
+  }
+  60% {
+    transform: translateX(-4px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
 .sp-count {
   align-self: flex-end;
   font-variant-numeric: tabular-nums;

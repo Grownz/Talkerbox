@@ -122,6 +122,23 @@ pub async fn check_update(state: State<'_, AppState>) -> Res<Option<UpdateInfo>>
     Ok(latest(&state).await?.map(|f| f.info))
 }
 
+/// An installer file (or its partial download) from `updates` whose version is not newer than `current`: the update it
+/// carried is installed, so the file is no longer needed. Other names and newer versions are left alone.
+fn is_installed_update(file_name: &str, current: &str) -> bool {
+    let version = file_name.strip_prefix("Talkerbox_").and_then(|r| r.split_once("_x64-setup.exe")).map(|(v, _)| v);
+    matches!((version.and_then(parse_version), parse_version(current)), (Some(v), Some(c)) if v <= c)
+}
+
+/// At startup: removes the downloaded installers of versions that are installed by now (about 50 MB each).
+pub fn clean_installed(app: &AppHandle) {
+    let Ok(dir) = data_dir(app).map(|d| d.join("updates")) else { return };
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if is_installed_update(&e.file_name().to_string_lossy(), env!("CARGO_PKG_VERSION")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Deletes installers (and partial downloads) of other versions from `dir`.
 fn clean_updates(dir: &Path, keep: &str) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -235,6 +252,18 @@ mod tests {
         let mut r = release("v0.8.0");
         r.assets[1].digest = Some(format!("sha256:{}", SHA.to_uppercase()));
         assert_eq!(pick(r, "0.7.1").unwrap().unwrap().sha256, SHA);
+    }
+
+    #[test]
+    fn installed_updates_are_recognised() {
+        let old = |n: &str| is_installed_update(n, "0.8.1");
+        assert!(old("Talkerbox_0.8.1_x64-setup.exe") && old("Talkerbox_0.8.0_x64-setup.exe"));
+        assert!(old("Talkerbox_0.8.1_x64-setup.exe.0123456789abcdef.part"), "its partial download too");
+        assert!(!old("Talkerbox_0.8.2_x64-setup.exe") && !old("Talkerbox_0.9.0_x64-setup.exe.aa.part"), "newer stays (resume)");
+        assert!(!old("Talkerbox_0.10.0_x64-setup.exe"), "numeric, not textual, order");
+        for other in ["notes.txt", "Talkerbox_x_x64-setup.exe", "Talkerbox_0.8.0.exe", "talkerbox_0.8.0_x64-setup.exe"] {
+            assert!(!old(other), "{other}");
+        }
     }
 
     #[test]

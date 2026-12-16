@@ -18,6 +18,7 @@ mod term;
 mod testsrv;
 mod tinyvoca;
 mod tts;
+mod ttsupdate;
 mod updater;
 
 use config::{Settings, TtsEngine};
@@ -1358,6 +1359,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(avatar::main_window_event)
+        .setup(|app| {
+            updater::clean_installed(app.handle());
+            Ok(())
+        })
         .manage(AppState {
             http,
             ollama: Mutex::new(None),
@@ -1452,6 +1457,7 @@ pub fn run() {
             links::open_notices,
             updater::check_update,
             updater::install_update,
+            ttsupdate::update_tts_files,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Talkerbox");

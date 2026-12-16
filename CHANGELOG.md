@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-16
+
+### Added
+- **Speech model files update themselves**: at startup (with the "Check for updates at startup" switch) installed Kokoro
+  and Kartoffel TinyVoca files that no longer match what this Talkerbox version expects are downloaded again. Nothing
+  happens, and nothing is downloaded, when they match.
+- The system prompt text field turns red and shakes when you try to type or paste past the 4000 characters.
+
+### Fixed
+- Deleting a model also removes its system prompt.
+- The installer downloaded for an update is deleted at the next start once that version is installed.
+
+### Changed
+- Licence notices: the Kartoffel TinyVoca pronunciation lexicon seems to be built from Wiktionary data (CC BY-SA), while the
+  model repository names no source for it; the notices now say that its terms are unverified and that Talkerbox only
+  downloads it unchanged.
+
 ## [0.8.1] - 2026-12-16
 
 ### Fixed
@@ -275,7 +292,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/Grownz/Talkerbox/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Grownz/Talkerbox/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Grownz/Talkerbox/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Grownz/Talkerbox/compare/v0.7.0...v0.7.1

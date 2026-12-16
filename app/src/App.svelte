@@ -109,7 +109,10 @@
     ;(async () => {
       settings = await api.getSettings()
       avatar.docked = settings.avatarDocked
-      if (settings.checkUpdates) updater.check()
+      if (settings.checkUpdates) {
+        updater.check()
+        updater.updateModels()
+      }
       await refresh()
       if (status && !status.running) {
         if (!status.exe) showPathDialog = true
@@ -329,6 +332,23 @@
             <button type="button" class="sm" title="Download the new version, install it and restart Talkerbox" onclick={updater.install}>Update now</button>
           {:else}
             <button type="button" class="ghost sm" onclick={() => updater.job.cancel()}>Cancel</button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if updater.models.error || (updater.models.busy && updater.models.progress?.total)}
+      <div class="banners">
+        <div class="banner {updater.models.error ? 'err' : 'info'}" role="status">
+          <Icon name={updater.models.error ? 'alert' : 'download'} />
+          <div class="body">
+            {#if updater.models.error}Updating the speech model files failed: {updater.models.error}{:else}Updating the speech model files to the version this Talkerbox expects.{/if}
+            <JobStatus job={updater.models} text={progressText(updater.models.progress)} />
+          </div>
+          {#if updater.models.error}
+            <button type="button" class="ghost sm" onclick={() => (updater.models.error = '')}>Dismiss</button>
+          {:else}
+            <button type="button" class="ghost sm" onclick={() => updater.models.cancel()}>Cancel</button>
           {/if}
         </div>
       </div>
