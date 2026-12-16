@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
 ### Added
 - Ollama server output: lines show their level (ERROR, WARN, INFO, DEBUG) as a coloured text label and a short HH:MM:SS
   time (full timestamp on hover), with level filter chips, a search box with match count and highlighting, a Raw toggle
@@ -250,7 +252,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Grownz/Talkerbox/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/Grownz/Talkerbox/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/Grownz/Talkerbox/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Grownz/Talkerbox/compare/v0.5.1...v0.6.0
