@@ -1,6 +1,6 @@
 [package]
 name = "talkerbox"
-version = "0.8.2"
+version = "0.8.3"
 description = "Talkerbox: local chatbot with spoken replies (Ollama + TTS sidecar)"
 edition = "2021"
 
@@ -39,3 +39,8 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# Checksums of multi-GB downloads and GGUF imports are the one long-running loop in Rust code; size-optimised code
+# would make them slower, and the extra size is small.
+[profile.release.package.sha2]
+opt-level = 3

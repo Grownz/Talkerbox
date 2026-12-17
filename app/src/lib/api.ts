@@ -205,6 +205,7 @@ export const api = {
     }),
   ollamaLog: () => invoke<LogLine[]>('ollama_log'),
   ollamaLogClear: () => invoke<void>('ollama_log_clear'),
+  ollamaLogWatch: (open: boolean) => invoke<void>('ollama_log_watch', { open }),
   cancel: (id: string) => invoke<void>('cancel', { id }),
   pullModel: (id: string, input: string, onProgress: (p: Progress) => void) =>
     invoke<boolean>('pull_model', { id, input, onProgress: channel(onProgress) }),

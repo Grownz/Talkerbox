@@ -86,9 +86,13 @@
   })
 
   // Keep the newest text visible while streaming: on new messages here, and after each (throttled) reply render.
-  const scrollToEnd = () => log?.scrollTo({ top: log.scrollHeight })
+  // Following stops when the user scrolls up and resumes at the end (growing text fires no scroll event).
+  let follow = true
+  const scrollToEnd = () => follow && log?.scrollTo({ top: log.scrollHeight })
+  const onLogScroll = () => log && (follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 40)
   $effect(() => {
     void messages.length
+    follow = true // a new message always shows
     tick().then(scrollToEnd)
   })
 
@@ -576,7 +580,7 @@
   <SystemPromptDialog model={modelName} current={promptChoice} onSave={savePrompt} onClose={closePrompt} />
 {/if}
 
-<div class="scroll" bind:this={log}>
+<div class="scroll" bind:this={log} onscroll={onLogScroll}>
   <div class="msgs">
     {#if !running || !models.length || !messages.length}
       <div class="empty">

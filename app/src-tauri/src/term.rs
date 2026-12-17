@@ -3,11 +3,19 @@
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 pub const EVENT: &str = "ollama-log";
 const CAP: usize = 5000;
+
+/// Whether the terminal view is open: lines are only sent as events then (the view loads the buffer when it opens).
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_watched(on: bool) {
+    WATCHED.store(on, Ordering::Relaxed);
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct LogLine {
@@ -52,7 +60,9 @@ pub fn capture(r: impl Read + Send + 'static, buf: Arc<Mutex<LogBuf>>, app: AppH
             let line = String::from_utf8_lossy(&raw).trim_end_matches(['\r', '\n']).to_string();
             raw.clear();
             let l = buf.lock().unwrap_or_else(|e| e.into_inner()).push(line);
-            let _ = app.emit(EVENT, l);
+            if WATCHED.load(Ordering::Relaxed) {
+                let _ = app.emit(EVENT, l);
+            }
         }
     });
 }

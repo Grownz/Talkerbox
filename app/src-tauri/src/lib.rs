@@ -214,12 +214,12 @@ fn valid_model_name(name: &str) -> Res<()> {
 
 // ---------- settings ----------
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_settings(app: AppHandle) -> Settings {
     config::load(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_settings(app: AppHandle, settings: Settings) -> Res<()> {
     config::save_from_ui(&app, settings)
 }
@@ -251,7 +251,7 @@ async fn ollama_status(app: AppHandle, state: State<'_, AppState>) -> Res<Ollama
 }
 
 /// Validates a user-picked folder or exe and persists it.
-#[tauri::command]
+#[tauri::command(async)]
 fn set_ollama_path(app: AppHandle, path: String) -> Res<String> {
     let exe = discovery::exe_from_user_path(Path::new(path.trim()), |p| p.is_dir())
         .ok_or("Please pick ollama.exe or the folder containing it")?;
@@ -312,6 +312,12 @@ async fn ollama_stop(app: AppHandle, state: State<'_, AppState>) -> Res<OllamaSt
 #[tauri::command]
 fn ollama_log(state: State<'_, AppState>) -> Vec<term::LogLine> {
     state.ollama_log.lock().unwrap().snapshot()
+}
+
+/// The terminal view tells whether it is open; closed, new lines are buffered but not sent as events.
+#[tauri::command]
+fn ollama_log_watch(open: bool) {
+    term::set_watched(open);
 }
 
 #[tauri::command]
@@ -509,7 +515,7 @@ fn tts_file(p: &Path) -> TtsFile {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn tts_status(app: AppHandle, state: State<'_, AppState>) -> Res<TtsStatus> {
     let (dir, custom_dir) = tts_dir(&app)?;
     let running = {
@@ -550,7 +556,7 @@ fn tts_status(app: AppHandle, state: State<'_, AppState>) -> Res<TtsStatus> {
 }
 
 /// Points Talkerbox at an existing folder with Kokoro files (None = back to the app data dir).
-#[tauri::command]
+#[tauri::command(async)]
 fn set_tts_model_dir(app: AppHandle, state: State<'_, AppState>, path: Option<String>) -> Res<TtsStatus> {
     let path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     if let Some(p) = &path {
@@ -594,7 +600,7 @@ async fn download_tts_file(app: AppHandle, state: State<'_, AppState>, id: Strin
 }
 
 /// Points Talkerbox at an existing folder with the TinyVoca files (None = back to the app data dir).
-#[tauri::command]
+#[tauri::command(async)]
 fn set_tinyvoca_dir(app: AppHandle, state: State<'_, AppState>, path: Option<String>) -> Res<TtsStatus> {
     let path = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
     if let Some(p) = &path {
@@ -703,7 +709,7 @@ async fn tts_link_info(state: State<'_, AppState>, url: String) -> Res<LinkInfo>
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_packs(app: AppHandle) -> Res<Vec<packs::Pack>> {
     Ok(packs::list(&packs_dir(&app)?).into_iter().map(|(_, p)| p).collect())
 }
@@ -805,7 +811,7 @@ struct FeaturedView {
     installed: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_featured(app: AppHandle) -> Res<Vec<FeaturedView>> {
     let installed: Vec<String> = packs::list(&packs_dir(&app)?).into_iter().map(|(_, p)| p.id).collect();
     Ok(featured::FEATURED
@@ -939,7 +945,7 @@ async fn delete_pack(app: AppHandle, state: State<'_, AppState>, pack_id: String
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_custom_voices(app: AppHandle) -> Res<Vec<TtsFile>> {
     Ok(tts::custom_voices(&voices_dir(&app)?).iter().map(|p| tts_file(p)).collect())
 }
@@ -1075,11 +1081,7 @@ async fn tts_voices(state: State<'_, AppState>) -> Res<tts::VoiceList> {
 #[tauri::command]
 async fn tts_synthesize(state: State<'_, AppState>, text: String, voice: String, speed: f32) -> Res<Response> {
     let speed = speed.clamp(0.5, 2.0);
-    let (wav, fallback) = tts::synthesize(&state.http, tts_port(&state)?, &text, &voice, speed).await?;
-    let mut out = Vec::with_capacity(wav.len() + 1);
-    out.push(u8::from(fallback));
-    out.extend_from_slice(&wav);
-    Ok(Response::new(out))
+    Ok(Response::new(tts::synthesize(&state.http, tts_port(&state)?, &text, &voice, speed).await?))
 }
 
 // ---------- speech input ----------
@@ -1107,7 +1109,7 @@ struct SttStatus {
     models: Vec<SttModelView>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stt_status(app: AppHandle, state: State<'_, AppState>) -> Res<SttStatus> {
     let dir = stt_dir(&app)?;
     stt::clean_stale(&dir);
@@ -1269,7 +1271,7 @@ struct SamStatus {
     bytes: u64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn sam_status(app: AppHandle) -> Res<SamStatus> {
     let dir = sam_dir(&app)?;
     sam::clean_stale(&dir);
@@ -1386,6 +1388,7 @@ pub fn run() {
             ollama_stop,
             ollama_log,
             ollama_log_clear,
+            ollama_log_watch,
             list_models,
             model_capabilities,
             delete_model,

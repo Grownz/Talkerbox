@@ -19,6 +19,7 @@ const fake = {
   synth: [] as Pending[],
   sources: [] as FakeSource[],
   puppet: [] as string[],
+  resync: [] as (() => any[])[],
 }
 ;(globalThis as any).__speakerFake = fake
 
@@ -29,6 +30,7 @@ export const errText = (e) => String(e?.message ?? e)
 export const api = { ttsSynthesize: (text) => new Promise((resolve, reject) =>
   f.synth.push({ text, reject, resolve: () => resolve({ wav: new ArrayBuffer(8), fallback: false }) })) }`,
   './avatar.svelte': `export const avatarShown = () => false
+export const onResync = (f) => globalThis.__speakerFake.resync.push(f)
 export const sendToPuppet = (ev) => globalThis.__speakerFake.puppet.push(ev)`,
 })
 
@@ -37,6 +39,9 @@ export const sendToPuppet = (ev) => globalThis.__speakerFake.puppet.push(ev)`,
   destination = {}
   resume() {
     return Promise.resolve()
+  }
+  getOutputTimestamp() {
+    return {}
   }
   async decodeAudioData() {
     return { duration: 1, sampleRate: 16000, getChannelData: () => new Float32Array(16) }
@@ -63,6 +68,7 @@ function setup() {
   fake.synth.length = 0
   fake.sources.length = 0
   fake.puppet.length = 0
+  fake.resync.length = 0
   const sp = new Speaker('test')
   const log = { errors: [] as string[], speaking: [] as boolean[] }
   sp.onError = (m) => log.errors.push(m)
@@ -140,4 +146,18 @@ test('new text right after stop is spoken once the cancelled synthesis returns',
   fake.synth[1].resolve()
   await tick()
   assert.equal(fake.sources.length, 1)
+})
+
+test('an avatar that appears mid-speech gets the sentences still playing', async () => {
+  const { sp } = setup()
+  sp.feed('One. ')
+  fake.synth[0].resolve()
+  await tick()
+  assert.equal(fake.puppet.filter((e) => e === 'avatar://sentence').length, 0) // no avatar was shown: nothing sent yet
+  const active = fake.resync.flatMap((f) => f())
+  assert.equal(active.length, 1)
+  assert.equal(active[0].source, 'test')
+  assert.ok(active[0].envelope.length > 0 && active[0].sentMs > 0)
+  fake.sources[0].onended!()
+  assert.equal(fake.resync.flatMap((f) => f()).length, 0) // over: nothing to hand on
 })

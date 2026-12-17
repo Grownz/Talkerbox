@@ -223,7 +223,7 @@ pub struct FaceStatus {
     runtime: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn face_status(app: AppHandle) -> Result<FaceStatus, String> {
     let (d, s) = (dir(&app)?, sam_dir(&app)?);
     Ok(FaceStatus { installed: installed(&d, &s), bytes: sam::disk_size(&d), runtime: s.join(sam::RUNTIME_DLL).is_file() })

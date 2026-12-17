@@ -1,6 +1,7 @@
 // Main-window side of the avatar: the puppet window, the docked view in the sidebar, and events to both.
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo, listen } from '@tauri-apps/api/event'
+import type { AvatarSentence } from './avatarQueue'
 import { LocalBus } from './localBus'
 
 export type AvatarBg = 'normal' | 'green' | 'transparent'
@@ -58,6 +59,7 @@ export function watchPuppet(options: () => AvatarOptions, onOpacity: (v: number)
       if (avatar.docked) return void puppetClose().catch(() => {})
       avatar.open = true
       sendToPuppet('avatar://options', options())
+      resyncAvatar()
     }),
     listen('avatar://closed', () => (avatar.open = false)),
     // The window's dock button; the backend closes the window right after.
@@ -73,6 +75,14 @@ export function watchPuppet(options: () => AvatarOptions, onOpacity: (v: number)
   // After a reload of this window an avatar window may still be open: it answers with `avatar://ready`.
   void Promise.all(off).then(() => emitTo('puppet', 'avatar://ping').catch(() => {}))
   return () => off.forEach((p) => void p.then((u) => u()))
+}
+
+const resyncs = new Set<() => AvatarSentence[]>()
+/** A speaker registers what it is playing; `resyncAvatar` hands it to an avatar that has just appeared. */
+export const onResync = (active: () => AvatarSentence[]) => void resyncs.add(active)
+/** Sends the sentences playing right now to the (new) avatar view, so its mouth carries on instead of stopping. */
+export function resyncAvatar() {
+  for (const active of resyncs) for (const s of active()) sendToPuppet('avatar://sentence', s)
 }
 
 /** Events go to the puppet window while it is open and to the docked view while it is shown. */

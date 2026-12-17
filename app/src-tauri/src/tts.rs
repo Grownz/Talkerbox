@@ -277,8 +277,9 @@ pub async fn voices(http: &reqwest::Client, port: u16) -> Result<VoiceList, Stri
     r.json::<VoiceList>().await.map_err(net_err)
 }
 
-/// Returns the WAV bytes and whether the sidecar fell back to the base model (`X-TTS-Fallback: 1`).
-pub async fn synthesize(http: &reqwest::Client, port: u16, text: &str, voice: &str, speed: f32) -> Result<(Vec<u8>, bool), String> {
+/// Returns one flag byte (1 = the sidecar fell back to the base model, `X-TTS-Fallback: 1`) followed by the WAV bytes,
+/// the layout of the binary IPC response (it cannot carry headers), built with a single copy of the audio.
+pub async fn synthesize(http: &reqwest::Client, port: u16, text: &str, voice: &str, speed: f32) -> Result<Vec<u8>, String> {
     let r = http
         .post(format!("http://127.0.0.1:{port}/synthesize"))
         .json(&json!({ "text": text, "voice": voice, "speed": speed }))
@@ -288,7 +289,11 @@ pub async fn synthesize(http: &reqwest::Client, port: u16, text: &str, voice: &s
         .map_err(net_err)?;
     let r = crate::ollama::check(r).await?;
     let fallback = r.headers().get("x-tts-fallback").is_some_and(|v| v.as_bytes() == b"1");
-    Ok((r.bytes().await.map_err(net_err)?.to_vec(), fallback))
+    let wav = r.bytes().await.map_err(net_err)?;
+    let mut out = Vec::with_capacity(wav.len() + 1);
+    out.push(u8::from(fallback));
+    out.extend_from_slice(&wav);
+    Ok(out)
 }
 
 #[cfg(test)]

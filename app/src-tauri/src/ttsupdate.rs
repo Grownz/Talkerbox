@@ -34,9 +34,38 @@ fn installed_items(app: &AppHandle) -> Res<Vec<Item>> {
     Ok(items)
 }
 
+/// `path|size|mtime|sha256` of an installed file: a file that still has this key was hashed before and matched.
+fn stamp(i: &Item) -> Option<String> {
+    let m = std::fs::metadata(&i.dest).ok().filter(|m| m.is_file())?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}|{}|{t}|{}", i.dest.display(), m.len(), i.sha256))
+}
+
 /// The items whose file exists and does not have the pinned checksum. A file that cannot be read is left alone.
-fn outdated(items: Vec<Item>) -> Vec<Item> {
-    items.into_iter().filter(|i| i.dest.is_file() && crate::sam::sha256_file(&i.dest).is_ok_and(|h| h != i.sha256)).collect()
+/// `verified` holds the stamps of files that matched on an earlier start: those are not read again (that saved
+/// hashing hundreds of MB at every start). It is replaced by the stamps of the files that match now.
+fn outdated(items: Vec<Item>, verified: &mut std::collections::HashSet<String>) -> Vec<Item> {
+    let known = std::mem::take(verified);
+    let mut todo = Vec::new();
+    for i in items {
+        let Some(s) = stamp(&i) else { continue };
+        if known.contains(&s) {
+            verified.insert(s);
+        } else {
+            match crate::sam::sha256_file(&i.dest) {
+                Ok(h) if h == i.sha256 => {
+                    verified.insert(s);
+                }
+                Ok(_) => todo.push(i),
+                Err(_) => {}
+            }
+        }
+    }
+    todo
+}
+
+fn stamps_file(app: &AppHandle) -> Res<PathBuf> {
+    Ok(crate::data_dir(app)?.join("tts-verified.json"))
 }
 
 /// Downloads every installed model file that no longer matches its pinned checksum (nothing to do = no network and no
@@ -49,7 +78,20 @@ pub async fn update_tts_files(app: AppHandle, state: State<'_, AppState>, id: St
         return Ok(false);
     }
     let items = installed_items(&app)?;
-    let todo = tauri::async_runtime::spawn_blocking(move || outdated(items)).await.map_err(|e| e.to_string())?;
+    let file = stamps_file(&app)?;
+    let todo = tauri::async_runtime::spawn_blocking(move || {
+        let mut verified: std::collections::HashSet<String> =
+            std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let before = verified.clone();
+        let todo = outdated(items, &mut verified);
+        if verified != before {
+            // Only a cache: a failed write just means the files are hashed again next time.
+            let _ = serde_json::to_vec(&verified).map(|b| crate::config::write_atomic(&file, &b));
+        }
+        todo
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let op = state.op(&id);
     for (n, i) in todo.iter().enumerate() {
         let (url, name) = download::safe_file_name(&i.url)?;
@@ -89,8 +131,15 @@ mod tests {
             item(&d, "missing.bin", sha(b"new")), // not installed: left to the download button
             item(&d, "folder.bin", sha(b"new")),
         ];
-        let names: Vec<String> = outdated(items).iter().map(|i| i.dest.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut verified = std::collections::HashSet::new();
+        let names: Vec<String> = outdated(items, &mut verified).iter().map(|i| i.dest.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["old.bin"]);
+        // Only the file that matched is remembered; it is not hashed again while size and time stay the same.
+        assert_eq!(verified.len(), 1);
+        let same = vec![item(&d, "same.bin", sha(b"new"))];
+        std::fs::write(d.join("same.bin"), b"xyz").unwrap(); // same name, other content, new size
+        assert_eq!(outdated(same, &mut verified).len(), 1, "a changed file is hashed again");
+        assert!(verified.is_empty());
         let _ = std::fs::remove_dir_all(&d);
     }
 

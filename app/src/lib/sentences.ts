@@ -2,22 +2,36 @@
 
 // End of a sentence: . ! ? or an ellipsis followed by whitespace (optionally after a closing quote/bracket),
 // CJK full-width terminators (no space follows them), or a newline.
-const SENTENCE_END = /[.!?…]+["')\]]*\s+|[。！？]+|\n+/
+const SENTENCE_END = /[.!?…]+["')\]]*\s+|[。！？]+|\n+/g
 
 /** The sidecar rejects texts over 2000 characters; stay well below. */
 export const MAX_CHUNK = 1500
 
+/** Words that end in a dot without ending the sentence (lower case, without the dot). */
+const ABBREVIATIONS = new Set(['ca', 'bzw', 'usw', 'etc', 'dr', 'prof', 'nr', 'vs', 'ggf', 'evtl', 'inkl', 'max', 'min', 'sog', 'mr', 'mrs', 'ms'])
+
+/**
+ * A single dot after a number ("1. Step", "am 3. Mai"), a lone letter ("z. B.", "d. h.") or an abbreviation is no
+ * sentence end: read alone, such fragments sound broken and cost a synthesis request each.
+ * shortcut: "Plan B. Then" is joined into one sentence; it is only read as one piece, so that is harmless.
+ */
+function continues(before: string, end: string): boolean {
+  if (!/^\.[^\S\n]+$/.test(end)) return false
+  const word = (/(\S*)$/.exec(before)?.[1] ?? '').replace(/^["'(\[]+/, '')
+  return /^\d{1,3}$/.test(word) || /^\p{L}$/u.test(word) || ABBREVIATIONS.has(word.toLowerCase())
+}
+
 /** Splits off every complete sentence; `rest` is the unfinished tail to keep for the next chunk. */
 export function splitSentences(text: string): { sentences: string[]; rest: string } {
   const sentences: string[] = []
-  let rest = text
-  let m: RegExpExecArray | null
-  while ((m = SENTENCE_END.exec(rest))) {
-    const end = m.index + m[0].length
-    sentences.push(rest.slice(0, end))
-    rest = rest.slice(end)
+  let from = 0
+  SENTENCE_END.lastIndex = 0
+  for (let m: RegExpExecArray | null; (m = SENTENCE_END.exec(text)); ) {
+    if (continues(text.slice(from, m.index), m[0])) continue
+    sentences.push(text.slice(from, m.index + m[0].length))
+    from = m.index + m[0].length
   }
-  return { sentences, rest }
+  return { sentences, rest: text.slice(from) }
 }
 
 /**

@@ -13,6 +13,8 @@
   type Row = Parsed & { id: number; raw: string; topic: Topic }
   const TOPIC_LABEL = Object.fromEntries(TOPICS.map((x) => [x.t, x.label])) as Record<Topic, string>
   const MAX = 5000
+  // Rows in the page at most: thousands of rows make every update slow. Copy still takes everything shown.
+  const DRAWN = 1000
   const GROUPS: { g: Group; label: string }[] = [
     { g: 'error', label: 'Error' },
     { g: 'warn', label: 'Warn' },
@@ -31,6 +33,7 @@
   let topics: Record<Topic, boolean> = $state(topicsOn(PRESETS.Overview))
   let view = $derived(viewRows(lines, on, topics, query))
   let shown = $derived(view.shown)
+  let drawn = $derived(view.rows.slice(-DRAWN))
   let filtered = $derived(shown.length !== lines.length)
   let counts = $derived.by(() => {
     const c: Partial<Record<Topic, number>> = {}
@@ -103,6 +106,7 @@
 
   onMount(() => {
     closeBtn?.focus()
+    void api.ollamaLogWatch(true)
     let unlisten: (() => void) | undefined
     let alive = true
     let pending: LogLine[] | null = []
@@ -120,6 +124,7 @@
     })()
     return () => {
       alive = false
+      void api.ollamaLogWatch(false)
       unlisten?.()
       cancelAnimationFrame(frame)
       clearTimeout(debounce)
@@ -152,7 +157,7 @@
           >
         {/each}
         <input type="search" class="term-search" aria-label="Search the output" placeholder="Search" spellcheck="false" bind:value={search} oninput={onSearch} />
-        <span class="term-count">{filtered ? `${shown.length} of ${lines.length} lines` : `${lines.length} lines`}</span>
+        <span class="term-count">{filtered ? `${shown.length} of ${lines.length} lines` : `${lines.length} lines`}{view.rows.length > DRAWN ? `, newest ${DRAWN} drawn` : ''}</span>
         <button type="button" class="sm" aria-pressed={raw} title="Show the original lines unchanged (no labels, full timestamps)" onclick={() => (raw = !raw)}>Raw</button>
         <span class="term-count" role="status">{copyMsg}</span>
       </div>
@@ -173,7 +178,7 @@
         <!-- tabindex so the log can be scrolled with the keyboard; it is not editable. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="term" role="region" bind:this={log} onscroll={onScroll} tabindex="0" aria-label="Ollama server output">
-          {#each view.rows as l ('key' in l ? l.key : l.id)}
+          {#each drawn as l ('key' in l ? l.key : l.id)}
             {#if 'key' in l}
               {@const t = l.topic}
               <button type="button" class="hid" title={`Show the ${TOPIC_LABEL[t]} topic`} onclick={() => (topics[t] = true)}>{l.hidden} {l.hidden === 1 ? 'line' : 'lines'} hidden: {TOPIC_LABEL[t]}</button>

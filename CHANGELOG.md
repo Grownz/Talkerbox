@@ -5,6 +5,26 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-17
+
+### Fixed
+- Spoken replies are no longer cut after German abbreviations ("z. B.", "d. h.", "ca."), list numbers ("1.") and
+  ordinals ("am 3. Mai"): they were read as separate, broken-sounding pieces.
+- Docking or undocking the avatar, opening it, or recreating its window (transparency change) in the middle of a
+  spoken reply no longer stops the mouth: the new view picks up the sentences still playing.
+- The avatar in its own window no longer jumps up and shrinks when the opacity is set to 100 %: the room for the
+  title bar is always reserved, also while the bar is faded out.
+- The chat no longer jumps back to the end while a reply streams in after you scrolled up to read.
+
+### Changed
+- Settings, status and character commands run off the window thread, so a slow disk or folder cannot freeze the window.
+- The startup check of installed speech files does not read them again while their size and date are unchanged.
+- Checksums are computed with full speed optimisation in release builds.
+- The avatar's mouth shapes are computed about 2.5 times faster, so a sentence starting to speak causes no frame drop.
+- The Ollama output view draws at most the newest 1000 lines, and the app only sends log lines to it while it is open.
+- A spoken sentence's audio is copied once less on its way to the window.
+- A hidden or minimised avatar no longer collects finished sentences in memory.
+
 ## [0.8.2] - 2026-12-16
 
 ### Added
@@ -292,7 +312,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/Grownz/Talkerbox/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Grownz/Talkerbox/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/Grownz/Talkerbox/compare/v0.7.1...v0.8.0

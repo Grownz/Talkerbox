@@ -15,9 +15,17 @@ export const VISEMES = {
 } as const
 export type Viseme = keyof typeof VISEMES
 
+const twiddles = new Map<number, { cos: Float64Array; sin: Float64Array }>()
+
 /** In-place radix-2 FFT of `re`/`im` (length a power of two). */
 export function fft(re: Float64Array, im: Float64Array) {
   const n = re.length
+  let tw = twiddles.get(n)
+  if (!tw) {
+    // Computed once per size: cos/sin in the innermost loop made up most of the time.
+    const h = n / 2
+    twiddles.set(n, (tw = { cos: Float64Array.from({ length: h }, (_, k) => Math.cos((-2 * Math.PI * k) / n)), sin: Float64Array.from({ length: h }, (_, k) => Math.sin((-2 * Math.PI * k) / n)) }))
+  }
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1
     for (; j & bit; bit >>= 1) j ^= bit
@@ -28,11 +36,11 @@ export function fft(re: Float64Array, im: Float64Array) {
     }
   }
   for (let len = 2; len <= n; len <<= 1) {
-    const a = (-2 * Math.PI) / len
+    const step = n / len
     for (let i = 0; i < n; i += len)
       for (let k = 0; k < len / 2; k++) {
-        const c = Math.cos(a * k)
-        const s = Math.sin(a * k)
+        const c = tw.cos[k * step]
+        const s = tw.sin[k * step]
         const p = i + k
         const q = p + len / 2
         const tr = re[q] * c - im[q] * s

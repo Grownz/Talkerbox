@@ -98,7 +98,7 @@ pub struct InpaintStatus {
     runtime: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn inpaint_status(app: AppHandle) -> Result<InpaintStatus, String> {
     let (d, s) = (dir(&app)?, sam_dir(&app)?);
     Ok(InpaintStatus { installed: installed(&d, &s), bytes: sam::disk_size(&d), runtime: s.join(sam::RUNTIME_DLL).is_file() })

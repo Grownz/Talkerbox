@@ -558,7 +558,7 @@ fn root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(crate::data_dir(app)?.join("avatars"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn avatar_list(app: AppHandle) -> Result<Vec<Rig>, String> {
     Ok(list(&root(&app)?))
 }
@@ -570,22 +570,22 @@ pub async fn avatar_import_image(app: AppHandle, path: String) -> Result<Rig, St
     tauri::async_runtime::spawn_blocking(move || import(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn avatar_load(app: AppHandle, id: String) -> Result<Rig, String> {
     load(&root(&app)?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn avatar_save(app: AppHandle, rig: Rig) -> Result<Rig, String> {
     save(&root(&app)?, rig)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn avatar_rename(app: AppHandle, id: String, name: String) -> Result<Rig, String> {
     rename(&root(&app)?, &id, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn avatar_delete(app: AppHandle, id: String) -> Result<(), String> {
     delete(&root(&app)?, &id)
 }

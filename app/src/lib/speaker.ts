@@ -1,6 +1,6 @@
 // Sentence-by-sentence speech: streamed text in, WebAudio playback out.
 import { api, errText } from './api'
-import { avatarShown, sendToPuppet } from './avatar.svelte'
+import { avatarShown, onResync, sendToPuppet } from './avatar.svelte'
 import { envelope } from './envelope'
 import type { AvatarSentence } from './avatarQueue'
 import { chunkLong, speakable, SpeechText } from './sentences'
@@ -38,12 +38,16 @@ export class Speaker {
   private gen = 0
   private working = false
   private sources = new Set<AudioBufferSourceNode>()
+  /** Sentences scheduled and not yet over; `msg` is their avatar data, computed when first needed. */
+  private live = new Set<{ buf: AudioBuffer; at: number; msg?: AvatarSentence }>()
   private nextStart = 0
 
   /** `source` tags this speaker's avatar events, so stopping it never clears another speaker's mouth. */
   private source: string
   constructor(source = 'chat') {
     this.source = source
+    // An avatar that appears mid-speech (window opened or recreated, docked or undocked) asks for what is playing.
+    onResync(() => this.activeSentences())
   }
 
   /** Call from a user gesture so the browser allows audio playback. */
@@ -68,6 +72,7 @@ export class Speaker {
     this.text = new SpeechText()
     for (const s of this.sources) s.stop()
     this.sources.clear()
+    this.live.clear()
     this.nextStart = 0
     sendToPuppet('avatar://stop', { source: this.source })
     this.update()
@@ -114,6 +119,25 @@ export class Speaker {
     }
   }
 
+  private sentence(e: { buf: AudioBuffer; at: number; msg?: AvatarSentence }): AvatarSentence {
+    const { buf, at } = e
+    const pcm = buf.getChannelData(0)
+    e.msg ??= {
+      startMs: epochAt(this.ctx!, at),
+      hopMs: HOP_MS,
+      envelope: envelope(pcm, buf.sampleRate, HOP_MS),
+      ...visemes(pcm, buf.sampleRate, HOP_MS),
+      source: this.source,
+    }
+    return { ...e.msg, sentMs: performance.timeOrigin + performance.now() }
+  }
+
+  /** Avatar data of the sentences still playing or waiting to play (for an avatar that joins mid-speech). */
+  private activeSentences(): AvatarSentence[] {
+    const now = this.ctx?.currentTime ?? 0
+    return [...this.live].filter((e) => e.at + e.buf.duration > now).map((e) => this.sentence(e))
+  }
+
   private play(buf: AudioBuffer) {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
@@ -123,20 +147,12 @@ export class Speaker {
     src.start(at)
     this.nextStart = at + buf.duration
     this.sources.add(src)
-    if (avatarShown()) {
-      const pcm = buf.getChannelData(0)
-      const msg: AvatarSentence = {
-        startMs: epochAt(ctx, at),
-        hopMs: HOP_MS,
-        envelope: envelope(pcm, buf.sampleRate, HOP_MS),
-        ...visemes(pcm, buf.sampleRate, HOP_MS),
-        source: this.source,
-        sentMs: performance.timeOrigin + performance.now(),
-      }
-      sendToPuppet('avatar://sentence', msg)
-    }
+    const entry = { buf, at }
+    this.live.add(entry)
+    if (avatarShown()) sendToPuppet('avatar://sentence', this.sentence(entry))
     src.onended = () => {
       this.sources.delete(src)
+      this.live.delete(entry)
       if (!this.sources.size) sendToPuppet('avatar://stop', { source: this.source })
       this.update()
     }

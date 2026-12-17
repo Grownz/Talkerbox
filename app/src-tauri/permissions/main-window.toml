@@ -12,6 +12,7 @@ permissions = [
   "allow-ollama-stop",
   "allow-ollama-log",
   "allow-ollama-log-clear",
+  "allow-ollama-log-watch",
   "allow-list-models",
   "allow-model-capabilities",
   "allow-delete-model",

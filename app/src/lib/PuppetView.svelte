@@ -134,6 +134,8 @@
         // Delivery latency between the windows; the envelope itself is timed by startMs, not by arrival.
         if (e.payload.sentMs) host.dataset.latencyMs = (now() - e.payload.sentMs).toFixed(1)
         queue.push(e.payload)
+        // Not drawing (hidden or minimised): nothing samples the queue, so drop finished sentences here.
+        if (!raf) queue.sample(now())
       }),
       listen<{ source?: string } | null>('avatar://stop', (e) => queue.clear(e.payload?.source)),
       listen<boolean>('avatar://minimized', (e) => {
@@ -170,7 +172,6 @@
 <div
   class="stage"
   class:docked
-  class:barred={!docked && !autoHide}
   role="presentation"
   onmouseenter={enter}
   onmouseleave={leave}
@@ -232,7 +233,8 @@
     height: 100%;
     padding: 8px;
   }
-  .stage.barred {
+  /* Room for the title bar even while it is faded out, so the figure keeps its place when the opacity reaches 100 %. */
+  .stage:not(.docked) {
     padding-top: 40px;
   }
   .stage.docked {

@@ -12,6 +12,18 @@ test('English sentences split after terminators and keep the unfinished tail', (
   assert.deepEqual(splitSentences('Line one\nLine two'), { sentences: ['Line one\n'], rest: 'Line two' })
 })
 
+test('German abbreviations, list numbers and ordinals do not end a sentence', () => {
+  const text = 'Schritte:\n1. Öffne die Datei. Das dauert ca. 5 s, d. h. kurz.\n2. Speichere sie, z. B. am 3. Mai. Ende '
+  assert.deepEqual(splitSentences(text).sentences, [
+    'Schritte:\n',
+    '1. Öffne die Datei. ',
+    'Das dauert ca. 5 s, d. h. kurz.\n',
+    '2. Speichere sie, z. B. am 3. Mai. ',
+  ])
+  // Question and exclamation marks always end it.
+  assert.deepEqual(splitSentences('Wirklich 5? Ja! ').sentences, ['Wirklich 5? ', 'Ja! '])
+})
+
 test('CJK terminators split without a following space', () => {
   assert.deepEqual(splitSentences('你好。今天天气很好！你呢？还有'), {
     sentences: ['你好。', '今天天气很好！', '你呢？'],

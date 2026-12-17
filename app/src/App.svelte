@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize, type Window } from '@tauri-apps/api/window'
   import { api, errText, progressText, type OllamaStatus, type Settings } from './lib/api'
-  import { avatar, docked, puppetRetransparent, sendToPuppet, undock, watchPuppet, type AvatarOptions } from './lib/avatar.svelte'
+  import { avatar, docked, puppetRetransparent, resyncAvatar, sendToPuppet, undock, watchPuppet, type AvatarOptions } from './lib/avatar.svelte'
   import About from './lib/About.svelte'
   import { updater } from './lib/update.svelte'
   import JobStatus from './lib/JobStatus.svelte'
@@ -287,7 +287,10 @@
         ondblclick={undockNow}
         onkeydown={(e) => e.key === 'Enter' && undockNow()}
       >
-        <PuppetView docked listen={docked.listen} ready={() => docked.emit('avatar://options', avatarOptions())} />
+        <PuppetView docked listen={docked.listen} ready={() => {
+            docked.emit('avatar://options', avatarOptions())
+            resyncAvatar()
+          }} />
       </div>
     {/if}
     <section class="rail-status" aria-label="Ollama server">
