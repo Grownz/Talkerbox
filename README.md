@@ -19,7 +19,7 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
 
 - **Chat with a local LLM**: streamed replies with Markdown formatting, visible (or switched-off) thinking, model picker, stop button, live tokens per second, and a system prompt per model (three templates or your own text).
 - **Spoken replies**: every reply is read aloud sentence by sentence, with a play/stop button on each reply, voice
-  picker, speed slider, extra voices and language packs (two German voices with one click), or the small German
+  picker, speed slider, a volume wheel next to the send button, extra voices and language packs (two German voices with one click), or the small German
   Kartoffel TinyVoca engine with 74 voices.
 - **Speech input**: dictate with the microphone, fully offline (German or English).
 - **Talking avatar**: a separate window with a figure cut out of your own image that moves its lips, blinks, sways

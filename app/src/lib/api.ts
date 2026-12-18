@@ -14,6 +14,8 @@ export interface Settings {
   voice: string | null
   ttsEnabled: boolean
   ttsSpeed: number
+  /** 0-100: speech output volume (the wheel next to the send button). */
+  ttsVolume: number
   /** Speech input language: 'de' or 'en'. */
   sttLanguage: string
   /** Seconds without transcript change before dictated text is sent. */

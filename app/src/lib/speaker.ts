@@ -6,6 +6,7 @@ import { envelope } from './envelope'
 import type { AvatarSentence } from './avatarQueue'
 import { chunkLong, speakable, SpeechText } from './sentences'
 import { visemes } from './viseme'
+import { gainOf } from './volume'
 
 const HOP_MS = 20
 
@@ -36,6 +37,13 @@ export class Speaker {
   }
 
   private ctx: AudioContext | null = null
+  private out: GainNode | null = null
+  private level = 1
+  /** Output volume in percent (0-100); takes effect at once, also for sentences already scheduled. */
+  set volume(percent: number) {
+    this.level = gainOf(percent)
+    if (this.out) this.out.gain.value = this.level
+  }
   private text = new SpeechText()
   private queue: { text: string; emotion: () => Emotion }[] = []
   private gen = 0
@@ -55,7 +63,12 @@ export class Speaker {
 
   /** Call from a user gesture so the browser allows audio playback. */
   unlock() {
-    this.ctx ??= new AudioContext()
+    if (!this.ctx) {
+      this.ctx = new AudioContext()
+      this.out = this.ctx.createGain()
+      this.out.gain.value = this.level
+      this.out.connect(this.ctx.destination)
+    }
     void this.ctx.resume()
   }
 
@@ -173,7 +186,7 @@ export class Speaker {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
     src.buffer = buf
-    src.connect(ctx.destination)
+    src.connect(this.out!)
     const at = Math.max(ctx.currentTime, this.nextStart)
     src.start(at)
     this.nextStart = at + buf.duration

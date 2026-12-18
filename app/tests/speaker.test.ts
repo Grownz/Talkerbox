@@ -18,6 +18,7 @@ interface FakeSource {
 const fake = {
   synth: [] as Pending[],
   sources: [] as FakeSource[],
+  gains: [] as { gain: { value: number } }[],
   puppet: [] as string[],
   resync: [] as (() => any[])[],
   /** Mood detector calls (detector, text) and how to settle them. */
@@ -49,6 +50,11 @@ export const sendToPuppet = (ev) => globalThis.__speakerFake.puppet.push(ev)`,
   async decodeAudioData() {
     return { duration: 1, sampleRate: 16000, getChannelData: () => new Float32Array(16) }
   }
+  createGain() {
+    const g = { gain: { value: 1 }, connect() {} }
+    fake.gains.push(g)
+    return g
+  }
   createBufferSource() {
     const s: FakeSource = {
       stopped: false,
@@ -70,6 +76,7 @@ const tick = () => new Promise((r) => setImmediate(r))
 function setup() {
   fake.synth.length = 0
   fake.sources.length = 0
+  fake.gains.length = 0
   fake.puppet.length = 0
   fake.resync.length = 0
   fake.classify.length = 0
@@ -79,6 +86,21 @@ function setup() {
   sp.onSpeaking = (on) => log.speaking.push(on)
   return { sp, log }
 }
+
+test('the volume set before the first sound applies, and a change reaches speech that is already playing', async () => {
+  const { sp } = setup()
+  sp.volume = 50
+  sp.feed('One.')
+  sp.flush()
+  fake.synth[0].resolve()
+  await tick()
+  assert.equal(fake.gains.length, 1)
+  assert.equal(fake.gains[0].gain.value, 0.25)
+  sp.volume = 100
+  assert.equal(fake.gains[0].gain.value, 1)
+  sp.volume = 0
+  assert.equal(fake.gains[0].gain.value, 0)
+})
 
 test('sentences are synthesised one at a time, in order, and played back to back', async () => {
   const { sp, log } = setup()

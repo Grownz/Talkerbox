@@ -209,6 +209,7 @@
         testSpeaker.stop()
         testSpeaker.voice = settings.voice
         testSpeaker.speed = settings.ttsSpeed
+        testSpeaker.volume = settings.ttsVolume
         testSpeaker.detector = settings.avatarEmotion
         testSpeaker.feed(SAMPLE)
         testSpeaker.flush()

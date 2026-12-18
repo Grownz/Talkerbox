@@ -17,6 +17,8 @@ pub struct Settings {
     pub voice: Option<String>,
     pub tts_enabled: bool,
     pub tts_speed: f32,
+    /// Speech output volume 0-100 (the wheel next to the send button).
+    pub tts_volume: u32,
     /// Folder with the Kokoro files; None = `tts` in the app data dir.
     pub tts_model_dir: Option<String>,
     /// Speech engine whose voices the sidecar serves; owned by the backend (`set_tts_engine`).
@@ -87,7 +89,7 @@ impl Default for MoodIntensity {
 /// Caps the percent fields at 100 (a hand-edited file or a UI bug must not over-drive the face).
 fn clamp_percents(s: &mut Settings) {
     let m = &mut s.avatar_moods;
-    for v in [&mut s.avatar_opacity, &mut s.avatar_expression, &mut m.joy, &mut m.sadness, &mut m.anger, &mut m.surprise, &mut m.thinking] {
+    for v in [&mut s.tts_volume, &mut s.avatar_opacity, &mut s.avatar_expression, &mut m.joy, &mut m.sadness, &mut m.anger, &mut m.surprise, &mut m.thinking] {
         *v = (*v).min(100);
     }
 }
@@ -121,6 +123,7 @@ impl Default for Settings {
             voice: None,
             tts_enabled: true,
             tts_speed: 1.0,
+            tts_volume: 100,
             tts_model_dir: None,
             tts_engine: TtsEngine::Kokoro,
             tinyvoca_dir: None,
@@ -390,6 +393,19 @@ mod tests {
         std::fs::write(&f, br#"{"ttsEngine":"piper","voice":"m10"}"#).unwrap();
         let s = load_from(&f);
         assert_eq!((s.tts_engine, s.voice.as_deref()), (TtsEngine::Kokoro, Some("m10")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tts_volume_defaults_to_full_and_is_capped() {
+        let d = dir("volume");
+        let f = d.join("settings.json");
+        std::fs::write(&f, br#"{"ttsSpeed":1.2}"#).unwrap();
+        assert_eq!(load_from(&f).tts_volume, 100);
+        std::fs::write(&f, br#"{"ttsVolume":400}"#).unwrap();
+        assert_eq!(load_from(&f).tts_volume, 100);
+        std::fs::write(&f, br#"{"ttsVolume":35}"#).unwrap();
+        assert_eq!(load_from(&f).tts_volume, 35);
         let _ = std::fs::remove_dir_all(&d);
     }
 

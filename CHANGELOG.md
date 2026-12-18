@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- A volume wheel for the spoken replies to the right of the send button: scroll it, drag it up or down, or use the arrow keys. It also changes speech that is already playing, and the level is kept between sessions.
+
+### Fixed
+
+- Speech input no longer stops with "A buffer underrun or overrun occurred" when the microphone driver reports a short audio glitch.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

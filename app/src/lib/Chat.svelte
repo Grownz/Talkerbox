@@ -24,6 +24,7 @@
   import SystemPromptDialog from './SystemPromptDialog.svelte'
   import { composeSystem, promptLabel, withPrompt, type SystemPromptChoice } from './systemPrompts'
   import VoicePicker from './VoicePicker.svelte'
+  import VolumeWheel from './VolumeWheel.svelte'
   import { pickVoice } from './voices'
 
   let {
@@ -50,6 +51,10 @@
   let log: HTMLElement | undefined = $state()
 
   const speaker = new Speaker()
+  // Live: the wheel also changes what is being said right now.
+  $effect(() => {
+    speaker.volume = settings.ttsVolume
+  })
   speaker.onError = (m) => (error = m)
   speaker.onFallback = (v) => (fallbackSeenFor = v)
   // The reply being read aloud (or queued for it): it shows the stop button instead of play.
@@ -754,5 +759,6 @@
         disabled={!running || !input.trim() || !settings.lastModel || sttStarting}
       />
     {/if}
+    <VolumeWheel bind:value={settings.ttsVolume} />
   </div>
 </footer>
