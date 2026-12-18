@@ -20,6 +20,8 @@ test('German abbreviations, list numbers and ordinals do not end a sentence', ()
     'Das dauert ca. 5 s, d. h. kurz.\n',
     '2. Speichere sie, z. B. am 3. Mai. ',
   ])
+  // A number that is no ordinal and no list marker ends the sentence; it is read as a cardinal.
+  assert.deepEqual(splitSentences('Kapitel 3. Dann geht es los. ').sentences, ['Kapitel 3. ', 'Dann geht es los. '])
   // Question and exclamation marks always end it.
   assert.deepEqual(splitSentences('Wirklich 5? Ja! ').sentences, ['Wirklich 5? ', 'Ja! '])
 })
@@ -80,6 +82,13 @@ test('inline code and backticks inside a line are kept for the markdown cleanup'
   assert.deepEqual(speak('Use `npm test` to run it. '), ['Use `npm test` to run it.'])
   assert.deepEqual(speak('`x` is a variable. '), ['`x` is a variable.'])
   assert.deepEqual(speak('Indented:\n  ```\n  code\n  ```\nEnd.'), ['Indented:', 'End.'])
+})
+
+test('a list number is read as a number, a date at the start stays an ordinal', () => {
+  assert.equal(speakable('1. Öffne die Datei.'), '1) Öffne die Datei.')
+  assert.equal(speakable('  12) Weiter.'), '12) Weiter.')
+  assert.equal(speakable('5. Mai ist ein Feiertag.'), '5. Mai ist ein Feiertag.')
+  assert.equal(speakable('Am 3. Mai.'), 'Am 3. Mai.')
 })
 
 test('speakable drops Markdown markers, code, URLs and tags but keeps the words', () => {

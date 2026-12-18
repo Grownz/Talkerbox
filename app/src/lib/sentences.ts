@@ -10,15 +10,21 @@ export const MAX_CHUNK = 1500
 /** Words that end in a dot without ending the sentence (lower case, without the dot). */
 const ABBREVIATIONS = new Set(['ca', 'bzw', 'usw', 'etc', 'dr', 'prof', 'nr', 'vs', 'ggf', 'evtl', 'inkl', 'max', 'min', 'sog', 'mr', 'mrs', 'ms'])
 
+/** Words after which "3." is an ordinal ("am 3. Mai"), the same triggers the German normaliser in the sidecar uses. */
+const ORDINAL_TRIGGERS = new Set(['am', 'zum', 'vom', 'im', 'seit', 'ab', 'den', 'dem', 'des', 'der', 'die', 'das', 'einem', 'einen', 'eine', 'ein'])
+
 /**
- * A single dot after a number ("1. Step", "am 3. Mai"), a lone letter ("z. B.", "d. h.") or an abbreviation is no
- * sentence end: read alone, such fragments sound broken and cost a synthesis request each.
+ * A single dot after an ordinal ("am 3. Mai"), a list number at the start of a line ("1. Step"), a lone letter
+ * ("z. B.", "d. h.") or an abbreviation is no sentence end: read alone, such fragments sound broken and cost a
+ * synthesis request each. A number elsewhere ("Kapitel 3. Dann ...") does end it.
  * shortcut: "Plan B. Then" is joined into one sentence; it is only read as one piece, so that is harmless.
  */
 function continues(before: string, end: string): boolean {
   if (!/^\.[^\S\n]+$/.test(end)) return false
-  const word = (/(\S*)$/.exec(before)?.[1] ?? '').replace(/^["'(\[]+/, '')
-  return /^\d{1,3}$/.test(word) || /^\p{L}$/u.test(word) || ABBREVIATIONS.has(word.toLowerCase())
+  const words = before.split(/\s+/).map((w) => w.replace(/^["'(\[]+/, ''))
+  const word = words[words.length - 1]
+  if (/^\d{1,3}$/.test(word)) return before.trim() === word || ORDINAL_TRIGGERS.has((words[words.length - 2] ?? '').toLowerCase())
+  return /^\p{L}$/u.test(word) || ABBREVIATIONS.has(word.toLowerCase())
 }
 
 /** Splits off every complete sentence; `rest` is the unfinished tail to keep for the next chunk. */
@@ -103,6 +109,9 @@ export class SpeechText {
  */
 export function speakable(s: string): string {
   return s
+    // A list number at the start ("1. Open") becomes "1) Open": the German speech engine reads that as "Erstens, Open"
+    // (not as the ordinal "erster Open"), other engines as the plain number.
+    .replace(new RegExp(`^\\s*(\\d{1,3})[.)]\\s+(?!(?:${MONTHS})(?!\\p{L}))`, 'u'), '$1) ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -113,6 +122,8 @@ export function speakable(s: string): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+const MONTHS = 'Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember'
 
 /** Cuts text longer than `max` at the last space or comma before the limit (hard cut if there is none). */
 export function chunkLong(text: string, max = MAX_CHUNK): string[] {

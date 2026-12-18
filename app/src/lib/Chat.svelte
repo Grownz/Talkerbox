@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { listen } from '@tauri-apps/api/event'
   import { joinDraft, sttLanguageName } from './stt'
   import {
@@ -19,14 +19,19 @@
   import DeviceMenu from './DeviceMenu.svelte'
   import { fit } from './fit'
   import Icon from './Icon.svelte'
+  import { LoadBar } from './loadBar.svelte'
   import Reply from './Reply.svelte'
   import SystemPromptDialog from './SystemPromptDialog.svelte'
   import { composeSystem, promptLabel, withPrompt, type SystemPromptChoice } from './systemPrompts'
   import VoicePicker from './VoicePicker.svelte'
   import { pickVoice } from './voices'
 
-  let { settings = $bindable(), running, modelsVersion }: { settings: Settings; running: boolean; modelsVersion: number } =
-    $props()
+  let {
+    settings = $bindable(),
+    running,
+    starting,
+    modelsVersion,
+  }: { settings: Settings; running: boolean; starting: boolean; modelsVersion: number } = $props()
 
   let models = $state<ModelInfo[]>([])
   // `tps`: tokens/s shown in the reply box (live while streaming, final afterwards). `thinking`: the model's reasoning
@@ -126,6 +131,37 @@
           ? `System prompt for ${modelName}: ${promptName}`
           : `Set a system prompt for ${modelName}`,
   )
+
+  // ---------- loading bar in the model field: Ollama starting, then the selected model being loaded ----------
+  const bar = new LoadBar()
+  $effect(() => {
+    if (!starting) return
+    untrack(() => bar.start('ollama', 'Starting Ollama', 4000))
+    return () => bar.finish()
+  })
+  // The selected model is loaded into memory as soon as Ollama runs (the first reply then starts at once), and again
+  // when another one is chosen. A key that only changes with the model keeps a reloaded list from restarting the load.
+  const loadKey = $derived(running && !starting && models.some((m) => m.name === settings.lastModel) ? settings.lastModel : null)
+  $effect(() => {
+    const model = loadKey
+    if (!model) return
+    const id = newOpId()
+    let live = true
+    untrack(() => bar.start(`model:${model}`, `Loading ${modelName}`, 8000))
+    api.loadModel(id, model).then(
+      (cancelled) => live && !cancelled && bar.finish(),
+      (e) => {
+        if (!live) return
+        bar.stop()
+        error = `Could not load ${model}: ${errText(e)}`
+      },
+    )
+    return () => {
+      live = false
+      bar.stop()
+      api.cancel(id).catch(() => {})
+    }
+  })
 
   /** Stores (or with null removes) the prompt of the selected model; it applies from the next message on. */
   function savePrompt(choice: SystemPromptChoice | null) {
@@ -493,6 +529,12 @@
       >
         {#each models as m (m.name)}<option value={m.name} title={m.name}>{m.displayName}</option>{/each}
       </select><Icon name="chev-down" />
+      {#if bar.active}
+        <span class="load" role="progressbar" aria-label={bar.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={bar.pct}>
+          <span class="load-fill" style:width="{bar.pct}%"></span>
+          <span class="load-text">{bar.label}</span><span class="load-pct">{bar.pct} %</span>
+        </span>
+      {/if}
     </span>
     <button
       type="button"

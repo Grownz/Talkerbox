@@ -359,7 +359,7 @@
 
     {#if settings}
       <section class="view" hidden={view !== 'chat'} aria-label="Chat">
-        <Chat bind:settings running={!!status?.running} {modelsVersion} />
+        <Chat bind:settings running={!!status?.running} starting={busy === 'start'} {modelsVersion} />
       </section>
       <section class="view page" hidden={view !== 'models' && view !== 'speech'} aria-label={view === 'speech' ? 'Speech' : 'Models'}>
         <div class="page-in">

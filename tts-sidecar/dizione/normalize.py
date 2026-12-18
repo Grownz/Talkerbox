@@ -195,6 +195,9 @@ def decimal_words(int_part, frac_part, before_noun=False):
     return f"{lead} Komma {tail}"
 
 
+_LIST_ADVERBS = ["Erstens", "Zweitens", "Drittens", "Viertens", "Fünftens", "Sechstens", "Siebtens", "Achtens", "Neuntens", "Zehntens"]
+
+
 def _clean_int(text):
     return int(text.replace(".", ""))
 
@@ -218,6 +221,10 @@ class Normalizer:
 
     def normalize(self, text):
         text = unicodedata.normalize("NFC", text).translate(_QUOTES_TRANS)
+        # A list number at the start ("1) Öffne ..."; the app writes it so) is read as "Erstens, Öffne ...".
+        text = re.sub(r"^\s*(\d{1,2})\)\s+", self._replace_list_marker, text)
+        # Very long digit runs (IDs, hashes) are read digit by digit: as one number they take seconds to spell out.
+        text = re.sub(r"\d{16,}", lambda m: " ".join(m.group()), text)
         # Drop any bracketed stage/emotion tags like <haha> if present
         text = re.sub(r"<[^>]{1,40}>", " ", text)
         text = re.sub(r"\.{3,}", "…", text)
@@ -328,6 +335,11 @@ class Normalizer:
                 text = text.replace(sym, f" {word} ")
 
         return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def _replace_list_marker(m):
+        n = int(m.group(1))
+        return (_LIST_ADVERBS[n - 1] if 1 <= n <= len(_LIST_ADVERBS) else str(n)) + ", "
 
     def _speak_number_or_year(self, n):
         if 1900 <= n <= 2099:

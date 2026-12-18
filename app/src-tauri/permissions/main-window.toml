@@ -17,6 +17,7 @@ permissions = [
   "allow-model-capabilities",
   "allow-delete-model",
   "allow-chat",
+  "allow-load-model",
   "allow-cancel",
   "allow-pull-model",
   "allow-import-gguf-url",

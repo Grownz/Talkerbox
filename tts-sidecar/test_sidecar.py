@@ -521,6 +521,27 @@ import tinyvoca  # noqa: E402
 from dizione import symbols  # noqa: E402
 
 
+def test_long_digit_runs_are_read_digit_by_digit_and_fast():
+    from dizione import normalize
+
+    n = normalize.Normalizer(lambda w: True)
+    t = time.perf_counter()
+    out = n.normalize("Nummer " + "9" * 1900)
+    assert time.perf_counter() - t < 0.5 and out.count("neun") == 1900
+    assert n.normalize("1234567890123456") == " ".join(n.normalize(d) for d in "1234567890123456")  # 16 digits
+    assert n.normalize("Am 3. Mai") == "Am dritten Mai"  # ordinary numbers are unchanged
+
+
+def test_list_numbers_become_adverbs():
+    from dizione import normalize
+
+    n = normalize.Normalizer(lambda w: True)
+    assert n.normalize("1) Öffne die Datei.") == "Erstens, Öffne die Datei."
+    assert n.normalize("  10) Fertig.") == "Zehntens, Fertig."
+    assert n.normalize("12) Weiter.") == "zwölf, Weiter."  # beyond ten: the plain number
+    assert n.normalize("Punkt 1) ist wichtig.") == "Punkt eins) ist wichtig."  # only at the start of the text
+
+
 def test_engine_args():
     legacy = tts_sidecar.parse_args(["--port", "0", "--model", "m.onnx", "--voices", "v.bin"])
     assert legacy.engine == "kokoro" and legacy.model == "m.onnx"

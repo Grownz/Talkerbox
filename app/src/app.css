@@ -485,6 +485,47 @@ svg.flag {
   pointer-events: none;
   color: var(--text-3);
 }
+/* Loading bar over the model field: a time estimate while Ollama starts or the model loads (loadBar.svelte.ts). */
+.select-wrap > .load {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  padding: 0 10px;
+  border: 1px solid var(--acc);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--acc-text);
+  font-weight: 550;
+  pointer-events: none;
+}
+.load-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(-45deg, var(--acc-soft) 0 8px, transparent 8px 16px) 0 0 / 22.6px 22.6px, var(--acc-soft);
+  border-right: 2px solid var(--acc);
+  animation: load-stripes 0.8s linear infinite;
+  transition: width 0.15s linear;
+}
+@keyframes load-stripes {
+  to {
+    background-position: 22.6px 0, 0 0;
+  }
+}
+.load-text {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.load-pct {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
 .field {
   display: flex;
   flex-direction: column;

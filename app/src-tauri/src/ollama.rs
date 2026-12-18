@@ -326,6 +326,23 @@ async fn chat_at(
     Ok(result)
 }
 
+/// Loads a model into memory (an `/api/generate` request without a prompt does just that; it returns at once when the
+/// model is already loaded). Ok(true) if cancelled, which also drops the request.
+pub async fn load(http: &reqwest::Client, model: &str, cancel: &Notify) -> Result<bool, String> {
+    load_at(http, BASE, model, cancel).await
+}
+
+async fn load_at(http: &reqwest::Client, base: &str, model: &str, cancel: &Notify) -> Result<bool, String> {
+    let request = async {
+        let resp = check(http.post(format!("{base}/api/generate")).json(&json!({ "model": model, "stream": false })).send().await.map_err(net_err)?).await?;
+        resp.bytes().await.map_err(net_err).map(drop)
+    };
+    tokio::select! {
+        _ = cancel.notified() => Ok(true),
+        r = request => r.map(|()| false),
+    }
+}
+
 #[derive(Deserialize)]
 struct StatusLine {
     status: String,
@@ -579,6 +596,28 @@ mod tests {
             assert!(matches!(kinds.last(), Some(Piece::Content(_))));
             assert_eq!(think_off, first_think.is_none(), "{kinds:?}");
         }
+    }
+
+    #[test]
+    fn load_reports_success_and_errors() {
+        let ok = serve(1, |req| {
+            assert!(req.starts_with("post /api/generate"), "{req}");
+            response("200 OK", Some(2), b"{}")
+        });
+        let r = tauri::async_runtime::block_on(load_at(&reqwest::Client::new(), &ok, "m", &Notify::new()));
+        assert_eq!(r, Ok(false));
+        let err = br#"{"error":"model \"x\" not found"}"#;
+        let bad = serve(1, move |_| response("404 Not Found", Some(err.len()), err));
+        let r = tauri::async_runtime::block_on(load_at(&reqwest::Client::new(), &bad, "x", &Notify::new()));
+        assert_eq!(r, Err("HTTP 404 Not Found: model \"x\" not found".to_string()));
+    }
+
+    #[test]
+    fn load_stops_when_cancelled() {
+        let cancel = Notify::new();
+        cancel.notify_one(); // a stored permit: the request is dropped at once
+        let r = tauri::async_runtime::block_on(load_at(&reqwest::Client::new(), "http://127.0.0.1:9", "m", &cancel));
+        assert_eq!(r, Ok(true));
     }
 
     fn msg(role: &str, content: &str) -> ChatMessage {

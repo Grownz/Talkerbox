@@ -5,6 +5,25 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-18
+
+### Added
+- **Loading bar in the chat's model field**: while Ollama starts and while the selected model is loaded, the field shows
+  an animated bar with the progress in percent. Neither Ollama nor the models report real progress, so the figure is an
+  estimate from the time elapsed (learned from the previous load of the same kind in this session). The selected model
+  is now loaded into memory as soon as Ollama runs and whenever another one is chosen, so the first reply starts at once.
+
+### Fixed
+- In German speech, a list number at the start of a line ("1. Öffne ...") is read as "Erstens, Öffne ..." (up to ten,
+  then as a number), and a number that ends a sentence ("Kapitel 3. Dann ...") as a cardinal; since 0.8.3 both were
+  read as ordinals ("erster", "dritter").
+- Very long digit strings (IDs, hashes) in a spoken text are read digit by digit instead of taking seconds to spell out.
+- Two language-pack installs with the same name at the same time can no longer end up in one folder.
+
+### Changed
+- Dependency `cookie` (pulled in by Tauri) updated to 0.18.4, which closes a Dependabot alert that did not affect
+  Talkerbox (it concerns processes that fork, which Windows has none of).
+
 ## [0.8.3] - 2026-12-17
 
 ### Fixed
@@ -312,7 +331,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/Grownz/Talkerbox/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/Grownz/Talkerbox/compare/v0.8.0...v0.8.1

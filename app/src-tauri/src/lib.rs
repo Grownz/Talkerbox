@@ -397,6 +397,14 @@ async fn chat(
     .await
 }
 
+/// Loads the model into memory ahead of the first message, so the chat can show the loading. Ok(true) if cancelled.
+#[tauri::command]
+async fn load_model(state: State<'_, AppState>, id: String, model: String) -> Res<bool> {
+    valid_model_name(&model)?;
+    let op = state.op(&id);
+    ollama::load(&state.http, &model, &op.notify).await
+}
+
 #[tauri::command]
 fn cancel(state: State<'_, AppState>, id: String) {
     if let Some(n) = state.cancels.lock().unwrap().get(&id) {
@@ -764,7 +772,8 @@ async fn create_pack(
     let root = packs_dir(&app)?;
     let pack_id = packs::unique_id(&name, |c| root.join(c).exists());
     let folder = root.join(&pack_id);
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // Exclusive: a second install that picked the same id at the same time fails instead of sharing the folder.
+    std::fs::create_dir_all(&root).and_then(|()| std::fs::create_dir(&folder)).map_err(|e| format!("{}: {e}", folder.display()))?;
 
     let result: Res<Option<packs::Pack>> = async {
         let op = state.op(&id);
@@ -1393,6 +1402,7 @@ pub fn run() {
             model_capabilities,
             delete_model,
             chat,
+            load_model,
             cancel,
             pull_model,
             import_gguf_url,
