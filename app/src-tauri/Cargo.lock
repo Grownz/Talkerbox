@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "talkerbox"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "cpal",
  "flate2",

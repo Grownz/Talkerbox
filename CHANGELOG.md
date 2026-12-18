@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-18
+
 ### Added
 
 - A volume wheel for the spoken replies to the right of the send button: scroll it, drag it up or down, or use the arrow keys. It also changes speech that is already playing, and the level is kept between sessions.
@@ -389,7 +391,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/Grownz/Talkerbox/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Grownz/Talkerbox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Grownz/Talkerbox/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...v0.8.4
