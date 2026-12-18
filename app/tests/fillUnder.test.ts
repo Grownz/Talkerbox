@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyFill, dilate, fillCrop, fillPolygons, maskBox, movingParts, overlayColours, pushPull, rasterize, regionSig } from '../src/lib/fillUnder.ts'
+import { applyFill, dilate, fillBackground, fillCrop, fillPolygons, maskBox, movingParts, overlayColours, pushPull, rasterize, regionSig } from '../src/lib/fillUnder.ts'
 import type { PartRole, Point } from '../src/lib/rig.ts'
 
 const sq = (x0: number, y0: number, x1: number, y1: number): Point[] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
@@ -96,4 +96,30 @@ test('AI crop: the region plus context, square where possible, inside the image'
   const [a0, b0, a1, b1] = fillCrop([sq(0, 0.9, 0.05, 1)], 400, 300)!
   assert.ok(a0 === 0 && b1 === 300 && a1 <= 400 && b0 >= 0)
   assert.equal(fillCrop([], 10, 10), null)
+})
+
+test('AI input: the background outside the outline takes the figure colours, the figure stays', () => {
+  const n = 16
+  const rgba = new Uint8ClampedArray(n * n * 4).fill(255) // white picture background
+  const figure = sq(0.25, 0.25, 0.75, 0.75)
+  for (let y = 4; y < 12; y++) for (let x = 4; x < 12; x++) rgba.set([20, 30, 40, 255], (y * n + x) * 4)
+  fillBackground(rgba, n, n, figure)
+  assert.deepEqual([...rgba.slice((8 * n + 8) * 4, (8 * n + 8) * 4 + 4)], [20, 30, 40, 255])
+  for (const [x, y] of [[0, 0], [2, 8], [15, 15], [8, 14]]) {
+    const p = rgba.slice((y * n + x) * 4, (y * n + x) * 4 + 4)
+    assert.ok(p[0] < 40 && p[1] < 50 && p[2] < 60 && p[3] === 255, `pixel ${x},${y}: ${p}`)
+  }
+  // Without a usable outline nothing changes.
+  const same = new Uint8ClampedArray(n * n * 4).fill(255)
+  fillBackground(same, n, n, [[0, 0], [1, 1]])
+  assert.ok(same.every((v) => v === 255))
+})
+
+test('AI colours: full where the classic alpha is full, classic colours where it is low', () => {
+  const rgba = new Uint8ClampedArray([100, 100, 100, 255, 100, 100, 100, 100, 100, 100, 100, 40])
+  const ai = new Uint8ClampedArray([250, 250, 250, 255, 250, 250, 250, 255, 250, 250, 250, 255])
+  overlayColours(rgba, ai, new Uint8Array([1, 1, 1]))
+  assert.deepEqual([...rgba.slice(0, 4)], [250, 250, 250, 255])
+  assert.deepEqual([...rgba.slice(4, 8)], [100, 100, 100, 100], 'under half covered: classic colours')
+  assert.deepEqual([...rgba.slice(8, 12)], [100, 100, 100, 40])
 })

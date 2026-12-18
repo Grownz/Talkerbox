@@ -12,12 +12,15 @@
   let {
     image,
     polys,
+    outline = null,
     state: fillState,
     onResult,
   }: {
     /** The decoded character image and its size (read when generating). */
     image: () => { bitmap: ImageBitmap | null; W: number; H: number }
     polys: Point[][]
+    /** The figure's mask outline, if any: the picture's background is kept from the model. */
+    outline?: Point[] | null
     state: 'none' | 'stale' | 'ready'
     onResult: (r: AiFill) => void
   } = $props()
@@ -29,7 +32,7 @@
     const { bitmap, W, H } = image()
     if (!bitmap) return
     await model.run(async () => {
-      const r = await generateAiFill(bitmap, W, H, polys)
+      const r = await generateAiFill(bitmap, W, H, polys, outline)
       info = `Generated in ${(r.ms / 1000).toFixed(1)} s.`
       onResult(r)
     })

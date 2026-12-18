@@ -8,7 +8,7 @@
 
 <script lang="ts">
   // Avatar page cards: avatar window switch with its background options, the saved characters and the smart select model.
-  import { ask, open } from '@tauri-apps/plugin-dialog'
+  import { ask, open, save } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
   import { api, errText, formatBytes, type Settings } from './api'
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
@@ -112,6 +112,31 @@
       onError(`Import failed: ${errText(e)}`)
     } finally {
       importing = false
+    }
+  }
+
+  const PACKAGE = [{ name: 'Talkerbox character', extensions: ['tbavatar'] }]
+  async function importPackage() {
+    const path = await open({ title: 'Choose a character file', filters: PACKAGE })
+    if (typeof path !== 'string') return
+    importing = true
+    try {
+      const rig = await api.avatarImportPackage(path)
+      await refresh()
+      settings.avatarActive = rig.id
+    } catch (e) {
+      onError(`Import failed: ${errText(e)}`)
+    } finally {
+      importing = false
+    }
+  }
+  async function exportCharacter(c: Rig) {
+    const path = await save({ title: `Export ${c.name}`, defaultPath: `${c.name}.tbavatar`, filters: PACKAGE })
+    if (!path) return
+    try {
+      await api.avatarExport(c.id, path)
+    } catch (e) {
+      onError(`Export failed: ${errText(e)}`)
     }
   }
 
@@ -242,6 +267,14 @@
         disabled={importing}
         onclick={importImage}
       />
+      <Btn
+        icon="arrow-down"
+        label="Import character…"
+        short="Load…"
+        title="Add a character exported from Talkerbox (.tbavatar): image, mask, parts, physics and fill come along. It becomes a new character; nothing existing is replaced."
+        disabled={importing}
+        onclick={importPackage}
+      />
     </div>
   </div>
   <div class="list" role="radiogroup" aria-labelledby="chars-h">
@@ -301,6 +334,13 @@
             onclick={() => (editingParts = c)}
           />
         </div>
+        <button
+          type="button"
+          class="icon-only ghost"
+          title={`Export ${c.name} with its image, mask, parts and fill to a .tbavatar file`}
+          aria-label={`Export ${c.name}`}
+          onclick={() => exportCharacter(c)}><Icon name="arrow-up" /></button
+        >
         <button
           type="button"
           class="icon-only ghost danger"

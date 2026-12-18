@@ -81,6 +81,8 @@ permissions = [
   "allow-avatar-image",
   "allow-avatar-fill",
   "allow-avatar-save-fill",
+  "allow-avatar-export",
+  "allow-avatar-import-package",
   "allow-open-link",
   "allow-open-notices",
   "allow-check-update",

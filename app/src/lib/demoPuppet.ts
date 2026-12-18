@@ -4,6 +4,8 @@ import type { Pose } from './rigRender'
 export interface Puppet {
   /** Draws one frame of the pose (from poseGen.ts); `t` in ms for idle detail, 0 with reduced motion. */
   frame(pose: Pose, t: number): void
+  /** Pushes the soft parts (part lengths per second, x right, y down), e.g. when the window is dragged. */
+  nudge?(sx: number, sy: number): void
   /** Releases observers; the next puppet replaces the DOM. */
   destroy?(): void
 }

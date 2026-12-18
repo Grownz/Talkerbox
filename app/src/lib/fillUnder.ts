@@ -15,15 +15,17 @@
 import type { FillMode, Point, PartRole } from './rig.ts'
 
 const LIMBS: PartRole[] = ['armL', 'armR', 'legL', 'legR']
+/** Roles that move on their own: limbs, and soft parts swinging with the figure's motion. */
+const MOVERS: PartRole[] = [...LIMBS, 'soft']
 
-/** Ids of the parts that move: limbs and every part attached (directly or not) to one. */
+/** Ids of the parts that move: limbs, soft parts, and every part attached (directly or not) to one. */
 export function movingParts(parts: { id: string; role: PartRole; parent?: string }[]): Set<string> {
   const byId = new Map(parts.map((p) => [p.id, p]))
   const out = new Set<string>()
   for (const p of parts) {
     let cur: (typeof parts)[number] | undefined = p
     for (let steps = 0; cur && steps <= parts.length; steps++) {
-      if (LIMBS.includes(cur.role)) {
+      if (MOVERS.includes(cur.role)) {
         out.add(p.id)
         break
       }
@@ -210,9 +212,32 @@ export function applyFill(rgba: Uint8ClampedArray, hole: Uint8Array, w: number, 
   pushPull(rgba, hole, w, h)
 }
 
-/** Overlays AI colours (RGB of an equally sized image) on the hole pixels, keeping the base's (classic) alpha. */
+/**
+ * Overlays AI colours (RGB of an equally sized image) on the hole pixels, keeping the base's (classic) alpha. Where that
+ * alpha is low (at the outline and in narrow gaps the figure only partly covers) the classic colours stay: the model
+ * knows nothing about the mask, so its colours there come from the background of the picture and would show as pale
+ * streaks.
+ */
 export function overlayColours(rgba: Uint8ClampedArray, colours: Uint8ClampedArray, hole: Uint8Array) {
-  for (let i = 0; i < hole.length; i++) if (hole[i] && colours[i * 4 + 3] > 0) for (let k = 0; k < 3; k++) rgba[i * 4 + k] = colours[i * 4 + k]
+  for (let i = 0; i < hole.length; i++) {
+    if (!hole[i] || colours[i * 4 + 3] === 0) continue
+    const w = Math.min(1, Math.max(0, (rgba[i * 4 + 3] / 255 - 0.5) / 0.5))
+    for (let k = 0; k < 3; k++) rgba[i * 4 + k] = rgba[i * 4 + k] * (1 - w) + colours[i * 4 + k] * w
+  }
+}
+
+/**
+ * For the AI model's input: paints everything outside the figure's outline (normalised to this w*h image) with the
+ * colours of the figure around it, in place. The model then continues the figure's own colours into the area it fills
+ * instead of the picture's background (often white), which would bleed in along the outline and between the legs.
+ */
+export function fillBackground(rgba: Uint8ClampedArray, w: number, h: number, outline: Point[]) {
+  if (outline.length < 3) return
+  const inside = rasterize([outline], w, h)
+  const outside = inside.map((v) => (v ? 0 : 1))
+  if (!inside.includes(1)) return
+  pushPull(rgba, outside, w, h)
+  for (let i = 0; i < outside.length; i++) if (outside[i]) rgba[i * 4 + 3] = 255
 }
 
 /**

@@ -12,6 +12,8 @@ pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 8192;
 const MAX_RIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PARTS: usize = 64;
+/// Soft parts are simulated and drawn as meshes every frame, so there are fewer of them than parts in all.
+const MAX_SOFT_PARTS: usize = 16;
 const MAX_MASK_POINTS: usize = 4096;
 const MAX_POLYGON_POINTS: usize = 1024;
 const MAX_MOUTH_STATES: usize = 8;
@@ -45,6 +47,8 @@ pub enum Role {
     Head,
     Body,
     Custom,
+    /// Bendable part (hair, ear, lash, chest) simulated by `soft` parameters; several are allowed.
+    Soft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,7 +88,35 @@ pub struct Part {
     /// Eyelid colour of an eye part (`#rrggbb`), drawn while blinking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lid: Option<String>,
+    /// Physics of a `soft` part; the renderer's preset values apply when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<Soft>,
 }
+
+/// How a `soft` part bends and swings: `stiffness` (0 floppy .. 1 stiff), `damping` (0 swings long .. 1 settles at
+/// once), `reach` (largest deflection as a fraction of the part length), `segments` (mesh rows along the part).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Soft {
+    pub preset: SoftPreset,
+    pub stiffness: f64,
+    pub damping: f64,
+    pub reach: f64,
+    pub segments: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SoftPreset {
+    Hair,
+    Ear,
+    Lash,
+    Chest,
+    Custom,
+}
+
+pub const MIN_SEGMENTS: u8 = 2;
+pub const MAX_SEGMENTS: u8 = 12;
 
 /// Optional mouth sprite states (e.g. closed/half/open), cut from the image like parts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,6 +277,9 @@ pub fn validate(r: &Rig) -> Result<(), String> {
     if r.parts.len() > MAX_PARTS {
         return Err(format!("More than {MAX_PARTS} parts"));
     }
+    if r.parts.iter().filter(|p| p.role == Role::Soft).count() > MAX_SOFT_PARTS {
+        return Err(format!("More than {MAX_SOFT_PARTS} soft parts"));
+    }
     for (i, p) in r.parts.iter().enumerate() {
         if !valid_id(&p.id) {
             return Err(format!("Part {}: invalid id", i + 1));
@@ -257,7 +292,7 @@ pub fn validate(r: &Rig) -> Result<(), String> {
         if !(-1000..=1000).contains(&p.z) {
             return Err(format!("Part '{}': z must be from -1000 to 1000", p.id));
         }
-        if p.role != Role::Custom && r.parts[..i].iter().any(|q| q.role == p.role) {
+        if !matches!(p.role, Role::Custom | Role::Soft) && r.parts[..i].iter().any(|q| q.role == p.role) {
             return Err(format!("Part '{}': only one part per role (except custom)", p.id));
         }
         if let Some(l) = &p.label {
@@ -265,6 +300,14 @@ pub fn validate(r: &Rig) -> Result<(), String> {
         }
         if p.lid.as_deref().is_some_and(|c| !valid_color(c)) {
             return Err(format!("Part '{}': eyelid colour must be #rrggbb", p.id));
+        }
+        if let Some(s) = &p.soft {
+            if p.role != Role::Soft {
+                return Err(format!("Part '{}': physics settings need the soft role", p.id));
+            }
+            if ![s.stiffness, s.damping, s.reach].iter().all(|v| (0.0..=1.0).contains(v)) || !(MIN_SEGMENTS..=MAX_SEGMENTS).contains(&s.segments) {
+                return Err(format!("Part '{}': physics values out of range", p.id));
+            }
         }
     }
     // Parents must exist and must not form a loop (a chain longer than the part count is one).
@@ -552,6 +595,92 @@ pub fn image(root: &Path, id: &str) -> Result<Vec<u8>, String> {
     std::fs::read(root.join(id).join(&rig.image.file)).map_err(|e| format!("Cannot read the character image: {e}"))
 }
 
+// ---------- export and import of a whole character ----------
+
+/// An exported character (`.tbavatar`) is a zip with `rig.json`, the image and, with an AI fill, `fill.png`.
+/// Larger packages are refused before they are opened: two images, the rig and a little zip overhead.
+const MAX_PACKAGE_BYTES: u64 = 2 * MAX_IMAGE_BYTES + MAX_RIG_BYTES + 64 * 1024;
+
+/// The character `id` as a package: rig, image and AI fill in one zip.
+pub fn export_bytes(root: &Path, id: &str) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let rig = load(root, id)?;
+    let dir = root.join(id);
+    let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("Cannot read {name}: {e}"));
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // The images are compressed already.
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut add = |name: &str, bytes: &[u8], o| z.start_file(name, o).and_then(|()| z.write_all(bytes).map_err(Into::into)).map_err(|e| format!("Cannot pack {name}: {e}"));
+    add(RIG_FILE, &read(RIG_FILE)?, packed)?;
+    add(&rig.image.file, &read(&rig.image.file)?, stored)?;
+    if rig.fill.as_ref().is_some_and(|f| f.image.is_some()) {
+        add(FILL_FILE, &read(FILL_FILE)?, stored)?;
+    }
+    Ok(z.finish().map_err(|e| format!("Cannot pack the character: {e}"))?.into_inner())
+}
+
+/// One file of a package, at most `max` bytes however large the archive claims it is.
+fn package_entry<R: std::io::Read + std::io::Seek>(z: &mut zip::ZipArchive<R>, name: &str, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let f = z.by_name(name).map_err(|_| format!("The file is not a Talkerbox character: {name} is missing"))?;
+    if f.size() > max {
+        return Err(format!("{name} is too large"));
+    }
+    let mut buf = Vec::new();
+    f.take(max + 1).read_to_end(&mut buf).map_err(|e| format!("Cannot read {name}: {e}"))?;
+    if buf.len() as u64 > max {
+        return Err(format!("{name} is too large"));
+    }
+    Ok(buf)
+}
+
+/// Adds a character from a package as a new one (new id, so nothing existing is overwritten). Only the known files
+/// are read, by name; the rig and the images are checked like any other character. Like `import`, it is filled
+/// under a temporary name and renamed at the end.
+pub fn import_package(root: &Path, src: &Path) -> Result<Rig, String> {
+    let len = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len();
+    if len > MAX_PACKAGE_BYTES {
+        return Err("The file is too large for a character".into());
+    }
+    let f = std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let mut z = zip::ZipArchive::new(f).map_err(|_| "The file is not a Talkerbox character".to_string())?;
+    let mut rig: Rig = serde_json::from_slice(&package_entry(&mut z, RIG_FILE, MAX_RIG_BYTES)?).map_err(|e| format!("rig.json is invalid: {e}"))?;
+    validate(&rig)?;
+    let image = package_entry(&mut z, &rig.image.file, MAX_IMAGE_BYTES)?;
+    let (ext, width, height) = sniff_image(&image)?;
+    if rig.image.file != format!("image.{ext}") || (rig.image.width, rig.image.height) != (width, height) {
+        return Err("The image does not match the character data".into());
+    }
+    let fill = if rig.fill.as_ref().is_some_and(|f| f.image.is_some()) {
+        let bytes = package_entry(&mut z, FILL_FILE, MAX_IMAGE_BYTES)?;
+        if sniff_image(&bytes)?.0 != "png" {
+            return Err("The fill image must be a PNG".into());
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    rig.id = crate::packs::unique_id(&rig.name, |c| root.join(c).exists());
+    rig.updated_at = now_ms();
+    let tmp = root.join(format!(".import-{}", rig.id));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let result = (|| {
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::write(tmp.join(&rig.image.file), &image).map_err(|e| format!("Cannot copy the image: {e}"))?;
+        if let Some(b) = &fill {
+            std::fs::write(tmp.join(FILL_FILE), b).map_err(|e| format!("Cannot copy the fill image: {e}"))?;
+        }
+        write_rig(&tmp, &rig)?;
+        std::fs::rename(&tmp, root.join(&rig.id)).map_err(|e| format!("Cannot store the character: {e}"))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    result.map(|_| rig)
+}
+
 // ---------- commands ----------
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -588,6 +717,20 @@ pub fn avatar_rename(app: AppHandle, id: String, name: String) -> Result<Rig, St
 #[tauri::command(async)]
 pub fn avatar_delete(app: AppHandle, id: String) -> Result<(), String> {
     delete(&root(&app)?, &id)
+}
+
+/// Writes the character as a package to `path` (picked in the save dialog).
+#[tauri::command]
+pub async fn avatar_export(app: AppHandle, id: String, path: String) -> Result<(), String> {
+    let root = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || crate::config::write_atomic(Path::new(&path), &export_bytes(&root, &id)?)).await.map_err(|e| e.to_string())?
+}
+
+/// Adds the character in the package at `path` (picked in the open dialog) as a new one.
+#[tauri::command]
+pub async fn avatar_import_package(app: AppHandle, path: String) -> Result<Rig, String> {
+    let root = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || import_package(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
 /// Raw image bytes of a character (shown as a blob URL in the UI and the avatar window).
@@ -641,7 +784,7 @@ mod tests {
     }
 
     fn part(id: &str, role: Role) -> Part {
-        Part { id: id.into(), role, polygon: vec![[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], pivot: [0.15, 0.15], z: 0, parent: None, label: None, lid: None }
+        Part { id: id.into(), role, polygon: vec![[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], pivot: [0.15, 0.15], z: 0, parent: None, label: None, lid: None, soft: None }
     }
 
     #[test]
@@ -788,6 +931,101 @@ mod tests {
         // Unknown roles and kinds are rejected by the parser.
         let json = serde_json::to_string(&good).unwrap().replace("\"portrait\"", "\"robot\"");
         assert!(serde_json::from_str::<Rig>(&json).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A package with the given entries, for the import tests.
+    fn package(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(bytes).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn export_and_import_roundtrip() {
+        let root = tmp_root("package");
+        let avatars = root.join("avatars");
+        let rig = import_png(&root, "Anna.png", 64, 32);
+        let soft = Soft { preset: SoftPreset::Ear, stiffness: 0.6, damping: 0.5, reach: 0.25, segments: 4 };
+        let edited = save(&avatars, Rig { parts: vec![Part { soft: Some(soft), ..part("ear", Role::Soft) }], ..rig.clone() }).unwrap();
+        let file = root.join("anna.tbavatar");
+        std::fs::write(&file, export_bytes(&avatars, &edited.id).unwrap()).unwrap();
+        // Importing the same package twice makes two new characters; the original is untouched.
+        let a = import_package(&avatars, &file).unwrap();
+        let b = import_package(&avatars, &file).unwrap();
+        assert_eq!((a.id.as_str(), b.id.as_str()), ("anna-2", "anna-3"));
+        assert_eq!((a.parts.clone(), a.name.as_str(), a.image.clone()), (edited.parts.clone(), "Anna", edited.image.clone()));
+        assert_eq!(image(&avatars, &a.id).unwrap(), png(64, 32));
+        assert_eq!(load(&avatars, &rig.id).unwrap(), edited);
+        assert_eq!(load(&avatars, &a.id).unwrap(), a);
+        assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), 3, "no temporary folder is left");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_package_checks_everything() {
+        let root = tmp_root("package-bad");
+        let avatars = root.join("avatars");
+        let rig = import_png(&root, "Anna.png", 64, 32);
+        let rig_json = std::fs::read(avatars.join(&rig.id).join(RIG_FILE)).unwrap();
+        let try_import = |entries: &[(&str, Vec<u8>)]| {
+            let f = root.join("p.tbavatar");
+            std::fs::write(&f, package(entries)).unwrap();
+            import_package(&avatars, &f)
+        };
+        assert!(try_import(&[("rig.json", rig_json.clone()), ("image.png", png(64, 32))]).is_ok());
+        assert!(try_import(&[("image.png", png(64, 32))]).unwrap_err().contains("rig.json is missing"));
+        assert!(try_import(&[("rig.json", rig_json.clone())]).unwrap_err().contains("image.png is missing"));
+        assert!(try_import(&[("rig.json", rig_json.clone()), ("image.png", png(65, 32))]).unwrap_err().contains("does not match"));
+        assert!(try_import(&[("rig.json", rig_json.clone()), ("image.png", b"not an image".to_vec())]).is_err());
+        assert!(try_import(&[("rig.json", b"{}".to_vec()), ("image.png", png(64, 32))]).unwrap_err().contains("rig.json is invalid"));
+        // A rig that points at a fill needs a PNG fill image.
+        let with_fill = String::from_utf8(rig_json.clone()).unwrap().replace("\"createdAt\"", "\"fill\":{\"mode\":\"ai\",\"image\":\"fill.png\",\"rect\":[0.1,0.1,0.5,0.5]},\"createdAt\"");
+        assert!(try_import(&[("rig.json", with_fill.clone().into_bytes()), ("image.png", png(64, 32))]).is_err());
+        assert!(try_import(&[("rig.json", with_fill.clone().into_bytes()), ("image.png", png(64, 32)), ("fill.png", b"x".to_vec())]).is_err());
+        assert!(try_import(&[("rig.json", with_fill.into_bytes()), ("image.png", png(64, 32)), ("fill.png", png(64, 32))]).is_ok());
+        // Not a zip, a missing file, and a file that is far too large are all refused; extra entries are ignored.
+        let f = root.join("q.tbavatar");
+        std::fs::write(&f, b"PK nope").unwrap();
+        assert!(import_package(&avatars, &f).is_err());
+        assert!(import_package(&avatars, &root.join("missing.tbavatar")).is_err());
+        let big = std::fs::File::create(&f).unwrap();
+        big.set_len(MAX_PACKAGE_BYTES + 1).unwrap();
+        assert!(import_package(&avatars, &f).unwrap_err().contains("too large"));
+        assert!(try_import(&[("rig.json", rig_json), ("image.png", png(64, 32)), ("../evil.txt", b"x".to_vec())]).is_ok());
+        assert!(!root.join("evil.txt").exists() && !avatars.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn soft_parts_are_validated() {
+        let soft = Soft { preset: SoftPreset::Hair, stiffness: 0.4, damping: 0.3, reach: 0.5, segments: 6 };
+        let with = |s: Soft| Part { soft: Some(s), ..part("h", Role::Soft) };
+        let root = tmp_root("soft");
+        let base = import_png(&root, "Anna.png", 64, 32);
+        let check = |parts: Vec<Part>| validate(&Rig { parts, ..base.clone() });
+        assert!(check(vec![with(soft)]).is_ok());
+        // Several soft parts are fine, the physics may be absent, and a file written without them still loads.
+        assert!(check(vec![part("a", Role::Soft), Part { id: "b".into(), ..with(soft) }]).is_ok());
+        let many = |n: usize| (0..n).map(|i| part(&format!("s{i}"), Role::Soft)).collect::<Vec<_>>();
+        assert!(check(many(MAX_SOFT_PARTS)).is_ok() && check(many(MAX_SOFT_PARTS + 1)).is_err());
+        for bad in [
+            Soft { stiffness: -0.1, ..soft },
+            Soft { damping: 1.5, ..soft },
+            Soft { reach: f64::NAN, ..soft },
+            Soft { segments: 1, ..soft },
+            Soft { segments: MAX_SEGMENTS + 1, ..soft },
+        ] {
+            assert!(check(vec![with(bad)]).is_err(), "{bad:?}");
+        }
+        assert!(check(vec![Part { soft: Some(soft), ..part("h", Role::Head) }]).is_err());
+        let json = r#"{"preset":"chest","stiffness":0.5,"damping":0.5,"reach":0.2,"segments":3}"#;
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<Soft>(json).unwrap()).unwrap(), json);
+        assert!(serde_json::from_str::<Soft>(&json.replace("chest", "tail")).is_err());
         let _ = std::fs::remove_dir_all(root);
     }
 

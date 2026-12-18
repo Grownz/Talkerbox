@@ -9,7 +9,8 @@ import { DEFAULT_WARP, maskOutline, type PartRole, type Point, type Rig, type Ri
 
 /**
  * Animation state: `mouth` and `blink` 0..1, `wide` the mouth shape (-1 round .. 1 wide, viseme.ts), limb angles and
- * `sway` in degrees (positive = clockwise).
+ * `sway` in degrees (positive = clockwise), `lift` the whole figure's vertical shift as a share of the image height
+ * (positive = down; breathing and the speech bob). The caller moves the picture by `lift`; soft parts lag behind it.
  */
 export interface Pose {
   mouth: number
@@ -20,8 +21,9 @@ export interface Pose {
   legL: number
   legR: number
   sway: number
+  lift: number
 }
-export const REST: Pose = { mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0 }
+export const REST: Pose = { mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0 }
 export const LIMB_ROLES = ['armL', 'armR', 'legL', 'legR'] as const
 export const DEFAULT_LID = '#d9a882'
 export const DEFAULT_MOUTH = '#3a1016'
@@ -69,7 +71,7 @@ export function defaultPivot(role: PartRole, polygon: Point[]): Point {
   if (!polygon.length) return [0.5, 0.5]
   const b = bbox(polygon)
   const cx = (b.x0 + b.x1) / 2
-  return /^(arm|hand|leg)/.test(role) ? [cx, b.y0 + (b.y1 - b.y0) * 0.08] : [cx, (b.y0 + b.y1) / 2]
+  return /^(arm|hand|leg|soft)/.test(role) ? [cx, b.y0 + (b.y1 - b.y0) * 0.08] : [cx, (b.y0 + b.y1) / 2]
 }
 
 /** The pose angle that turns a part of this role (hands only follow their parent). */
@@ -158,8 +160,9 @@ function trace(ctx: CanvasRenderingContext2D, pts: Point[], w: number, h: number
 /** Textures of a rig cut once (base within the mask, each part within mask and outline), drawn at w*h. */
 export interface RigSprites {
   base: CanvasImageSource
-  parts: Map<string, { img: CanvasImageSource; x: number; y: number; lid?: CanvasImageSource }>
+  parts: Map<string, PartSprite>
 }
+type PartSprite = { img: CanvasImageSource; x: number; y: number; lid?: CanvasImageSource }
 
 /** A cw*ch canvas showing the w*h drawing of `src` from (x, y), within every (normalised) clip polygon, or a fill. */
 function cut(src: CanvasImageSource, w: number, h: number, x: number, y: number, cw: number, ch: number, clip: Point[][], fill?: string) {
@@ -179,7 +182,59 @@ function cut(src: CanvasImageSource, w: number, h: number, x: number, y: number,
   return c
 }
 
-type Tex = { img: HTMLCanvasElement; x: number; y: number }
+export type Tex = { img: HTMLCanvasElement; x: number; y: number }
+
+/**
+ * How far a moving part's texture reaches beyond its polygon (px at w*h, about 0.25 % of the long side, at least 3): it overlaps
+ * its neighbours by this much, so no gap or line opens at a joint. The base layer's hole under the part is grown by the
+ * same amount, so no rim of the old picture stays behind when the part moves.
+ */
+export const featherPx = (w: number, h: number) => Math.max(3, Math.round(Math.max(w, h) / 400))
+
+/**
+ * Texture of a part that moves against its neighbours (limb, hand, soft part): its polygon within the mask, but with
+ * an edge that fades out over `featherPx` outside the polygon instead of ending sharply. At rest the overlap shows
+ * the same picture as under it; when the part turns, the faded edge hides the joint where two sharp edges would show
+ * a line (anti-aliased edges that no longer meet) or a gap. The mask outline stays sharp.
+ */
+function featheredPart(src: CanvasImageSource, w: number, h: number, p: RigPart, outline: Point[] | null): Tex {
+  const d = featherPx(w, h)
+  const pad = d * 3
+  const b = bbox(p.polygon)
+  const x = Math.floor(b.x0 * w) - pad
+  const y = Math.floor(b.y0 * h) - pad
+  const c = document.createElement('canvas')
+  c.width = Math.max(1, Math.ceil(b.x1 * w) + pad - x)
+  c.height = Math.max(1, Math.ceil(b.y1 * h) + pad - y)
+  const g = c.getContext('2d')!
+  g.translate(-x, -y)
+  g.save()
+  if (outline) {
+    trace(g, outline, w, h)
+    g.clip()
+  }
+  g.drawImage(src, 0, 0, w, h)
+  g.restore()
+  // Keep the picture where the polygon, grown by d and blurred, is opaque (one mask, drawn once: two destination-in
+  // passes would keep only what both cover).
+  const m = document.createElement('canvas')
+  m.width = c.width
+  m.height = c.height
+  const mg = m.getContext('2d')!
+  mg.translate(-x, -y)
+  mg.filter = `blur(${d / 4}px)`
+  trace(mg, p.polygon, w, h)
+  mg.fillStyle = '#fff'
+  mg.strokeStyle = '#fff'
+  mg.lineWidth = 2 * d
+  mg.lineJoin = 'round'
+  mg.fill()
+  mg.stroke()
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.globalCompositeOperation = 'destination-in'
+  g.drawImage(m, 0, 0)
+  return { img: c, x, y }
+}
 interface MouthTex {
   key: string
   rig: Rig
@@ -304,8 +359,8 @@ export function baseLayer(rig: Rig, src: CanvasImageSource, w: number, h: number
   const c = cut(src, w, h, 0, 0, w, h, outline ? [outline] : [])
   const g = c.getContext('2d', { willReadFrequently: true })!
   const data = g.getImageData(0, 0, w, h)
-  // Grown by 2 px so the fill also covers the anti-aliased edge of the parts drawn over it.
-  const hole = dilate(rasterize(polys, w, h), w, h, 2)
+  // Grown as far as the moving parts' textures reach (featherPx; one more when it is filled, which hides the seam), so no rim of the old picture stays behind.
+  const hole = dilate(rasterize(polys, w, h), w, h, Math.max(1, Math.round(featherPx(rw, rh) * s) + (mode === 'transparent' ? 0 : 1)))
   applyFill(data.data, hole, w, h, mode === 'ai' ? 'classic' : mode)
   if (img && rig.fill?.rect) {
     const [x0, y0, x1, y1] = rig.fill.rect
@@ -322,12 +377,39 @@ export function baseLayer(rig: Rig, src: CanvasImageSource, w: number, h: number
   return c
 }
 
+// The editor preview has no sprites: moving parts get their feathered textures here, once per rig object (the editors
+// build a new rig on every change) and drawn size.
+const previewTex = new WeakMap<object, { src: CanvasImageSource; w: number; h: number; parts: Map<string, Tex> }>()
+function previewTexture(rig: Rig, p: RigPart, src: CanvasImageSource, w: number, h: number): Tex {
+  let c = previewTex.get(rig)
+  if (!c || c.src !== src || c.w !== w || c.h !== h) previewTex.set(rig, (c = { src, w, h, parts: new Map() }))
+  let t = c.parts.get(p.id)
+  if (!t) c.parts.set(p.id, (t = featheredPart(src, w, h, p, maskOutline(rig))))
+  return t
+}
+
+/** Textures of the soft parts alone (the editor preview has no sprites): each part's polygon within the mask. */
+export function softTextures(rig: Rig, src: CanvasImageSource, w: number, h: number): Map<string, Tex> {
+  const outline = maskOutline(rig)
+  const out = new Map<string, Tex>()
+  for (const p of rig.parts) {
+    if (p.role !== 'soft') continue
+    out.set(p.id, featheredPart(src, w, h, p, outline))
+  }
+  return out
+}
+
 /** Cuts the textures for `drawRig` once per rig load, so each frame only transforms and blits (avatar window). */
 export function rigSprites(rig: Rig, src: CanvasImageSource, w: number, h: number, fillImage?: CanvasImageSource | null): RigSprites {
   const outline = maskOutline(rig)
   const layer = (x: number, y: number, cw: number, ch: number, clip: Point[][], fill?: string) => cut(src, w, h, x, y, cw, ch, clip, fill)
   const parts: RigSprites['parts'] = new Map()
+  const moving = movingParts(rig.parts)
   for (const p of rig.parts) {
+    if (moving.has(p.id)) {
+      parts.set(p.id, featheredPart(src, w, h, p, outline))
+      continue
+    }
     const b = bbox(p.polygon)
     const x = Math.floor(b.x0 * w)
     const y = Math.floor(b.y0 * h)
@@ -345,6 +427,7 @@ export function rigSprites(rig: Rig, src: CanvasImageSource, w: number, h: numbe
  * moved limbs as textures cut from the source. Sway turns everything about the bottom centre.
  * With `sprites` (from `rigSprites` at the same w*h) the textures are blitted instead of clipped from `src`.
  * `fillImage`: the AI fill image for `rig.fill` (editor preview; the sprites already contain it).
+ * `soft`: meshes of the swinging soft parts by part id (`SoftBodies.step`); each carries its texture, or `sprites` has it.
  */
 export function drawRig(
   ctx: CanvasRenderingContext2D,
@@ -355,6 +438,7 @@ export function drawRig(
   pose: Pose,
   sprites?: RigSprites,
   fillImage?: CanvasImageSource | null,
+  soft?: Map<string, Mesh & { tex?: Tex }>,
 ) {
   const outline = maskOutline(rig)
   const path = (pts: Point[]) => trace(ctx, pts, w, h)
@@ -394,13 +478,24 @@ export function drawRig(
     ctx.restore()
   }
   // With a fill the base no longer shows the moving parts, so they are drawn even at rest.
-  const always = (rig.fill?.mode ?? 'none') !== 'none' ? movingParts(rig.parts) : null
+  const moving = sprites ? null : movingParts(rig.parts)
+  const always = (rig.fill?.mode ?? 'none') !== 'none' ? (moving ?? movingParts(rig.parts)) : null
   for (const p of [...rig.parts].sort((a, b) => a.z - b.z)) {
+    const bent = p.role === 'soft' ? soft?.get(p.id) : undefined
+    const bentSprite = bent && (bent.tex ?? sprites?.parts.get(p.id))
+    if (bent && bentSprite) {
+      // A swinging soft part: its texture follows the simulated mesh, which already includes the parents' motion.
+      ctx.save()
+      ctx.transform(...sway)
+      drawMesh(ctx, { img: bentSprite.img as HTMLCanvasElement, x: bentSprite.x, y: bentSprite.y }, bent)
+      ctx.restore()
+      continue
+    }
     const m = partMatrix(rig.parts, p, pose, w, h)
     const eye = isEye(p.role) && pose.blink > 0
     const mouth = p.role === 'mouth' && !lips ? mouthOpenPolygon(rig, pose.mouth, pose.wide) : null
     if (!eye && !mouth && isIdentity(m) && !always?.has(p.id)) continue // unmoved: the base image already shows it
-    const sp = sprites?.parts.get(p.id)
+    const sp: PartSprite | undefined = sprites?.parts.get(p.id) ?? (moving?.has(p.id) ? previewTexture(rig, p, src, w, h) : undefined)
     const texture = () => (sp ? ctx.drawImage(sp.img, sp.x, sp.y) : ctx.drawImage(src, 0, 0, w, h))
     ctx.save()
     ctx.transform(...sway)

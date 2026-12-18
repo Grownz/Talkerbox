@@ -10,6 +10,7 @@
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
   import Icon from './Icon.svelte'
+  import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
 
@@ -129,6 +130,17 @@
     const ro = new ResizeObserver(run)
     ro.observe(host)
     run()
+    // Dragging the window pushes the soft parts (hair, ears, ...): they lag when it speeds up and swing on when it stops.
+    // Not when docked (no window of its own) and not with reduced motion.
+    const moved = new MoveImpulse()
+    const unmove = docked
+      ? null
+      : getCurrentWindow().onMoved(({ payload: p }) => {
+          if (still.matches) return
+          const push = moved.move(p.x, p.y, performance.now(), window.innerHeight * devicePixelRatio)
+          if (push) puppet.nudge?.(...push)
+        })
+    unmove?.catch(report('Following the window'))
     const off = [
       listen<AvatarSentence>('avatar://sentence', (e) => {
         // Delivery latency between the windows; the envelope itself is timed by startMs, not by arrival.
@@ -165,6 +177,7 @@
       puppet.destroy?.()
       URL.revokeObjectURL(imageUrl)
       off.forEach((p) => void p.then((u) => u()))
+      void unmove?.then((u) => u(), () => {})
     }
   })
 </script>

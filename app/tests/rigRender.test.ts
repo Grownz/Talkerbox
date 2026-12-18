@@ -7,6 +7,7 @@ import {
   blinkMatrix,
   defaultPivot,
   drawRig,
+  featherPx,
   isIdentity,
   mouthOpenPolygon,
   mul,
@@ -153,4 +154,14 @@ test('the base cut for the face warp is the image minus the face outline, nothin
   } finally {
     ;(globalThis as { document?: unknown }).document = doc
   }
+})
+
+test('a soft part turns about the middle of its top end, like a limb', () => {
+  near(defaultPivot('soft', box(0.6, 0.3, 0.7, 0.6)), [0.65, 0.3 + 0.3 * 0.08])
+})
+
+test('feather width: at least 3 px, a quarter of a percent of the long side', () => {
+  assert.equal(featherPx(300, 200), 3)
+  assert.equal(featherPx(1000, 4000), 10)
+  assert.equal(featherPx(2048, 1024), 5)
 })

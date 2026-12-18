@@ -3,11 +3,13 @@
 
 export const RIG_VERSION = 1
 export const MAX_PARTS = 64
+/** Soft parts are simulated and drawn as meshes every frame, so there are fewer of them than parts in all. */
+export const MAX_SOFT_PARTS = 16
 export const MAX_POLYGON_POINTS = 1024
 export type Point = [number, number]
 export type RigKind = 'portrait' | 'fullbody'
 export type PartRole =
-  | 'eyeL' | 'eyeR' | 'mouth' | 'armL' | 'armR' | 'handL' | 'handR' | 'legL' | 'legR' | 'head' | 'body' | 'custom'
+  | 'eyeL' | 'eyeR' | 'mouth' | 'armL' | 'armR' | 'handL' | 'handR' | 'legL' | 'legR' | 'head' | 'body' | 'custom' | 'soft'
 
 export interface RigPart {
   id: string
@@ -20,6 +22,24 @@ export interface RigPart {
   label?: string
   /** Eyelid colour of an eye part (`#rrggbb`), drawn while blinking. */
   lid?: string
+  /** Physics of a `soft` part; the preset values apply when absent. */
+  soft?: SoftParams
+}
+
+export type SoftPreset = 'hair' | 'ear' | 'lash' | 'chest' | 'custom'
+export const SOFT_PRESETS: SoftPreset[] = ['hair', 'ear', 'lash', 'chest', 'custom']
+export const MIN_SEGMENTS = 2
+export const MAX_SEGMENTS = 12
+/** How a soft part bends and swings; all 0..1 except `segments` (mesh rows along the part). */
+export interface SoftParams {
+  preset: SoftPreset
+  /** 0 floppy .. 1 stiff. */
+  stiffness: number
+  /** 0 swings long .. 1 settles at once. */
+  damping: number
+  /** Largest deflection as a fraction of the part length. */
+  reach: number
+  segments: number
 }
 
 export interface RigMouth {
@@ -110,6 +130,7 @@ export function validateRig(r: Rig): string | null {
   if (r.mask.smoothed && (r.mask.smoothed.length > 4096 || !inImage(r.mask.smoothed))) return 'Invalid smoothed mask'
   if (!inImage([[r.mask.smooth ?? 0, r.mask.snap ?? 0]])) return 'Invalid mask smoothing'
   if (r.parts.length > MAX_PARTS) return 'Too many parts'
+  if (r.parts.filter((p) => p.role === 'soft').length > MAX_SOFT_PARTS) return `More than ${MAX_SOFT_PARTS} soft parts`
   const ids = new Set<string>()
   const roles = new Set<PartRole>()
   for (const p of r.parts) {
@@ -117,10 +138,16 @@ export function validateRig(r: Rig): string | null {
     ids.add(p.id)
     if (!polygonOk(p.polygon, MAX_POLYGON_POINTS) || !inImage([p.pivot])) return `Part '${p.id}': invalid polygon or pivot`
     if (!Number.isInteger(p.z) || Math.abs(p.z) > 1000) return `Part '${p.id}': invalid z`
-    if (p.role !== 'custom' && roles.has(p.role)) return `Part '${p.id}': only one part per role (except custom)`
+    if (p.role !== 'custom' && p.role !== 'soft' && roles.has(p.role)) return `Part '${p.id}': only one part per role (except custom)`
     roles.add(p.role)
     if (p.label !== undefined && !validName(p.label)) return `Part '${p.id}': invalid label`
     if (p.lid !== undefined && !validColor(p.lid)) return `Part '${p.id}': eyelid colour must be #rrggbb`
+    if (p.soft) {
+      const { stiffness, damping, reach, segments, preset } = p.soft
+      if (p.role !== 'soft') return `Part '${p.id}': physics settings need the soft role`
+      if (!SOFT_PRESETS.includes(preset) || !inImage([[stiffness, damping], [reach, 0]]) || !Number.isInteger(segments) || segments < MIN_SEGMENTS || segments > MAX_SEGMENTS)
+        return `Part '${p.id}': physics values out of range`
+    }
   }
   const byId = new Map(r.parts.map((p) => [p.id, p]))
   for (const p of r.parts) {

@@ -3,6 +3,7 @@
 // Without a mask the whole image is shown; without parts it only sways, and bobs with the speech when there is no mouth.
 import type { Puppet } from './demoPuppet'
 import type { Rig } from './rig'
+import { SoftBodies } from './softMesh'
 import { drawRig, rigSprites, type Pose, type RigSprites } from './rigRender'
 
 /** Long side of the cached textures: enough for a large HiDPI window, far below an 8192 px import. */
@@ -15,6 +16,7 @@ export class RigPuppet implements Puppet {
   private w: number
   private h: number
   private bob: boolean
+  private soft: SoftBodies
   private ro: ResizeObserver
 
   /** `img` must already be decoded (see PuppetView), so a broken image never replaces the current figure. */
@@ -31,6 +33,7 @@ export class RigPuppet implements Puppet {
     this.w = Math.max(1, Math.round(iw * s))
     this.h = Math.max(1, Math.round(ih * s))
     this.sprites = rigSprites(rig, img, this.w, this.h, fill)
+    this.soft = new SoftBodies(rig, this.w, this.h)
     this.bob = !rig.parts.some((p) => p.role === 'mouth')
     this.ctx = this.canvas.getContext('2d')!
     this.canvas.setAttribute('role', 'img')
@@ -54,12 +57,17 @@ export class RigPuppet implements Puppet {
     const { canvas, ctx, w, h } = this
     // Contain, with a little room for the sway (about the bottom centre) and the bob.
     const z = Math.min(canvas.width / (w * 1.04), canvas.height / (h * 1.03))
-    const bob = this.bob ? -pose.mouth * 0.015 * h : 0
+    const bob = ((this.bob ? -pose.mouth * 0.015 : 0) + pose.lift) * h
+    const swing = this.soft.step(performance.now(), pose, bob)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.imageSmoothingQuality = 'high'
     ctx.setTransform(z, 0, 0, z, (canvas.width - w * z) / 2, (canvas.height - h * z) / 2 + bob * z)
-    drawRig(ctx, this.rig, this.img, w, h, pose, this.sprites)
+    drawRig(ctx, this.rig, this.img, w, h, pose, this.sprites, null, swing)
+  }
+
+  nudge(sx: number, sy: number) {
+    this.soft.nudge(sx, sy)
   }
 
   destroy() {

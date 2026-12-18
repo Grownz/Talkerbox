@@ -151,7 +151,7 @@ test('mouth follows the loudness smoothly', () => {
 
 test('reduced motion: no sway or gestures, mouth and blink still work', () => {
   const frames = run(new PoseGen(seeded(2)), 0, 8000, () => 1, true)
-  for (const f of frames) for (const k of ['armL', 'armR', 'legL', 'legR', 'sway'] as const) assert.equal(f.p[k], 0)
+  for (const f of frames) for (const k of ['armL', 'armR', 'legL', 'legR', 'sway', 'lift'] as const) assert.equal(f.p[k], 0)
   assert.ok(frames.at(-1)!.p.mouth > 0.9)
   assert.ok(frames.some((f) => f.p.blink > 0))
 })
@@ -191,4 +191,12 @@ test('a long pause between frames does not jump', () => {
   gen.step(0, 0)
   const p = gen.step(60_000, 1) // e.g. after the window was hidden
   assert.ok(p.mouth < 0.99 && gen.energy < 0.3)
+})
+
+test('lift: the figure breathes in silence and bobs more while it speaks, within a few tenths of a percent of its height', () => {
+  const silent = run(new PoseGen(seeded(3)), 0, 12000, () => 0).map((f) => f.p.lift)
+  assert.ok(peak(silent) > 0.002 && peak(silent) <= 0.0031, `breath ${peak(silent)}`)
+  assert.ok(Math.min(...silent) < -0.002 && Math.max(...silent) > 0.002, 'goes up and down')
+  const loud = run(new PoseGen(seeded(3)), 0, 12000, (t) => (Math.sin(t / 90) > 0 ? 1 : 0.1)).map((f) => f.p.lift)
+  assert.ok(peak(loud) > peak(silent) && peak(loud) < 0.015, `speech ${peak(loud)}`)
 })

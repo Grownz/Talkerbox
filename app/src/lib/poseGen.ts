@@ -23,6 +23,12 @@ export const ARM_SWING = 22
 export const ARM_LIFT = 8
 export const LEG_SWING = 3
 export const MAX_ANGLE = 60
+/** Breathing: about 16 breaths a minute, lifting the figure by this share of its height. */
+export const BREATH_HZ = 0.27
+export const BREATH_LIFT = 0.003
+/** Speech: the figure bobs with the syllables and with the weight of what is said, as shares of its height. */
+export const SPEECH_BOB = 0.004
+export const SPEECH_NOD = 0.004
 /** Time constant (ms) of the lips shutting for P, B, M: ~94 % shut within one 30 fps frame. */
 export const CLOSE_TAU = 12
 
@@ -134,6 +140,8 @@ export class PoseGen {
     pose.legL = clampAngle(shift)
     pose.legR = clampAngle(shift + LEG_SWING * 0.3 * e * this.wave(3, t))
     pose.sway = Math.sin(t / 1000 * 0.9) * 1.2 + e * 0.8 * this.wave(3, t)
+    // Breathing never stops; speech adds a quick lift with each syllable (the mouth) and a slower nod with the energy.
+    pose.lift = BREATH_LIFT * Math.sin(2 * Math.PI * BREATH_HZ * (t / 1000)) - SPEECH_BOB * this.mouth + SPEECH_NOD * e * this.wave(2, t)
     return pose
   }
 }

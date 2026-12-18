@@ -5,6 +5,23 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+- **Soft parts** for the avatar: mark hair, ears, lashes or a soft body in the part editor and they bend and swing
+  (a bendable mesh driven by a spring simulation). Presets with stiffness, damping, reach and segments, a Sway slider
+  and a Nudge button in the preview. They lag behind the figure's sway, its breathing and the bob with the speech, and
+  swing when the avatar window is dragged. Up to 16 per character.
+- The avatar breathes and bobs a little with the syllables and the energy of the speech.
+- **Export and import of characters** (Avatar page): a `.tbavatar` file holds image, mask, parts, soft part settings and
+  fill, and is imported again as a new character.
+
+### Changed
+- Limbs, hands and soft parts have a faded edge, so no thin line shows at the joint between two parts.
+
+### Fixed
+- Fill under moved parts: the area is grown as far as the part's faded edge reaches, so a polygon traced slightly inside
+  the figure no longer leaves a rim of the old picture or a smudged fill. The AI fill no longer shows pale streaks along
+  the outline and in narrow gaps (the picture's background no longer reaches the model, and its colours are used only
+  where the figure covers the pixel); generate the AI fill again to get the full effect.
 ## [0.8.4] - 2026-12-18
 
 ### Added

@@ -309,6 +309,10 @@ export const api = {
   avatarLoad: (id: string) => invoke<Rig>('avatar_load', { id }),
   /** Id, image and createdAt stay as stored; kind is re-derived from the parts. */
   avatarSave: (rig: Rig) => invoke<Rig>('avatar_save', { rig }),
+  /** Writes the character (rig, image, AI fill) as a `.tbavatar` package to `path`. */
+  avatarExport: (id: string, path: string) => invoke<void>('avatar_export', { id, path }),
+  /** Adds the character of a `.tbavatar` package as a new one. */
+  avatarImportPackage: (path: string) => invoke<Rig>('avatar_import_package', { path }),
   avatarRename: (id: string, name: string) => invoke<Rig>('avatar_rename', { id, name }),
   avatarDelete: (id: string) => invoke<void>('avatar_delete', { id }),
   /** The character image as a Blob (for an object URL). */

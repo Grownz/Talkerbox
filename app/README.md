@@ -147,7 +147,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   blink), the figure sways a little, and while it speaks the arms gesture with
   a slow noisy swing whose size follows the speech energy (each limb with its own rhythm, hands follow their arm, legs
   only shift the weight a little), easing back to rest when it is quiet. With Windows "reduce motion" there is no sway
-  and no gesture; mouth and blinking still work. Characters are drawn on a canvas with the part editor's renderer
+  and no gesture; mouth and blinking still work. The figure also breathes (about 16 a minute, 0.3 % of its height)
+  and bobs a little with the syllables and the energy (`pose.lift`, applied by `RigPuppet` as a vertical shift of the whole
+  picture; a figure without a mouth part also keeps its older loudness bob). Characters are drawn on a canvas with the part editor's renderer
   (`src/lib/rigPuppet.ts`, `src/lib/rigRender.ts`), fitted into the window, sharp on high-DPI screens; the cut-out
   and part textures are prepared once per load, so each frame only moves them, and drawing pauses while the window is
   hidden or minimised (the Rust side reports minimising with `avatar://minimized`, because WebView2 keeps running a
@@ -174,13 +176,29 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   (only the cut-out and its parts are drawn), plus an opacity slider; switching to or from transparent reopens the
   window. Position and size are saved when the window closes; if that place is on a monitor that is gone, the window
   opens on the primary monitor. Closing the main window closes the avatar window too.
+- **Soft parts** (role `soft`, up to 16 per character; `parts[].soft` holds `preset`, `stiffness`, `damping`, `reach`
+  and `segments`, 2 to 12, absent = hair preset): `src/lib/softBody.ts` is the physics, a chain of nodes from the pivot
+  to the farthest polygon point where each node is a damped spring (frequency 1.2 to 9 Hz by stiffness, tip at 55 % of
+  the root's; damping ratio 0.04 to 1) that follows where the part's own motion (parent chain, sway, `pose.lift`)
+  would put it, with a fixed 120 Hz step (at most 10 steps a frame, so a stall cannot replay) and the swing limited to
+  `reach` times the part length. `src/lib/softMesh.ts` turns the polygon into a triangle grid (at most about 300 cells,
+  only those touching the polygon) that is bent along the chain like a strip (direction per node from its neighbours),
+  drawn with the lip warp's `drawMesh`; a part that swings less than 0.1 px is drawn as the plain texture, so an idle
+  figure costs nothing extra. Soft parts count as moving parts for the fill. Pushes: the sway and lift of the figure,
+  and `MoveImpulse` (`src/lib/moveImpulse.ts`) when the avatar window is dragged (only a change of speed pushes, not a
+  steady drag; not when docked or with reduced motion). Parts that move against their neighbours (limbs, hands, soft
+  parts) are cut with a faded edge 2 to 3 px wide (`featheredPart` in `rigRender.ts`) so no line or gap opens at a
+  joint; the mask outline stays sharp.
 - **Characters** (Avatar page, below the avatar options): "Import image…" copies a PNG, JPEG or WebP (max 20 MB and
   8192 px per side, type checked by its header bytes; JPEG photos turned by their EXIF orientation are sized upright)
   into `avatars\<id>\image.<ext>` and creates
   `avatars\<id>\rig.json`. The id is generated from the file name (`[a-z0-9-]`, `-2`, `-3`, … on collision). The list
   shows a thumbnail (the cut-out once a mask exists), the kind (portrait, or full body once arm or leg parts exist)
   and the size. You can rename a character in place, delete it (with confirmation) and pick which one the avatar
-  window shows (`avatarActive`; the demo figure is the fallback). Without a mask the avatar window shows the whole
+  window shows (`avatarActive`; the demo figure is the fallback). The export button of a character writes a `.tbavatar`
+  file (a zip with `rig.json`, the image and `fill.png` when the rig references one; `avatar_export`) and "Import
+  character…" reads one as a new character (`avatar_import_package`): only those three names are read, each at most its
+  size limit, the rig is validated, the image must match the rig's size and type, and the id is generated again. Without a mask the avatar window shows the whole
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
@@ -261,7 +279,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image (part outline within the mask) and turned about its pivot, hands following their arm; sliders set mouth,
   blink and each arm or leg angle (-60 to 60 degrees), Play demo animates them. **Under moved parts** (per character,
   `rig.fill.mode`, `src/lib/fillUnder.ts`): arms, legs and everything attached to them (hands) move, so their
-  polygons (union, grown by 2 px for the anti-aliased edge; independent of the angle, since the swept area outside the
+  polygons (union, grown by `featherPx` (0.25 % of the long side, at least 3 px; one more when filled, none for transparent) so a polygon traced slightly inside the silhouette leaves no rim of the old picture; independent of the angle, since the swept area outside the
   polygon is always covered by the moved part) are the area the base layer must not show as it is. Eyes and mouth do
   not move and are untouched. `none` keeps the original pixels (as before), `transparent` cuts the area out,
   `classic` fills it by push-pull pyramid interpolation of premultiplied RGBA (pixels outside the mask count as
@@ -272,13 +290,14 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   2048 px about 240 ms, in the WebView on a Ryzen 7 7700X. Per frame nothing is added except that moving parts are
   drawn at rest too (the base no longer shows them): one more blit per moving part. "Generate with AI"
   (`src/lib/aiFill.ts`, `AiFillPanel.svelte`) crops a square around the area (plus half its size of context),
-  scales it to 512 px, masks the parts (grown by 4 px) and runs LaMa (see "AI fill runtime"); the result is stored
+  scales it to 512 px, paints everything outside the mask outline with the figure's own colours (`fillBackground`, so the
+  picture's background does not bleed in), masks the parts (grown by 4 px) and runs LaMa (see "AI fill runtime"); the result is stored
   as `fill.png` with `fill.rect` (the image area it covers) and `fill.sig` (signature of the moving polygons: when the
   parts change, the editor asks to generate again; until then the stored colours are used where they still apply
   and the classic fill elsewhere). `fill.png` is written only on Save (`avatar_save_fill`, PNG checked, atomic),
   deleted when a saved rig no longer references it, and goes with the character folder on delete. Data: `parts[].pivot`, `parent`, `z`, optional `label` and
   `lid`, plus `mouth.interior`, `mouth.color`, and `mouth.lipUpper`/`mouth.lipLower` (both or neither),
-  `mouth.corners` (two points), `mouth.warp` (0..1) and `fill` (`mode`, optional `image`/`rect`/`sig`) (format stays
+  `mouth.corners` (two points), `mouth.warp` (0..1), `parts[].soft` (role `soft`) and `fill` (`mode`, optional `image`/`rect`/`sig`) (format stays
   `version: 1`, older files load unchanged). Undo, redo,
   Ctrl+S, Esc and Revert work as in the mask editor. The avatar window animates the saved parts (see Avatar window).
 - **Speech page tabs**: Kokoro, Kartoffel TinyVoca and Speech input (Vosk), as a WAI-ARIA tablist (`role="tab"`,

@@ -145,3 +145,19 @@ test('background fill under moved parts is checked like in Rust', () => {
   ])
     assert.notEqual(validateRig(rig({ fill: bad as Rig['fill'] })), null, JSON.stringify(bad))
 })
+
+test('soft parts: several allowed, physics only on the soft role and in range', () => {
+  const soft = { preset: 'hair' as const, stiffness: 0.4, damping: 0.3, reach: 0.5, segments: 6 }
+  const withSoft = (id: string, s = soft, role: RigPart['role'] = 'soft'): RigPart => ({ ...part(id, role), soft: s })
+  assert.equal(validateRig(rig({ parts: [withSoft('a'), part('b', 'soft')] })), null)
+  assert.equal(validateRig(rig({ parts: [part('a', 'soft'), part('b', 'soft'), part('c', 'custom')] })), null)
+  for (const bad of [{ stiffness: -0.1 }, { damping: 1.5 }, { reach: NaN }, { segments: 1 }, { segments: 13 }, { segments: 2.5 }, { preset: 'tail' }])
+    assert.match(validateRig(rig({ parts: [withSoft('a', { ...soft, ...bad } as never)] })) ?? '', /physics values/, JSON.stringify(bad))
+  assert.match(validateRig(rig({ parts: [withSoft('a', soft, 'head')] })) ?? '', /soft role/)
+})
+
+test('at most 16 soft parts', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => part(`s${i}`, 'soft'))
+  assert.equal(validateRig(rig({ parts: many(16) })), null)
+  assert.match(validateRig(rig({ parts: many(17) })) ?? '', /soft parts/)
+})

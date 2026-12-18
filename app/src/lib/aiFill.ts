@@ -2,7 +2,7 @@
 // the result as a PNG to store with the character, plus the image area it covers. Browser-only glue; the geometry
 // (crop, mask) is in fillUnder.ts and tested there.
 import { api } from './api'
-import { dilate, fillCrop, rasterize } from './fillUnder'
+import { dilate, fillBackground, fillCrop, rasterize } from './fillUnder'
 import type { Point } from './rig'
 
 const SIDE = 512
@@ -16,7 +16,8 @@ export interface AiFill {
   ms: number
 }
 
-export async function generateAiFill(bitmap: ImageBitmap, W: number, H: number, polys: Point[][]): Promise<AiFill> {
+/** `outline`: the figure's mask outline (normalised), so the picture's background does not reach the model; null without a mask. */
+export async function generateAiFill(bitmap: ImageBitmap, W: number, H: number, polys: Point[][], outline: Point[] | null = null): Promise<AiFill> {
   const crop = fillCrop(polys, W, H)
   if (!crop) throw new Error('No arm, hand or leg parts: there is nothing to fill')
   const [x0, y0, x1, y1] = crop
@@ -27,7 +28,9 @@ export async function generateAiFill(bitmap: ImageBitmap, W: number, H: number, 
   g.drawImage(bitmap, x0, y0, x1 - x0, y1 - y0, 0, 0, SIDE, SIDE)
   const rgba = g.getImageData(0, 0, SIDE, SIDE).data
   // The parts in crop coordinates, grown by 4 px: LaMa needs the whole old outline (with its anti-aliased edge) masked.
-  const local = polys.map((p) => p.map(([x, y]): Point => [(x * W - x0) / (x1 - x0), (y * H - y0) / (y1 - y0)]))
+  const toLocal = (p: Point[]) => p.map(([x, y]): Point => [(x * W - x0) / (x1 - x0), (y * H - y0) / (y1 - y0)])
+  const local = polys.map(toLocal)
+  if (outline) fillBackground(rgba, SIDE, SIDE, toLocal(outline))
   const mask = dilate(rasterize(local, SIDE, SIDE), SIDE, SIDE, 4)
   for (let i = 0; i < mask.length; i++) rgba[i * 4 + 3] = mask[i] ? 255 : 0
   const t = performance.now()

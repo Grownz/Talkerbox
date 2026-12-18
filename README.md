@@ -23,9 +23,9 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
   Kartoffel TinyVoca engine with 74 voices.
 - **Speech input**: dictate with the microphone, fully offline (German or English).
 - **Talking avatar**: a separate window with a figure cut out of your own image that moves its lips, blinks, sways
-  and gestures while it speaks; on a normal, green-screen or transparent background, or docked into the sidebar.
-- **Editors for the avatar**: cut the figure out (with one-click "Smart select"), mark eyes, mouth, lips, arms and
-  legs, and preview the animation.
+  and gestures while it speaks, with hair, ears and more swinging along; on a normal, green-screen or transparent background, or docked into the sidebar.
+- **Editors for the avatar**: cut the figure out (with one-click "Smart select"), mark eyes, mouth, lips, arms,
+  legs and soft parts, and preview the animation.
 - **Updates**: Talkerbox tells you when a newer release is on GitHub and updates itself on one click (About page).
 - **Light and dark mode**, a sidebar that collapses to an icon rail, works down to 720 x 520.
 - **Private by design**: no account, no cloud, no telemetry. Models are downloaded only when you ask for them and
@@ -99,11 +99,17 @@ spoken replies:
   realistic paintings, **Face** finds both eyes and the mouth with its lips in one click (MediaPipe face landmarks,
   about 5 MB download); on cartoons the face is often not found or the eyes come out too flat, so use Pick there. A
   preview with sliders and a demo animation shows the result before you save.
+- **Soft parts**: mark hair, ears, lashes or a soft body as a soft part and it bends and swings like cloth or hair:
+  it lags when the figure sways, breathes or bobs with the speech and when you drag the avatar window, then settles
+  again. Presets (Hair, Ear, Lash, Soft body) set stiffness, damping and reach, and you can change them; the preview
+  has a Sway slider and a Nudge button to try them. Choose a fill under moved parts so no copy stays behind.
 - **Background under moved parts**: when an arm swings away, the picture still holds the arm where it was. Choose
   per character what shows there instead: the original picture, transparent (cut out), a smooth classic fill from the
   surroundings, or a fill painted by an AI model (LaMa) that continues patterns and backgrounds. Arms in front of the
   body then look right. The AI fill is generated once in the part editor (about 10 s) and saved with the character;
   its model is a one-time download of about 93 MB.
+- **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
+  part settings and fill) and imported again as a new character, to back it up or move it to another computer.
 
 ### Downloads and how to remove them
 Nothing large is bundled: you download what you use, and everything stays in

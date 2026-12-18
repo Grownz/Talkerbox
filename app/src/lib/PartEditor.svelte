@@ -13,7 +13,11 @@
   import {
     DEFAULT_WARP,
     MAX_PARTS,
+    MAX_SOFT_PARTS,
     MAX_POLYGON_POINTS,
+    MAX_SEGMENTS,
+    MIN_SEGMENTS,
+    SOFT_PRESETS,
     deriveKind,
     maskOutline,
     validateRig,
@@ -25,9 +29,13 @@
     type RigFill,
     type RigMouth,
     type RigPart,
+    type SoftParams,
+    type SoftPreset,
   } from './rig'
   import { autoSplit } from './mouthWarp'
-  import { DEFAULT_LID, DEFAULT_MOUTH, LIMB_ROLES, REST, bbox, defaultPivot, drawRig, rigMouthGeo, sampleRing, type Pose } from './rigRender'
+  import { DEFAULT_LID, DEFAULT_MOUTH, LIMB_ROLES, REST, bbox, defaultPivot, drawRig, rigMouthGeo, sampleRing, softTextures, type Pose } from './rigRender'
+  import { SOFT_DEFAULTS, softParams } from './softBody'
+  import { SoftBodies } from './softMesh'
   import { VISEMES, type Viseme } from './viseme'
   import { maskToPolygon } from './smartSelect'
   import AiFillPanel from './AiFillPanel.svelte'
@@ -40,7 +48,7 @@
 
   let { rig, onClose, onSaved }: { rig: Rig; onClose: () => void; onSaved: (r: Rig) => void } = $props()
 
-  type EPart = { id: string; role: PartRole; label: string; polygon: Point[]; closed: boolean; pivot: Point | null; parent: string; lid: string }
+  type EPart = { id: string; role: PartRole; label: string; polygon: Point[]; closed: boolean; pivot: Point | null; parent: string; lid: string; soft: SoftParams | null }
   /** Extra outlines of the mouth part: the open-mouth shape and the two lips. */
   type Sub = 'interior' | 'lipUpper' | 'lipLower'
   type Subs = Record<Sub, { pts: Point[]; closed: boolean }>
@@ -68,6 +76,7 @@
     { role: 'legR', label: 'Right leg', colour: '#c084fc' },
     { role: 'head', label: 'Head', colour: '#fb923c' },
     { role: 'body', label: 'Body', colour: '#fb923c' },
+    { role: 'soft', label: 'Soft part', colour: '#f472b6' },
     { role: 'custom', label: 'Custom', colour: '#94a3b8' },
   ]
   const roleInfo = (r: PartRole) => ROLES.find((x) => x.role === r)!
@@ -127,9 +136,10 @@
   const editPts = $derived(sub ? subs[sub].pts : (sel?.polygon ?? []))
   const editClosed = $derived(sub ? subs[sub].closed : !!sel?.closed)
   const hasLips = $derived(subs.lipUpper.closed && subs.lipLower.closed)
-  const free = $derived(ROLES.filter((r) => r.role === 'custom' || !parts.some((p) => p.role === r.role)))
+  const free = $derived(ROLES.filter((r) => r.role === 'custom' || (r.role === 'soft' && parts.filter((p) => p.role === 'soft').length < MAX_SOFT_PARTS) || !parts.some((p) => p.role === r.role)))
   const kind = $derived(deriveKind(parts.filter((p) => p.closed)))
   const outline = $derived(maskOutline(base))
+  const hasSoft = $derived(parts.some((p) => p.role === 'soft' && p.closed))
   const limbs = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed)))
   const key = () => JSON.stringify([parts, subs, corners, mouthColor, warp, fill.mode, fill.rect, fill.sig, !!fill.png])
   const dirty = $derived(loaded && key() !== clean)
@@ -150,6 +160,7 @@
       const l = p.label.trim()
       if (l && l !== roleInfo(p.role).label) r.label = l
       if (isEye(p.role) && p.lid) r.lid = p.lid
+      if (p.role === 'soft' && p.soft) r.soft = p.soft
       return r
     })
     let mouth: RigMouth | undefined = base.mouth?.states.length ? { states: base.mouth.states } : undefined
@@ -214,7 +225,7 @@
     base = r
     parts = [...r.parts]
       .sort((a, b) => a.z - b.z)
-      .map((p) => ({ id: p.id, role: p.role, label: p.label ?? '', polygon: p.polygon, closed: true, pivot: p.pivot, parent: p.parent ?? '', lid: p.lid ?? '' }))
+      .map((p) => ({ id: p.id, role: p.role, label: p.label ?? '', polygon: p.polygon, closed: true, pivot: p.pivot, parent: p.parent ?? '', lid: p.lid ?? '', soft: p.soft ?? null }))
     const one = (pts?: Point[]) => ({ pts: pts ?? [], closed: (pts?.length ?? 0) >= 3 })
     subs = { interior: one(r.mouth?.interior), lipUpper: one(r.mouth?.lipUpper), lipLower: one(r.mouth?.lipLower) }
     corners = r.mouth?.corners ?? null
@@ -322,7 +333,7 @@
     const role = newRole
     // A hand hangs on the arm of the same side when there is one.
     const arm = /^hand/.test(role) ? parts.find((p) => p.role === role.replace('hand', 'arm')) : undefined
-    const p: EPart = { id: newId(role), role, label: '', polygon: [], closed: false, pivot: null, parent: arm?.id ?? '', lid: '' }
+    const p: EPart = { id: newId(role), role, label: '', polygon: [], closed: false, pivot: null, parent: arm?.id ?? '', lid: '', soft: null }
     parts = [...parts, p]
     select(p.id)
     preview = 'off'
@@ -350,7 +361,7 @@
     if (!polygon) return void (smart.err = 'The proposal is too small to outline; add a point or a box.')
     commit()
     const arm = /^hand/.test(role) ? parts.find((q) => q.role === role.replace('hand', 'arm')) : undefined
-    const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: arm?.id ?? '', lid: '' }
+    const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: arm?.id ?? '', lid: '', soft: null }
     if (isEye(role)) p.lid = sample(p)
     parts = [...parts, p]
     select(p.id)
@@ -368,7 +379,7 @@
     if (parts.length + add.length > MAX_PARTS) return void (faceNote = { text: `At most ${MAX_PARTS} parts.`, at: -1 })
     commit()
     const made = add.map(([role, polygon]): EPart => {
-      const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: '', lid: '' }
+      const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: '', lid: '', soft: null }
       if (isEye(role)) p.lid = sample(p)
       return p
     })
@@ -418,6 +429,16 @@
     commit()
     update(id, (p) => ({ ...p, [k]: v }))
   }
+  /** Changes the physics of a soft part; a preset button loads its values, touching a slider makes it custom. */
+  function setSoft(id: string, patch: Partial<SoftParams>, preset?: SoftPreset) {
+    update(id, (p) => {
+      const cur = softParams(p)
+      const next: SoftParams =
+        preset && preset !== 'custom' ? { preset, ...SOFT_DEFAULTS[preset] } : { ...cur, ...patch, preset: preset ?? 'custom' }
+      return { ...p, soft: next }
+    })
+    if (preview === 'off') preview = 'checker'
+  }
   function resetPivot(id: string) {
     commit()
     update(id, (p) => ({ ...p, pivot: defaultPivot(p.role, p.polygon) }))
@@ -451,10 +472,19 @@
         armR: -25 * Math.sin(s * 1.7 + 0.6),
         legL: 12 * Math.sin(s * 1.2),
         legR: -12 * Math.sin(s * 1.2),
-        sway: 1.5 * Math.sin(s * 0.9),
+        sway: hasSoft ? 5 * Math.sin(s * 1.6) : 1.5 * Math.sin(s * 0.9),
+        lift: 0,
+      }
+      // A push up and down every so often (a nod, a bounce) so soft parts also spring vertically.
+      if (hasSoft && s - lastKick > 1.8) {
+        lastKick = s
+        softBodies()?.nudge(0, kickDown ? 3 : -3)
+        kickDown = !kickDown
       }
       playRaf = requestAnimationFrame(step)
     }
+    let lastKick = 0
+    let kickDown = true
     playRaf = requestAnimationFrame(step)
   }
   function setPose(k: keyof Pose, v: number) {
@@ -472,6 +502,29 @@
     stopPlay()
     if (preview === 'off') preview = 'checker'
     pose = { ...pose, mouth: VISEMES[v].open, wide: VISEMES[v].wide }
+  }
+  /** Physics of the soft parts in the preview, rebuilt when a part that matters to them changes. */
+  let bodies: SoftBodies | null = null
+  let bodiesFor: Rig | null = null
+  let bodiesKey = ''
+  function softBodies(): SoftBodies | null {
+    if (!bitmap) return null
+    if (bodiesFor !== draft) {
+      bodiesFor = draft
+      const key = JSON.stringify([W, H, draft.parts.map((p) => [p.id, p.role, p.parent, p.pivot, p.role === 'soft' ? [p.polygon, p.soft] : 0])])
+      if (key !== bodiesKey) {
+        bodiesKey = key
+        const next = new SoftBodies(draft, W, H, softTextures(draft, bitmap, W, H))
+        bodies = next.count ? next : null
+      }
+    }
+    return bodies
+  }
+  function nudge() {
+    stopPlay()
+    if (preview === 'off') preview = 'checker'
+    softBodies()?.nudge(2, -3) // sideways and up, so it swings both ways
+    draw()
   }
   function resetPose() {
     stopPlay()
@@ -512,8 +565,11 @@
     if (preview !== 'off') {
       ctx.save()
       ctx.transform(z, 0, 0, z, ox, oy)
-      drawRig(ctx, draft, bitmap, W, H, pose, undefined, fill.img)
+      const swinging = softBodies()?.step(performance.now(), pose)
+      drawRig(ctx, draft, bitmap, W, H, pose, undefined, fill.img, swinging)
       ctx.restore()
+      // Keep painting while a soft part still swings.
+      if (swinging?.size) draw()
       return
     }
     ctx.drawImage(bitmap, ox, oy, W * z, H * z)
@@ -1134,6 +1190,62 @@
                   onclick={() => setField(sel.id, 'lid', sample(sel))}>Sample</button
                 >
               </div>
+            {:else if sel.role === 'soft'}
+              {@const sp = softParams(sel)}
+              <label class="opt" title="Starting values for the kind of part; touching a slider makes it Custom">
+                <span class="label">Preset</span>
+                <span class="select-wrap">
+                  <select
+                    value={sp.preset}
+                    onchange={(e) => {
+                      commit()
+                      setSoft(sel.id, {}, e.currentTarget.value as SoftPreset)
+                    }}
+                  >
+                    {#each SOFT_PRESETS as k (k)}<option value={k}>{k === 'custom' ? 'Custom' : k === 'chest' ? 'Soft body' : k[0].toUpperCase() + k.slice(1)}</option>{/each}
+                  </select><Icon name="chev-down" />
+                </span>
+              </label>
+              {#each [['stiffness', 'Stiffness', 'Low swings wide and slowly, high holds its shape'], ['damping', 'Damping', 'Low keeps swinging, high settles at once'], ['reach', 'Reach', 'Largest swing as a share of the part length']] as const as [k, label, tip] (k)}
+                <label class="opt" title={tip}>
+                  <span class="label">{label}</span>
+                  <span class="range"
+                    ><input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={sp[k]}
+                      oninput={(e) => {
+                        begin()
+                        setSoft(sel.id, { [k]: +e.currentTarget.value })
+                      }}
+                      onchange={end}
+                    /><output>{pct(sp[k])}</output></span
+                  >
+                </label>
+              {/each}
+              <label class="opt" title="How finely the part bends: more rows follow the swing more smoothly but cost more to draw">
+                <span class="label">Segments</span>
+                <span class="range"
+                  ><input
+                    type="range"
+                    min={MIN_SEGMENTS}
+                    max={MAX_SEGMENTS}
+                    step="1"
+                    value={sp.segments}
+                    oninput={(e) => {
+                      begin()
+                      setSoft(sel.id, { segments: +e.currentTarget.value })
+                    }}
+                    onchange={end}
+                  /><output>{sp.segments}</output></span
+                >
+              </label>
+              <p class="help">
+                The part bends from its pivot (set it where it is attached) towards its farthest point. Use the Sway slider or Nudge in the preview. Under
+                moved parts, choose a fill so no copy stays behind while it swings.
+              </p>
             {:else if sel.role === 'mouth'}
               <div class="row">
                 <button
@@ -1190,7 +1302,7 @@
         <div class="fillsec" role="group" aria-label="Background under moved parts">
           <label
             class="opt"
-            title="What shows where an arm, hand or leg was once it moves. Makes arms that cross the body look right: the copy of the arm left in the picture is cut out or painted over."
+            title="What shows where an arm, hand, leg or soft part was once it moves. Makes arms that cross the body look right: the copy of the arm left in the picture is cut out or painted over."
           >
             <span class="label">Under moved parts</span>
             <span class="select-wrap">
@@ -1204,15 +1316,17 @@
           </label>
           {#if fill.mode !== 'none'}
             <p class="help">
-              {#if !fillPolys.length}Needs arm, hand or leg parts.
-              {:else if fill.mode === 'transparent'}The area arms, hands and legs leave behind is cut out (window background or green screen shows).
+              {#if !fillPolys.length}Needs arm, hand, leg or soft parts.
+              {:else if fill.mode === 'transparent'}The area moving parts leave behind is cut out (window background or green screen shows).
               {:else if fill.mode === 'classic'}That area is filled smoothly from its surroundings; good for plain backgrounds and clothing.
               {:else}An AI model paints that area (patterns, stripes, backgrounds); the result is saved with the character.{/if}
-              Use Play demo or the arm sliders to check it.
+              Use Play demo, the sliders or Nudge to check it.
             </p>
+          {:else if hasSoft}
+            <p class="help">Soft parts leave a copy of themselves at their old place while they swing: choose Transparent or a fill.</p>
           {/if}
           {#if fill.mode === 'ai'}
-            <AiFillPanel image={() => ({ bitmap, W, H })} polys={fillPolys} state={aiState} onResult={aiResult} />
+            <AiFillPanel image={() => ({ bitmap, W, H })} polys={fillPolys} {outline} state={aiState} onResult={aiResult} />
           {/if}
         </div>
 
@@ -1267,6 +1381,17 @@
             <span class="label">Blink</span>
             <span class="range"><input type="range" min="0" max="1" step="0.01" value={pose.blink} oninput={(e) => setPose('blink', +e.currentTarget.value)} /><output>{pct(pose.blink)}</output></span>
           </label>
+          {#if hasSoft}
+            <label class="opt" title="Turn the whole figure about its feet (degrees); soft parts lag behind and swing">
+              <span class="label">Sway</span>
+              <span class="range"
+                ><input type="range" min="-10" max="10" step="0.5" value={pose.sway} oninput={(e) => setPose('sway', +e.currentTarget.value)} /><output>{pose.sway.toFixed(1)}°</output></span
+              >
+            </label>
+            <div class="row">
+              <button type="button" class="sm" title="Give the soft parts a push and watch them swing and settle" onclick={nudge}>Nudge soft parts</button>
+            </div>
+          {/if}
           {#each limbs as r (r)}
             <label class="opt" title={`Turn the ${POSE_LABEL[r].toLowerCase()} about its pivot (degrees; positive is clockwise)`}>
               <span class="label">{POSE_LABEL[r]}</span>
