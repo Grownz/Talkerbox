@@ -438,7 +438,10 @@ fn build<T: cpal::SizedSample + Send + 'static>(
             let _ = tx.try_send(Ok(out));
         },
         move |e| {
-            let _ = err_tx.try_send(Err(mic_err(e)));
+            // An xrun is a short glitch; the stream keeps running, so it must not end the session.
+            if e.kind() != cpal::ErrorKind::Xrun {
+                let _ = err_tx.try_send(Err(mic_err(e)));
+            }
         },
         None,
     )
