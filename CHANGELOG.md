@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-18
+
 ### Added
 - **Facial expression**: the avatar's brows, lids and mouth corners follow the mood of the spoken text (joy, sadness,
   anger, surprise, thinking), as a soft warp of the picture. New part roles "Left brow" and "Right brow" (Face
@@ -30,6 +32,7 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
   the figure no longer leaves a rim of the old picture or a smudged fill. The AI fill no longer shows pale streaks along
   the outline and in narrow gaps (the picture's background no longer reaches the model, and its colours are used only
   where the figure covers the pixel); generate the AI fill again to get the full effect.
+
 ## [0.8.4] - 2026-12-18
 
 ### Added
@@ -356,7 +359,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Grownz/Talkerbox/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/Grownz/Talkerbox/compare/v0.8.1...v0.8.2
