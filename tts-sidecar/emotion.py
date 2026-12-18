@@ -1,14 +1,15 @@
 """Mood of a sentence for the talking avatar: multilingual-basic-emotions-base (Apache-2.0) as int8 ONNX.
 
 The app downloads config.json, tokenizer.json and model_quantized.onnx into one folder and passes it as
---emotion-dir. The model loads on the first request (about 1 s, 700 MB of memory) and stays loaded; a request after
-the files were deleted unloads it again.
+--emotion-dir. The model loads on the first request (about 1 s, 700 MB of memory) and is unloaded again after a minute
+without requests (or by a request after the files were deleted).
 """
 
 import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ import numpy as np
 FILES = ("config.json", "tokenizer.json", "model_quantized.onnx")
 LABELS = {"anger", "disgust", "fear", "joy", "neutral", "sadness", "surprise"}
 MAX_TOKENS = 128  # a spoken sentence; longer text is cut
+IDLE_S = 60  # unload the model after this long without a request (the next one reloads it)
 
 
 class NotInstalled(Exception):
@@ -23,11 +25,20 @@ class NotInstalled(Exception):
 
 
 class Encoder:
-    def __init__(self, directory):
+    def __init__(self, directory, idle_s=IDLE_S):
         self.dir = Path(directory)
         self.lock = threading.Lock()  # own lock: classifying never waits for a synthesis
         self.model = None
         self.failed = None  # (model file signature, error): a broken file is not reloaded on every sentence
+        self.idle_s = idle_s
+        self.used = 0.0  # time.monotonic() of the last request
+        self.timer = None
+
+    def _unload_if_idle(self):
+        with self.lock:
+            if self.model is not None and time.monotonic() - self.used >= self.idle_s:
+                self.model = None
+                sys.stderr.write("info: unloaded the idle emotion model\n")
 
     def _load(self):
         import onnxruntime as ort
@@ -49,6 +60,12 @@ class Encoder:
     def classify(self, text):
         """{label: probability} for one text. Raises NotInstalled when the files are missing."""
         with self.lock:
+            self.used = time.monotonic()
+            if self.timer is not None:
+                self.timer.cancel()
+            self.timer = threading.Timer(self.idle_s, self._unload_if_idle)
+            self.timer.daemon = True
+            self.timer.start()
             paths = [self.dir / f for f in FILES]
             if not all(p.is_file() for p in paths):
                 self.model = None

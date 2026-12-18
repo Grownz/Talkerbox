@@ -197,13 +197,13 @@ test('a detector answer that arrives before playback is used; a late or failed o
   const { sp, log } = setup()
   sp.detector = 'gemma'
   sp.feed('The printer is upstairs. I am so happy! What a lovely day. ')
-  assert.deepEqual(fake.classify.map((c) => [c.detector, c.text.trim()]), [
-    ['gemma', 'The printer is upstairs.'],
-    ['gemma', 'I am so happy!'],
-    ['gemma', 'What a lovely day.'],
-  ]) // all asked at once, in parallel with synthesis
+  await tick()
+  assert.deepEqual(fake.classify.map((c) => c.text.trim()), ['The printer is upstairs.']) // Gemma: one call at a time
   fake.classify[0].resolve({ kind: 'anger', strength: 0.6 }) // answered in time
+  await tick()
+  assert.deepEqual(fake.classify.map((c) => [c.detector, c.text.trim()]).at(-1), ['gemma', 'I am so happy!'])
   fake.classify[1].reject(new Error('Ollama is not running')) // failed: word list
+  await tick()
   fake.synth[0].resolve()
   await tick()
   fake.synth[1].resolve()
@@ -215,6 +215,27 @@ test('a detector answer that arrives before playback is used; a late or failed o
   await tick()
   assert.deepEqual(moods(), ['anger', 'joy', 'neutral'])
   assert.deepEqual(log.errors, [])
+})
+
+test('Gemma is not asked about sentences that already played or were stopped', async () => {
+  const { sp } = setup()
+  sp.detector = 'gemma'
+  sp.feed('One here. Two here. Three here. ')
+  await tick()
+  assert.equal(fake.classify.length, 1)
+  fake.synth[0].resolve() // "One" plays before its answer; "Two" is synthesised meanwhile
+  await tick()
+  fake.synth[1].resolve()
+  await tick()
+  fake.classify[0].resolve({ kind: 'joy', strength: 0.5 }) // late; "Two" already played: skipped, "Three" is asked
+  await tick()
+  assert.deepEqual(fake.classify.map((c) => c.text.trim()), ['One here.', 'Three here.'])
+  sp.stop()
+  sp.feed('Four here. ')
+  await tick()
+  fake.classify[1].resolve({ kind: 'joy', strength: 0.5 })
+  await tick()
+  assert.deepEqual(fake.classify.map((c) => c.text.trim()), ['One here.', 'Three here.', 'Four here.']) // "Three" was dropped by stop
 })
 
 test('the encoder\'s neutral gives way to a thinking cue of the word list', async () => {

@@ -24,6 +24,9 @@ export class SoftChain {
   readonly pos: Float64Array
   private vel: Float64Array
   private prev: Float64Array
+  // Scratch for step (reused every frame): the previous and the new targets, flat.
+  private from: Float64Array
+  private to: Float64Array
   private maxDev: number
   private omega: Float64Array
   private zeta: number
@@ -37,6 +40,8 @@ export class SoftChain {
     this.pos = new Float64Array(this.n * 2)
     this.vel = new Float64Array(this.n * 2)
     this.prev = new Float64Array(this.n * 2)
+    this.from = new Float64Array(this.n * 2)
+    this.to = new Float64Array(this.n * 2)
     targets.forEach((p, i) => this.pos.set(p, i * 2))
     this.prev.set(this.pos)
     this.maxDev = Math.max(0, params.reach) * length
@@ -64,8 +69,12 @@ export class SoftChain {
   /** Advances `dt` seconds towards `targets` (the lagless positions now); the previous targets are blended in over the step. */
   step(dt: number, targets: Point[]) {
     if (!(dt > 0) || targets.length !== this.n) return
-    const from = this.prev.slice()
-    const to = Float64Array.from(targets.flat())
+    const { from, to } = this
+    from.set(this.prev)
+    for (let i = 0; i < this.n; i++) {
+      to[i * 2] = targets[i][0]
+      to[i * 2 + 1] = targets[i][1]
+    }
     this.acc += dt
     const steps = Math.min(MAX_STEPS, Math.floor(this.acc / STEP))
     // A long stall (window dragged, tab asleep) must not replay hundreds of steps.

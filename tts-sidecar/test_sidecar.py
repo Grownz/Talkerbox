@@ -719,6 +719,36 @@ def test_emotion_http_contract(emotion_server, monkeypatch):
     assert request(url, {"text": "Hallo"})[0] == 503 and enc.model is None
 
 
+def test_emotion_model_is_unloaded_when_idle(tmp_path, monkeypatch):
+    import emotion
+
+    enc = emotion.Encoder(tmp_path, idle_s=0.6)
+    for f in emotion.FILES:
+        (tmp_path / f).write_text("{}")
+
+    class Tok:
+        def encode(self, text):
+            return types.SimpleNamespace(ids=[1], attention_mask=[1])
+
+    class Sess:
+        def run(self, _, feed):
+            return [np.zeros((1, 7), np.float32)]
+
+    loads = []
+    labels = sorted(emotion.LABELS)
+    monkeypatch.setattr(enc, "_load", lambda: loads.append(1) or (labels, Tok(), Sess(), {"input_ids"}))
+    enc.classify("a")
+    time.sleep(0.25)
+    enc.classify("b")  # used again: the idle time starts anew
+    time.sleep(0.25)
+    assert enc.model is not None and len(loads) == 1
+    time.sleep(1.0)
+    assert enc.model is None, "unloaded after the idle time"
+    enc.classify("c")
+    assert len(loads) == 2, "the next request loads it again"
+    enc.timer.cancel()
+
+
 def test_emotion_needs_an_encoder_and_is_optional():
     a = tts_sidecar.parse_args(["--port", "0", "--engine", "tinyvoca", "--tinyvoca-dir", "d", "--emotion-dir", "e"])
     assert a.emotion_dir == "e"

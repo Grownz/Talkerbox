@@ -4,7 +4,7 @@
 import type { Point, Rig, RigPart } from './rig.ts'
 import { SoftChain, softParams } from './softBody.ts'
 import type { Mesh, Tri } from './mouthWarp.ts'
-import { apply, bbox, mul, partMatrix, rotateAbout, type Mat, type Pose, type Tex } from './rigRender.ts'
+import { bbox, mul, partMatrix, rotateAbout, type Mat, type Pose, type Tex } from './rigRender.ts'
 
 const MAX_QUADS = 300
 /** A swing below this many pixels is not drawn as a mesh: the part is then drawn as a rigid texture. */
@@ -22,6 +22,9 @@ export interface SoftGeo {
   t: Float64Array
   a: Float64Array
   s: Float64Array
+  /** deformGeometry's reused output and node directions (filled anew by each call). */
+  out?: Point[]
+  dir?: Float64Array
 }
 
 function inside(poly: Point[], x: number, y: number): boolean {
@@ -85,7 +88,10 @@ export function softGeometry(part: RigPart, w: number, h: number): SoftGeo | nul
   return { id: part.id, nodes, length, src, tris, t, a, s }
 }
 
-/** Grid points for the chain `nodes` (same count and order as `geo.nodes`): the strip bent along the chain. */
+/**
+ * Grid points for the chain `nodes` (same count and order as `geo.nodes`): the strip bent along the chain. The result
+ * is an array kept on `geo` and overwritten by the next call, so draw it (or copy it) before deforming `geo` again.
+ */
 export function deformGeometry(geo: SoftGeo, nodes: ArrayLike<number> | Point[]): Point[] {
   const n = geo.nodes.length
   const px = (k: number) => (Array.isArray(nodes) ? (nodes as Point[])[k][0] : (nodes as ArrayLike<number>)[k * 2])
@@ -93,33 +99,39 @@ export function deformGeometry(geo: SoftGeo, nodes: ArrayLike<number> | Point[])
   const [rx, ry] = [geo.nodes[n - 1][0] - geo.nodes[0][0], geo.nodes[n - 1][1] - geo.nodes[0][1]]
   const rest = Math.hypot(rx, ry) || 1
   // Direction at each node from its neighbours, so the strip bends smoothly instead of kinking at the joints.
-  const dir = Array.from({ length: n }, (_, k): Point => {
+  const dir = (geo.dir ??= new Float64Array(n * 2))
+  for (let k = 0; k < n; k++) {
     const lo = Math.max(0, k - 1)
     const hi = Math.min(n - 1, k + 1)
     const dx = px(hi) - px(lo)
     const dy = py(hi) - py(lo)
     const d = Math.hypot(dx, dy)
-    return d > 1e-9 ? [dx / d, dy / d] : [rx / rest, ry / rest]
-  })
+    dir[k * 2] = d > 1e-9 ? dx / d : rx / rest
+    dir[k * 2 + 1] = d > 1e-9 ? dy / d : ry / rest
+  }
   const seg = n - 1
-  return geo.src.map((_, k) => {
+  const out = (geo.out ??= geo.src.map((): Point => [0, 0]))
+  for (let k = 0; k < out.length; k++) {
     const f = geo.t[k] * seg
     const i = Math.min(seg - 1, Math.floor(f))
     const u = f - i
-    let dx = dir[i][0] + (dir[i + 1][0] - dir[i][0]) * u
-    let dy = dir[i][1] + (dir[i + 1][1] - dir[i][1]) * u
+    let dx = dir[i * 2] + (dir[i * 2 + 2] - dir[i * 2]) * u
+    let dy = dir[i * 2 + 1] + (dir[i * 2 + 3] - dir[i * 2 + 1]) * u
     const d = Math.hypot(dx, dy) || 1
     dx /= d
     dy /= d
     const cx = px(i) + (px(i + 1) - px(i)) * u
     const cy = py(i) + (py(i + 1) - py(i)) * u
-    return [cx + geo.a[k] * dx - geo.s[k] * dy, cy + geo.a[k] * dy + geo.s[k] * dx]
-  })
+    out[k][0] = cx + geo.a[k] * dx - geo.s[k] * dy
+    out[k][1] = cy + geo.a[k] * dy + geo.s[k] * dx
+  }
+  return out
 }
 
 /** All soft parts of a rig, simulated frame by frame; the renderer draws what `step` returns. */
 export class SoftBodies {
-  private items: { part: RigPart; geo: SoftGeo; chain: SoftChain; started: boolean }[] = []
+  // `targets` and `nodes`: per-frame point buffers, overwritten in place.
+  private items: { part: RigPart; geo: SoftGeo; chain: SoftChain; started: boolean; targets: Point[]; nodes: Point[] }[] = []
   private last = NaN
   private rig: Rig
   private w: number
@@ -135,7 +147,8 @@ export class SoftBodies {
     for (const part of rig.parts) {
       if (part.role !== 'soft') continue
       const geo = softGeometry(part, w, h)
-      if (geo) this.items.push({ part, geo, chain: new SoftChain(softParams(part), geo.nodes, geo.length), started: false })
+      const buf = () => geo!.nodes.map((): Point => [0, 0])
+      if (geo) this.items.push({ part, geo, chain: new SoftChain(softParams(part), geo.nodes, geo.length), started: false, targets: buf(), nodes: buf() })
     }
   }
 
@@ -161,16 +174,26 @@ export class SoftBodies {
     for (const it of this.items) {
       // Where the nodes would be without lag: the parent chain's transform, then the sway of the whole figure.
       const m = mul(down, mul(sway, partMatrix(this.rig.parts, it.part, pose, this.w, this.h)))
-      const targets = it.geo.nodes.map((p) => apply(m, p))
+      const { targets, nodes } = it
+      it.geo.nodes.forEach(([x, y], i) => {
+        targets[i][0] = m[0] * x + m[2] * y + m[4]
+        targets[i][1] = m[1] * x + m[3] * y + m[5]
+      })
       if (!it.started) {
         it.chain.reset(targets)
         it.started = true
       } else it.chain.step(dt, targets)
+      const pos = it.chain.pos
       let swing = 0
-      targets.forEach((tp, i) => (swing = Math.max(swing, Math.hypot(it.chain.pos[i * 2] - tp[0], it.chain.pos[i * 2 + 1] - tp[1]))))
+      for (let i = 0; i < targets.length; i++) swing = Math.max(swing, Math.hypot(pos[i * 2] - targets[i][0], pos[i * 2 + 1] - targets[i][1]))
       if (swing < REST_PX) continue
       // The picture is drawn under the lift and sway transforms, so the nodes go back into the frame before them.
-      const nodes = it.geo.nodes.map((_, i) => apply(unsway, [it.chain.pos[i * 2], it.chain.pos[i * 2 + 1] - lift]))
+      for (let i = 0; i < nodes.length; i++) {
+        const x = pos[i * 2]
+        const y = pos[i * 2 + 1] - lift
+        nodes[i][0] = unsway[0] * x + unsway[2] * y + unsway[4]
+        nodes[i][1] = unsway[1] * x + unsway[3] * y + unsway[5]
+      }
       out.set(it.part.id, { src: it.geo.src, dst: deformGeometry(it.geo, nodes), tris: it.geo.tris, tex: this.tex?.get(it.part.id) })
     }
     return out

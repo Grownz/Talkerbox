@@ -84,3 +84,12 @@ test('the bend eases in over the joint: neighbouring points turn by nearly the s
     assert.ok(d1 < d0 * 2.5 && d1 > d0 * 0.2, `${d0} -> ${d1}`)
   }
 })
+
+test('a stubby limb with its joint near the shoulder bends only as far as its short blend zone takes without folding', () => {
+  // 80 px wide, 120 px long, joint 24 px below the shoulder: the blend zone is clamped well below what 150 degrees need.
+  const stub = arm({ polygon: [[0.4, 0.1], [0.6, 0.1], [0.6, 0.4], [0.4, 0.4]], joint: [0.5, 0.16] })
+  const geo = limbGeometry(stub, W, H, 4)!
+  assert.ok(geo.maxBend > 10 && geo.maxBend < 100, `${geo.maxBend}`)
+  for (const deg of [geo.maxBend, -geo.maxBend, geo.maxBend / 2]) noFold(geo, bendGeometry(geo, deg), `stub ${deg}`)
+  assert.equal(limbGeometry(arm(), W, H, 4)!.maxBend, 150, 'a long limb keeps the full range')
+})

@@ -1,6 +1,7 @@
 //! Optional mood detectors for the avatar's facial expression (the setting `avatar_emotion`; the word list in
 //! `src/lib/emotion.ts` is the default and the fallback whenever these cannot answer in time):
-//! - Gemma 4 (`gemma4:e4b`, Apache-2.0) through the running Ollama, one sentence per `/api/chat` call;
+//! - Gemma 4 (`gemma4:e4b`, Apache-2.0) through the running Ollama, one sentence per `/api/chat` call (the window sends
+//!   them one at a time; kept loaded only briefly so the chat model need not be reloaded after a reply);
 //! - multilingual-basic-emotions-base (Apache-2.0), an int8 ONNX encoder run by the speech sidecar (`POST /emotion`).
 //!   Its three files are downloaded on demand into `emotion\<model>\`, pinned to one commit, size and SHA-256.
 
@@ -119,7 +120,7 @@ pub fn from_probs(probs: &HashMap<String, f32>) -> Option<Emotion> {
 
 async fn ask_gemma(http: &reqwest::Client, text: &str) -> Res<Emotion> {
     let body = json!({
-        "model": GEMMA, "stream": false, "think": false, "keep_alive": "5m",
+        "model": GEMMA, "stream": false, "think": false, "keep_alive": "60s",
         "options": { "temperature": 0, "num_predict": 8, "num_ctx": 2048 },
         "messages": [{ "role": "system", "content": GEMMA_SYSTEM }, { "role": "user", "content": format!("1. {text}") }],
     });

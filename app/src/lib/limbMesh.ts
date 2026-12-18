@@ -13,6 +13,13 @@ const MAX_CELLS = 160
 
 export interface LimbGeo {
   joint: Point
+  /** The rest chain (limbChain) the geometry was built from. */
+  chain: [Point, Point, Point]
+  /**
+   * Largest bend (degrees, <= MAX_BEND) the grid takes without folding: below MAX_BEND when the blend zone had to stay
+   * short (a stubby limb with its joint near an end). The mesh and the parts hanging on the limb use the same limit.
+   */
+  maxBend: number
   /** Grid points (image px at rest), the triangles over the cells near the polygon, and per point its share of the bend. */
   src: Point[]
   tris: Tri[]
@@ -94,7 +101,10 @@ export function limbGeometry(part: Pick<RigPart, 'polygon' | 'pivot' | 'joint'>,
   const upper = Math.abs(dot(m, sub(joint, root)))
   const lower = Math.abs(dot(m, sub(tip, joint)))
   const width = area / (len(sub(joint, root)) + len(sub(tip, joint)))
-  const R = Math.max(1, Math.min(Math.max(1.1 * width + 2.5 * margin, 2), 0.7 * Math.min(upper, lower)))
+  const need = Math.max(1.1 * width + 2.5 * margin, 2)
+  const R = Math.max(1, Math.min(need, 0.7 * Math.min(upper, lower)))
+  // The fold limit grows linearly with R (R >= 0.75 * bend * s), so a shorter zone allows a proportionally smaller bend.
+  const maxBend = MAX_BEND * Math.min(1, R / need)
   const xs = poly.map((p) => p[0])
   const ys = poly.map((p) => p[1])
   const x0 = Math.min(...xs) - margin
@@ -138,7 +148,7 @@ export function limbGeometry(part: Pick<RigPart, 'polygon' | 'pivot' | 'joint'>,
       const s = Math.min(1, Math.max(0, (dot(sub(p, joint), m) + R) / (2 * R)))
       wt[k] = s * s * (3 - 2 * s)
     })
-    return { joint, src, tris, wt }
+    return { joint, chain, maxBend, src, tris, wt }
   }
 }
 

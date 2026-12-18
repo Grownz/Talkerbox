@@ -3,10 +3,10 @@
 // of the base image. With `rig.fill` the area moving parts uncover is cut out or filled in the base layer, which is
 // computed once per load (`baseLayer`); with mode `none` it keeps the original pixels.
 import { applyFill, dilate, fillPolygons, movingParts, overlayColours, rasterize } from './fillUnder.ts'
-import { MAX_BEND, limbChain, limbGeometry, limbMesh, pastJoint, type LimbGeo } from './limbMesh.ts'
+import { MAX_BEND, limbGeometry, limbMesh, pastJoint, type LimbGeo } from './limbMesh.ts'
 import { exprGeometry, exprMesh, exprOutline, hasMood, moodSmile, type ExprGeo } from './exprWarp.ts'
 import { resample } from './maskGeometry.ts'
-import { faceDisplace, faceMesh, faceOutline, gapPolygon, grow, lipMesh, mouthGeometry, mouthMotion, triAffine, type Mesh, type MouthGeo, type Motion } from './mouthWarp.ts'
+import { faceDisplace, faceMesh, faceOutline, gapPolygon, growInto, lipMesh, mouthGeometry, mouthMotion, triAffineInto, type Mesh, type MouthGeo, type Motion } from './mouthWarp.ts'
 import { DEFAULT_WARP, maskOutline, type PartRole, type Point, type Rig, type RigPart } from './rig.ts'
 
 /**
@@ -108,6 +108,16 @@ export function jointBend(part: Pick<RigPart, 'role' | 'joint'>, pose: Pose): nu
 }
 
 /**
+ * Bend of a limb as drawn at w*h: jointBend, further limited to what its bend mesh takes without folding
+ * (LimbGeo.maxBend). The mesh and the parts hanging on the limb both use this, so they stay together.
+ */
+export function limbBend(part: RigPart, pose: Pose, w: number, h: number): number {
+  const bend = jointBend(part, pose)
+  const geo = bend ? limbGeo(part, w, h) : null
+  return geo ? Math.max(-geo.maxBend, Math.min(geo.maxBend, bend)) : bend
+}
+
+/**
  * Transform of a part in image pixels (w*h): its own rotation about its pivot, then its parents'. A part hanging on a
  * limb past its joint (a hand) also turns with the limb's bend about the joint, before the limb's own rotation.
  */
@@ -116,8 +126,9 @@ export function partMatrix(parts: RigPart[], part: RigPart, pose: Pose, w: numbe
   let cur: RigPart | undefined = part
   let child: RigPart | undefined
   for (let depth = 0; cur && depth <= parts.length; depth++) {
-    const bend = child ? jointBend(cur, pose) : 0
-    const chain = bend ? limbChain(cur, w, h) : null
+    const bend = child ? limbBend(cur, pose, w, h) : 0
+    // The chain comes from the cached geometry (per part object and size), not a new scan of the polygon.
+    const chain = bend ? limbGeo(cur, w, h)?.chain : null
     if (chain && child && pastJoint(chain, [child.pivot[0] * w, child.pivot[1] * h])) m = mul(rotateAbout(bend, chain[1]), m)
     m = mul(rotateAbout(poseAngle(cur.role, pose), [cur.pivot[0] * w, cur.pivot[1] * h]), m)
     child = cur
@@ -333,27 +344,37 @@ function mouthTextures(rig: Rig, src: CanvasImageSource, w: number, h: number): 
 function drawMesh(ctx: CanvasRenderingContext2D, tex: Tex, mesh: Mesh) {
   const t = ctx.getTransform()
   const growBy = 0.75 / (Math.sqrt(Math.abs(t.a * t.d - t.b * t.c)) || 1)
+  const m = meshScratch.m
+  const g = meshScratch.g
+  const tx1 = tex.x + tex.img.width
+  const ty1 = tex.y + tex.img.height
   for (const [a, b, c] of mesh.tris) {
-    const m = triAffine([mesh.src[a], mesh.src[b], mesh.src[c]], [mesh.dst[a], mesh.dst[b], mesh.dst[c]])
-    if (!m) continue
-    const [p, q, r] = grow([mesh.dst[a], mesh.dst[b], mesh.dst[c]], growBy)
+    const [sax, say] = mesh.src[a]
+    const [sbx, sby] = mesh.src[b]
+    const [scx, scy] = mesh.src[c]
+    const [dax, day] = mesh.dst[a]
+    const [dbx, dby] = mesh.dst[b]
+    const [dcx, dcy] = mesh.dst[c]
+    if (!triAffineInto(m, sax, say, sbx, sby, scx, scy, dax, day, dbx, dby, dcx, dcy)) continue
+    growInto(g, dax, day, dbx, dby, dcx, dcy, growBy)
     ctx.save()
     ctx.beginPath()
-    ctx.moveTo(...p)
-    ctx.lineTo(...q)
-    ctx.lineTo(...r)
+    ctx.moveTo(g[0], g[1])
+    ctx.lineTo(g[2], g[3])
+    ctx.lineTo(g[4], g[5])
     ctx.closePath()
     ctx.clip()
-    ctx.transform(...m)
-    const s = [mesh.src[a], mesh.src[b], mesh.src[c]]
-    const x0 = Math.max(tex.x, Math.floor(Math.min(...s.map((v) => v[0]))) - 4)
-    const y0 = Math.max(tex.y, Math.floor(Math.min(...s.map((v) => v[1]))) - 4)
-    const x1 = Math.min(tex.x + tex.img.width, Math.ceil(Math.max(...s.map((v) => v[0]))) + 4)
-    const y1 = Math.min(tex.y + tex.img.height, Math.ceil(Math.max(...s.map((v) => v[1]))) + 4)
+    ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5])
+    const x0 = Math.max(tex.x, Math.floor(Math.min(sax, sbx, scx)) - 4)
+    const y0 = Math.max(tex.y, Math.floor(Math.min(say, sby, scy)) - 4)
+    const x1 = Math.min(tx1, Math.ceil(Math.max(sax, sbx, scx)) + 4)
+    const y1 = Math.min(ty1, Math.ceil(Math.max(say, sby, scy)) + 4)
     if (x1 > x0 && y1 > y0) ctx.drawImage(tex.img, x0 - tex.x, y0 - tex.y, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0)
     ctx.restore()
   }
 }
+// Per-triangle matrix and grown corners, reused (drawMesh allocates nothing per triangle).
+const meshScratch = { m: new Float64Array(6), g: new Float64Array(6) }
 
 /** Lip-driven mouth: warped face around it, `over` (the upper face), the opening in the mouth colour, then both lips. */
 function drawLips(ctx: CanvasRenderingContext2D, t: MouthTex, motion: Motion, colour: string, over?: () => void) {
@@ -453,15 +474,28 @@ export function baseLayer(rig: Rig, src: CanvasImageSource, w: number, h: number
   return c
 }
 
-// The editor preview has no sprites: moving parts get their feathered textures here, once per rig object (the editors
-// build a new rig on every change) and drawn size.
-const previewTex = new WeakMap<object, { src: CanvasImageSource; w: number; h: number; parts: Map<string, Tex> }>()
+// The editor preview has no sprites: moving parts get their feathered textures here, per source image and drawn size.
+// The editors build a new rig on every change, so a part's texture is kept while its polygon and the mask outline are
+// unchanged (compared by value when the arrays are new), and entries of parts that are gone are dropped.
+type PreviewEntry = { polygon: Point[]; key: string; tex: Tex }
+const previewTex = new WeakMap<object, { w: number; h: number; rig: Rig | null; outline: string; parts: Map<string, PreviewEntry> }>()
 function previewTexture(rig: Rig, p: RigPart, src: CanvasImageSource, w: number, h: number): Tex {
-  let c = previewTex.get(rig)
-  if (!c || c.src !== src || c.w !== w || c.h !== h) previewTex.set(rig, (c = { src, w, h, parts: new Map() }))
-  let t = c.parts.get(p.id)
-  if (!t) c.parts.set(p.id, (t = featheredPart(src, w, h, p, maskOutline(rig))))
-  return t
+  let c = previewTex.get(src as object)
+  if (!c || c.w !== w || c.h !== h) previewTex.set(src as object, (c = { w, h, rig: null, outline: '', parts: new Map() }))
+  if (c.rig !== rig) {
+    const outline = JSON.stringify(maskOutline(rig))
+    if (outline !== c.outline) c.parts.clear()
+    const ids = new Set(rig.parts.map((q) => q.id))
+    for (const id of c.parts.keys()) if (!ids.has(id)) c.parts.delete(id)
+    Object.assign(c, { rig, outline })
+  }
+  let e = c.parts.get(p.id)
+  if (e && e.polygon !== p.polygon) {
+    const key = JSON.stringify(p.polygon)
+    e = key === e.key ? Object.assign(e, { polygon: p.polygon }) : undefined
+  }
+  if (!e) c.parts.set(p.id, (e = { polygon: p.polygon, key: JSON.stringify(p.polygon), tex: featheredPart(src, w, h, p, maskOutline(rig)) }))
+  return e.tex
 }
 
 // Bend meshes of jointed limbs, built once per part object (the editors build new parts on every change) and size.
@@ -594,7 +628,7 @@ export function drawRig(
     }
     const m = partMatrix(rig.parts, p, pose, w, h)
     // A limb bent at its joint: its texture follows the bent grid (straight, it is the rigid sprite below).
-    const bend = jointBend(p, pose)
+    const bend = limbBend(p, pose, w, h)
     const geo = Math.abs(bend) > 0.05 ? limbGeo(p, w, h) : null
     if (geo) {
       const tex = sprites?.parts.get(p.id) ?? previewTexture(rig, p, src, w, h)

@@ -77,18 +77,31 @@ export function rasterize(polys: Point[][], w: number, h: number): Uint8Array {
 
 /** Grows a mask by `r` pixels (4-neighbour steps), so the fill also covers the anti-aliased edge of the parts. */
 export function dilate(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
-  let cur = mask
-  for (let k = 0; k < r; k++) {
-    const next = cur.slice()
-    for (let y = 0; y < h; y++)
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x
-        if (cur[i]) continue
-        if ((x > 0 && cur[i - 1]) || (x < w - 1 && cur[i + 1]) || (y > 0 && cur[i - w]) || (y < h - 1 && cur[i + w])) next[i] = 1
-      }
-    cur = next
-  }
-  return cur
+  if (!(r > 0)) return mask
+  const steps = Math.ceil(r)
+  // r 4-neighbour steps reach exactly the pixels within city-block distance r: a two-sweep distance transform, so the
+  // cost does not grow with r.
+  const far = 0x3fffffff // unreached; never within any radius
+  const d = new Int32Array(w * h)
+  for (let y = 0, i = 0; y < h; y++)
+    for (let x = 0; x < w; x++, i++) {
+      if (mask[i]) continue
+      let v = far
+      if (x > 0 && d[i - 1] + 1 < v) v = d[i - 1] + 1
+      if (y > 0 && d[i - w] + 1 < v) v = d[i - w] + 1
+      d[i] = v
+    }
+  const out = mask.slice()
+  for (let y = h - 1, i = w * h - 1; y >= 0; y--)
+    for (let x = w - 1; x >= 0; x--, i--) {
+      if (mask[i]) continue
+      let v = d[i]
+      if (x < w - 1 && d[i + 1] + 1 < v) v = d[i + 1] + 1
+      if (y < h - 1 && d[i + w] + 1 < v) v = d[i + w] + 1
+      d[i] = v
+      if (v <= steps) out[i] = 1
+    }
+  return out
 }
 
 /** Bounding box [x0, y0, x1, y1) of the set pixels, grown by `margin` and clamped; null for an empty mask. */

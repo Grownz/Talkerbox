@@ -92,10 +92,33 @@ export class Speaker {
     // The mood comes from the sentence as written (emoji and all), not from the cleaned-up text that is spoken. It is
     // read while the sentence is synthesised and taken when it plays.
     const d = this.detector
-    const emotion = moodOf(raw, d === 'lexicon' ? undefined : (t) => api.emotionClassify(d, t), d === 'encoder')
-    this.queue.push(...chunkLong(text).map((t) => ({ text: t, emotion })))
+    const chunks = chunkLong(text)
+    let left = chunks.length
+    const gen = this.gen
+    // Gemma shares Ollama with the chat model: one call at a time, and none for a sentence that has already played
+    // (its answer would be unused) or that stop() dropped. The encoder is cheap and runs per sentence.
+    const detect =
+      d === 'lexicon'
+        ? undefined
+        : d === 'encoder'
+          ? (t: string) => api.emotionClassify(d, t)
+          : (t: string) => this.serial(() => (left > 0 && gen === this.gen ? api.emotionClassify(d, t) : Promise.reject(new Error('skipped'))))
+    const mood = moodOf(raw, detect, d === 'encoder')
+    const emotion = () => {
+      left--
+      return mood()
+    }
+    this.queue.push(...chunks.map((t) => ({ text: t, emotion })))
     this.update()
     void this.run()
+  }
+
+  private classifying: Promise<unknown> = Promise.resolve()
+  /** Runs `call` once the previous serial call has settled. */
+  private serial<T>(call: () => Promise<T>): Promise<T> {
+    const p = this.classifying.then(call)
+    this.classifying = p.catch(() => {})
+    return p
   }
 
   // Synthesis of the next sentence overlaps with playback of the current one.

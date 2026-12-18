@@ -42,6 +42,33 @@ test('rasterize uses pixel centres, unions polygons; dilate grows by whole pixel
   assert.equal(maskBox(new Uint8Array(4), 2, 2), null)
 })
 
+test('dilate equals r rounds of 4-neighbour growth on random masks', () => {
+  // The former implementation, one full pass per pixel of radius.
+  const iterative = (mask: Uint8Array, w: number, h: number, r: number) => {
+    let cur = mask
+    for (let k = 0; k < r; k++) {
+      const next = cur.slice()
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const i = y * w + x
+          if (cur[i]) continue
+          if ((x > 0 && cur[i - 1]) || (x < w - 1 && cur[i + 1]) || (y > 0 && cur[i - w]) || (y < h - 1 && cur[i + w])) next[i] = 1
+        }
+      cur = next
+    }
+    return cur
+  }
+  let seed = 7
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+  for (let n = 0; n < 40; n++) {
+    const w = 1 + Math.floor(rnd() * 30)
+    const h = 1 + Math.floor(rnd() * 30)
+    const density = rnd() * 0.1
+    const m = new Uint8Array(w * h).map(() => (rnd() < density ? (rnd() < 0.5 ? 1 : 255) : 0))
+    for (const r of [0, 1, 2, 3, 6, 2.5]) assert.deepEqual(dilate(m, w, h, r), iterative(m, w, h, r), `${w}x${h} r ${r}`)
+  }
+})
+
 test('push-pull fills a hole from its surroundings and fades to transparent at the mask edge', () => {
   const w = 32
   const h = 32

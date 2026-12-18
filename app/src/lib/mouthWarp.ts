@@ -334,16 +334,32 @@ export function gapPolygon(g: MouthGeo, m: Motion): Point[] {
 
 /** Affine matrix [a, b, c, d, e, f] (canvas order) mapping triangle `s` onto `d`; null when `s` is degenerate. */
 export function triAffine(s: [Point, Point, Point], d: [Point, Point, Point]): [number, number, number, number, number, number] | null {
-  const [[x0, y0], [x1, y1], [x2, y2]] = s
-  const [[u0, v0], [u1, v1], [u2, v2]] = d
+  const m = [0, 0, 0, 0, 0, 0] as [number, number, number, number, number, number]
+  return triAffineInto(m, s[0][0], s[0][1], s[1][0], s[1][1], s[2][0], s[2][1], d[0][0], d[0][1], d[1][0], d[1][1], d[2][0], d[2][1]) ? m : null
+}
+
+/** triAffine without allocating (per-triangle drawing): writes the matrix into `m`; false when degenerate. */
+export function triAffineInto(
+  m: { [i: number]: number },
+  x0: number, y0: number, x1: number, y1: number, x2: number, y2: number,
+  u0: number, v0: number, u1: number, v1: number, u2: number, v2: number,
+): boolean {
   const den = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
-  if (Math.abs(den) < 1e-12) return null
+  if (Math.abs(den) < 1e-12) return false
   const a = ((u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)) / den
   const c = ((u2 - u0) * (x1 - x0) - (u1 - u0) * (x2 - x0)) / den
   const b = ((v1 - v0) * (y2 - y0) - (v2 - v0) * (y1 - y0)) / den
   const dd = ((v2 - v0) * (x1 - x0) - (v1 - v0) * (x2 - x0)) / den
-  const m: [number, number, number, number, number, number] = [a, b, c, dd, u0 - a * x0 - c * y0, v0 - b * x0 - dd * y0]
-  return m.every(Number.isFinite) ? m : null
+  const e = u0 - a * x0 - c * y0
+  const f = v0 - b * x0 - dd * y0
+  if (!(Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(dd) && Number.isFinite(e) && Number.isFinite(f))) return false
+  m[0] = a
+  m[1] = b
+  m[2] = c
+  m[3] = dd
+  m[4] = e
+  m[5] = f
+  return true
 }
 
 /**
@@ -351,23 +367,44 @@ export function triAffine(s: [Point, Point, Point], d: [Point, Point, Point]): [
  * overlap a little and no hairline seams show between them.
  */
 export function grow(t: [Point, Point, Point], px: number): [Point, Point, Point] {
-  const s = Math.sign(triArea(...t))
-  if (!s) return t
-  // Outward normal of the edge from a to b (for either winding).
-  const normal = (a: Point, b: Point): Point => {
-    const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
-    return [(s * (b[1] - a[1])) / l, (-s * (b[0] - a[0])) / l]
+  if (!Math.sign(triArea(...t))) return t
+  const o = [0, 0, 0, 0, 0, 0]
+  growInto(o, t[0][0], t[0][1], t[1][0], t[1][1], t[2][0], t[2][1], px)
+  return [[o[0], o[1]], [o[2], o[3]], [o[4], o[5]]]
+}
+
+/** grow without allocating: writes x0, y0, x1, y1, x2, y2 of the grown triangle into `o`. */
+export function growInto(o: { [i: number]: number }, x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, px: number) {
+  const s = Math.sign(((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / 2)
+  if (!s) {
+    o[0] = x0
+    o[1] = y0
+    o[2] = x1
+    o[3] = y1
+    o[4] = x2
+    o[5] = y2
+    return
   }
-  return t.map((p, i) => {
-    const n1 = normal(t[(i + 2) % 3], p)
-    const n2 = normal(p, t[(i + 1) % 3])
-    const mx = n1[0] + n2[0]
-    const my = n1[1] + n2[1]
-    const ml = Math.hypot(mx, my) || 1
-    const cos = (mx * n1[0] + my * n1[1]) / ml
-    const len = Math.min(3 * px, px / Math.max(cos, 1e-6))
-    return [p[0] + (mx / ml) * len, p[1] + (my / ml) * len] as Point
-  }) as [Point, Point, Point]
+  growVertex(o, 0, x2, y2, x0, y0, x1, y1, s, px)
+  growVertex(o, 2, x0, y0, x1, y1, x2, y2, s, px)
+  growVertex(o, 4, x1, y1, x2, y2, x0, y0, s, px)
+}
+
+// Vertex (x, y) between the previous one (ax, ay) and the next (bx, by), with the outward normals of both edges.
+function growVertex(o: { [i: number]: number }, k: number, ax: number, ay: number, x: number, y: number, bx: number, by: number, s: number, px: number) {
+  const l1 = Math.hypot(x - ax, y - ay) || 1
+  const n1x = (s * (y - ay)) / l1
+  const n1y = (-s * (x - ax)) / l1
+  const l2 = Math.hypot(bx - x, by - y) || 1
+  const n2x = (s * (by - y)) / l2
+  const n2y = (-s * (bx - x)) / l2
+  const mx = n1x + n2x
+  const my = n1y + n2y
+  const ml = Math.hypot(mx, my) || 1
+  const cos = (mx * n1x + my * n1y) / ml
+  const len = Math.min(3 * px, px / Math.max(cos, 1e-6))
+  o[k] = x + (mx / ml) * len
+  o[k + 1] = y + (my / ml) * len
 }
 
 /** Signed area of a triangle (positive = clockwise on screen). */
