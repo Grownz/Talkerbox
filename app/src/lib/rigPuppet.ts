@@ -45,20 +45,32 @@ export class RigPuppet implements Puppet {
     this.resize()
   }
 
+  /** What the last frame drew, so a resize can paint it again at once (see `resize`). */
+  private shown: { pose: Pose; bob: number; swing: ReturnType<SoftBodies['step']> } | null = null
+
   private resize() {
     const dpr = devicePixelRatio || 1
     this.canvas.width = Math.max(1, Math.round(this.host.clientWidth * dpr))
     this.canvas.height = Math.max(1, Math.round(this.host.clientHeight * dpr))
+    // Setting the size clears the canvas, and the next frame can be 33-66 ms away when docked (throttled): without this
+    // the blank canvas is painted in between and the figure flickers while the window is being resized.
+    if (this.shown) this.paint(this.shown.pose, this.shown.bob, this.shown.swing)
   }
 
   frame(pose: Pose) {
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
     if (this.canvas.width !== Math.max(1, Math.round(this.host.clientWidth * (devicePixelRatio || 1)))) this.resize()
+    const { h } = this
+    const bob = ((this.bob ? -pose.mouth * 0.015 : 0) + pose.lift) * h
+    const swing = this.soft.step(performance.now(), pose, bob)
+    this.shown = { pose, bob, swing }
+    this.paint(pose, bob, swing)
+  }
+
+  private paint(pose: Pose, bob: number, swing: ReturnType<SoftBodies['step']>) {
     const { canvas, ctx, w, h } = this
     // Contain, with a little room for the sway (about the bottom centre) and the bob.
     const z = Math.min(canvas.width / (w * 1.04), canvas.height / (h * 1.03))
-    const bob = ((this.bob ? -pose.mouth * 0.015 : 0) + pose.lift) * h
-    const swing = this.soft.step(performance.now(), pose, bob)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.imageSmoothingQuality = 'high'
