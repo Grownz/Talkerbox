@@ -74,6 +74,8 @@ spoken replies:
   language.
 - **Lips and face**: outline the upper and lower lip (or let "Auto-split" suggest them from the mouth) and the lips
   part naturally while cheeks and chin follow; the strength of this face warp is adjustable.
+- **Facial expression**: brows, lids and mouth corners follow the mood of the spoken text (joy, sadness, anger,
+  surprise, thinking); mark the brows as "Left brow" and "Right brow" parts for the best result.
 - **Life**: random blinking, a gentle sway, and arm and leg gestures that follow the speech energy (no sway or
   gestures when Windows "reduce motion" is on).
 - **Background**: the app theme, green screen (#00ff00) for streaming and video tools, or fully transparent so only
@@ -93,12 +95,12 @@ spoken replies:
 - **Smart select**: click on the figure and an on-device AI model (MobileSAM) proposes its outline within a fraction
   of a second; right-click what does not belong to it, or drag a box around it, then add the proposal to the mask (or
   cut it out). It runs on the CPU, offline, after a one-time download of about 60 MB.
-- **Part editor**: mark the parts that move: eyes, mouth, lips, arms, hands, legs, head, body or custom parts, each
+- **Part editor**: mark the parts that move: eyes, brows, mouth, lips, arms, hands, legs, head, body or custom parts, each
   with a pivot to turn about. Draw each outline by hand or press **Pick**, choose the role and click the part:
   Smart select outlines it and the part gets a sensible pivot (shoulder, wrist, hip, or the centre). For photos and
-  realistic paintings, **Face** finds both eyes and the mouth with its lips in one click (MediaPipe face landmarks,
+  realistic paintings, **Face** finds both eyes, the brows and the mouth with its lips in one click (MediaPipe face landmarks,
   about 5 MB download); on cartoons the face is often not found or the eyes come out too flat, so use Pick there. A
-  preview with sliders and a demo animation shows the result before you save.
+  preview with sliders (including one per mood) and a demo animation shows the result before you save.
 - **Soft parts**: mark hair, ears, lashes or a soft body as a soft part and it bends and swings like cloth or hair:
   it lags when the figure sways, breathes or bobs with the speech and when you drag the avatar window, then settles
   again. Presets (Hair, Ear, Lash, Soft body) set stiffness, damping and reach, and you can change them; the preview

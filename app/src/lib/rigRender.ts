@@ -3,14 +3,16 @@
 // of the base image. With `rig.fill` the area moving parts uncover is cut out or filled in the base layer, which is
 // computed once per load (`baseLayer`); with mode `none` it keeps the original pixels.
 import { applyFill, dilate, fillPolygons, movingParts, overlayColours, rasterize } from './fillUnder.ts'
+import { exprGeometry, exprMesh, exprOutline, hasMood, moodSmile, type ExprGeo } from './exprWarp.ts'
 import { resample } from './maskGeometry.ts'
-import { faceMesh, faceOutline, gapPolygon, grow, lipMesh, mouthGeometry, mouthMotion, triAffine, type Mesh, type MouthGeo, type Motion } from './mouthWarp.ts'
+import { faceDisplace, faceMesh, faceOutline, gapPolygon, grow, lipMesh, mouthGeometry, mouthMotion, triAffine, type Mesh, type MouthGeo, type Motion } from './mouthWarp.ts'
 import { DEFAULT_WARP, maskOutline, type PartRole, type Point, type Rig, type RigPart } from './rig.ts'
 
 /**
  * Animation state: `mouth` and `blink` 0..1, `wide` the mouth shape (-1 round .. 1 wide, viseme.ts), limb angles and
  * `sway` in degrees (positive = clockwise), `lift` the whole figure's vertical shift as a share of the image height
  * (positive = down; breathing and the speech bob). The caller moves the picture by `lift`; soft parts lag behind it.
+ * `joy`, `sadness`, `anger`, `surprise` and `thinking` 0..1: how much of each mood the face shows (poseGen.ts eases them).
  */
 export interface Pose {
   mouth: number
@@ -22,8 +24,13 @@ export interface Pose {
   legR: number
   sway: number
   lift: number
+  joy: number
+  sadness: number
+  anger: number
+  surprise: number
+  thinking: number
 }
-export const REST: Pose = { mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0 }
+export const REST: Pose = { mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0, joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 }
 export const LIMB_ROLES = ['armL', 'armR', 'legL', 'legR'] as const
 export const DEFAULT_LID = '#d9a882'
 export const DEFAULT_MOUTH = '#3a1016'
@@ -317,9 +324,10 @@ function drawMesh(ctx: CanvasRenderingContext2D, tex: Tex, mesh: Mesh) {
   }
 }
 
-/** Lip-driven mouth: warped face around it, the opening in the mouth colour, then both lips over it. */
-function drawLips(ctx: CanvasRenderingContext2D, t: MouthTex, motion: Motion, colour: string) {
+/** Lip-driven mouth: warped face around it, `over` (the upper face), the opening in the mouth colour, then both lips. */
+function drawLips(ctx: CanvasRenderingContext2D, t: MouthTex, motion: Motion, colour: string, over?: () => void) {
   if (t.face) drawMesh(ctx, t.face, faceMesh(t.geo, motion))
+  over?.()
   ctx.beginPath()
   for (const p of gapPolygon(t.geo, motion)) ctx.lineTo(...p)
   ctx.closePath()
@@ -327,6 +335,43 @@ function drawLips(ctx: CanvasRenderingContext2D, t: MouthTex, motion: Motion, co
   ctx.fill()
   drawMesh(ctx, t.lower, lipMesh(t.geo, motion, 'lower'))
   drawMesh(ctx, t.upper, lipMesh(t.geo, motion, 'upper'))
+}
+
+interface ExprTex {
+  key: string
+  rig: Rig
+  w: number
+  h: number
+  geo: ExprGeo | null
+  /** The base picture over the upper-face mesh (null without a geometry). */
+  tex: Tex | null
+}
+// Upper-face textures, cut once per base picture, eyes, brows and lip region (like mouthCache).
+const exprCache = new WeakMap<object, ExprTex>()
+
+/** Upper-face geometry of a rig in the pixels of a w*h drawing; null without eyes and brows. */
+export function rigExprGeo(rig: Pick<Rig, 'parts'>, w: number, h: number): ExprGeo | null {
+  const px = (r: PartRole) => rig.parts.find((p) => p.role === r)?.polygon.map(([x, y]): Point => [x * w, y * h])
+  return exprGeometry({ eyeL: px('eyeL'), eyeR: px('eyeR'), browL: px('browL'), browR: px('browR') }, w, h)
+}
+
+function exprTextures(rig: Rig, base: CanvasImageSource, w: number, h: number): ExprTex | null {
+  const hit = exprCache.get(base as object)
+  if (hit?.rig === rig && hit.w === w && hit.h === h) return hit
+  const feats = rig.parts.filter((p) => /^(eye|brow)[LR]$/.test(p.role))
+  if (!feats.length) return null
+  const outline = maskOutline(rig)
+  const key = JSON.stringify([feats.map((p) => [p.role, p.polygon]), outline, w, h])
+  if (hit?.key === key) return Object.assign(hit, { rig })
+  const geo = rigExprGeo(rig, w, h)
+  let tex: Tex | null = null
+  if (geo) {
+    const [x, y] = [Math.floor(geo.x0), Math.floor(geo.y0)]
+    tex = { img: cut(base, w, h, x, y, Math.ceil(geo.x1) - x, Math.ceil(geo.y1) - y, outline ? [outline] : []), x, y }
+  }
+  const t: ExprTex = { key, rig, w, h, geo, tex }
+  exprCache.set(base as object, t)
+  return t
 }
 
 // Base layers with the fill applied, computed once per source image, size, fill and geometry.
@@ -425,6 +470,8 @@ export function rigSprites(rig: Rig, src: CanvasImageSource, w: number, h: numbe
  * Draws the character in image pixel space (0..w, 0..h); the caller sets the transform for zoom and position.
  * Order: base image within the mask, then every part by z: eyes squashed over their lid colour, the mouth's open area,
  * moved limbs as textures cut from the source. Sway turns everything about the bottom centre.
+ * With a mood in the pose the brows, lids and cheeks bend with the expression warp (exprWarp.ts), the mouth corners
+ * with the lip warp.
  * With `sprites` (from `rigSprites` at the same w*h) the textures are blitted instead of clipped from `src`.
  * `fillImage`: the AI fill image for `rig.fill` (editor preview; the sprites already contain it).
  * `soft`: meshes of the swinging soft parts by part id (`SoftBodies.step`); each carries its texture, or `sprites` has it.
@@ -445,22 +492,32 @@ export function drawRig(
   const sway = rotateAbout(pose.sway, [w / 2, h])
   // With both lips defined the lips part and the face around them is warped instead of the Phase 4 mouth fill.
   const lips = mouthTextures(rig, src, w, h)
-  const motion = lips && (pose.mouth > 0.002 || Math.abs(pose.wide) > 0.002) ? mouthMotion(lips.geo, pose.mouth, pose.wide) : null
+  const mood = hasMood(pose)
+  const smile = mood ? moodSmile(pose) : 0
+  const motion =
+    lips && (pose.mouth > 0.002 || Math.abs(pose.wide) > 0.002 || Math.abs(smile) > 0.002) ? mouthMotion(lips.geo, pose.mouth, pose.wide, smile) : null
+  const filled = sprites ? null : baseLayer(rig, src, w, h, fillImage)
+  // The upper face is warped from the base as drawn (with the fill), so it agrees with the base around it.
+  const expr = mood ? exprTextures(rig, sprites?.base ?? filled ?? src, w, h) : null
+  const exprTex = expr?.geo && expr.tex ? { geo: expr.geo, tex: expr.tex } : null
   ctx.save()
   ctx.transform(...sway)
-  if (motion && lips?.face) {
-    // The warped face mesh replaces the base there; its outline never moves, so the two fit. The base is cut out
-    // 2 device px smaller, so its anti-aliased edge lies under the mesh and no hairline shows.
-    const t = ctx.getTransform()
+  // The warped meshes replace the base there; their outlines never move, so they fit. The base is cut out 2 device
+  // px smaller, so its anti-aliased edge lies under the mesh and no hairline shows. One even-odd clip per region:
+  // their intersection leaves both out even where the two overlap.
+  const t = ctx.getTransform()
+  const inset = 2 / (Math.sqrt(Math.abs(t.a * t.d - t.b * t.c)) || 1)
+  const cutOut = (pts: Point[]) => {
     ctx.beginPath()
     ctx.rect(0, 0, w, h)
     // moveTo, not lineTo: rect() leaves the pen at (0, 0), and a lineTo would join the image corner to the outline,
     // cutting a triangle from the top left corner to the face out of the base.
-    faceOutline(lips.geo, 2 / (Math.sqrt(Math.abs(t.a * t.d - t.b * t.c)) || 1)).forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)))
+    pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)))
     ctx.closePath()
     ctx.clip('evenodd')
   }
-  const filled = sprites ? null : baseLayer(rig, src, w, h, fillImage)
+  if (motion && lips?.face) cutOut(faceOutline(lips.geo, inset))
+  if (exprTex) cutOut(exprOutline(exprTex.geo, inset))
   if (sprites) ctx.drawImage(sprites.base, 0, 0, w, h)
   else if (filled) ctx.drawImage(filled, 0, 0, w, h)
   else {
@@ -471,10 +528,14 @@ export function drawRig(
     ctx.drawImage(src, 0, 0, w, h)
   }
   ctx.restore()
-  if (motion && lips) {
+  if (exprTex || (motion && lips)) {
     ctx.save()
     ctx.transform(...sway)
-    drawLips(ctx, lips, motion, rig.mouth?.color ?? DEFAULT_MOUTH)
+    // The upper face goes over the lip warp's face mesh where the two overlap and carries its displacement there too,
+    // so both show the same; the lips go over everything.
+    const upper = exprTex && (() => drawMesh(ctx, exprTex.tex, exprMesh(exprTex.geo, pose, motion && lips ? (p) => faceDisplace(lips.geo, motion, p) : undefined)))
+    if (motion && lips) drawLips(ctx, lips, motion, rig.mouth?.color ?? DEFAULT_MOUTH, upper ?? undefined)
+    else upper?.()
     ctx.restore()
   }
   // With a fill the base no longer shows the moving parts, so they are drawn even at rest.

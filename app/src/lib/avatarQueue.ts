@@ -1,4 +1,5 @@
 // Puppet-side playback of mouth envelopes; times are epoch ms so both windows share one clock.
+import type { Emotion } from './emotion.ts'
 
 export interface AvatarSentence {
   /** When the sentence starts playing (epoch ms, `performance.timeOrigin + performance.now()`). */
@@ -10,6 +11,8 @@ export interface AvatarSentence {
   fric?: number[]
   /** Lip closure per hop (P, B, M): 1 shut, 0 not; absent from older senders. */
   close?: number[]
+  /** Mood of the sentence's text (emotion.ts); absent from older senders and for neutral text. */
+  emotion?: Emotion
   /** Who sent it ('chat', 'test'); `avatar://stop` from one source leaves the others playing. */
   source?: string
   /** When the main window sent the event (epoch ms); only used to measure delivery latency. */
@@ -23,6 +26,8 @@ export interface MouthSample {
   close: number
   /** How many sentences have finished playing so far (monotonic; a stop is no finish): poseGen blinks when it grows. */
   ended: number
+  /** Mood of the sentence being played now (the latest one when they overlap); undefined between sentences. */
+  emotion?: Emotion
 }
 
 /**
@@ -72,6 +77,9 @@ export class EnvelopeQueue {
       const f = x - i
       const level = lerpAt(s.envelope, i, f)
       if (level > out.level) Object.assign(out, { level, wide: lerpAt(s.wide, i, f), fric: lerpAt(s.fric, i, f), close: lerpAt(s.close, i, f) })
+      // The mood belongs to the whole sentence, so it holds through pauses inside it.
+      if (s.emotion) out.emotion = s.emotion
+      else delete out.emotion
     }
     return out
   }

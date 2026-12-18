@@ -37,6 +37,8 @@ pub enum Kind {
 pub enum Role {
     EyeL,
     EyeR,
+    BrowL,
+    BrowR,
     Mouth,
     ArmL,
     ArmR,

@@ -6,6 +6,9 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 ## [Unreleased]
 
 ### Added
+- **Facial expression**: the avatar's brows, lids and mouth corners follow the mood of the spoken text (joy, sadness,
+  anger, surprise, thinking), as a soft warp of the picture. New part roles "Left brow" and "Right brow" (Face
+  detection adds them on photos; without them a brow is assumed above each eye), and mood sliders in the preview.
 - **Soft parts** for the avatar: mark hair, ears, lashes or a soft body in the part editor and they bend and swing
   (a bendable mesh driven by a spring simulation). Presets with stiffness, damping, reach and segments, a Sway slider
   and a Nudge button in the preview. They lag behind the figure's sway, its breathing and the bob with the speech, and

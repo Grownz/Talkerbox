@@ -7,6 +7,9 @@ export const FACE_LANDMARKS = 478
 // MediaPipe indices. The person's right eye is on the left of a frontal picture; roles use the character's own sides.
 const EYE_R = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7]
 const EYE_L = [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249]
+// Eyebrows (the person's right one first, like the eyes): upper edge outer to inner, then the lower edge back.
+const BROW_R = [70, 63, 105, 66, 107, 55, 65, 52, 53, 46]
+const BROW_L = [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]
 // Outer lip contour, upper arc corner to corner (61 -> 291), then the lower arc back (291 -> 61).
 const OUTER_UP = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291]
 const OUTER_LOW = [291, 375, 321, 405, 314, 17, 84, 181, 91, 146, 61]
@@ -17,6 +20,9 @@ const INNER_LOW = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308]
 export interface FaceParts {
   eyeL: Point[]
   eyeR: Point[]
+  /** Absent when too small to outline (brows are optional). */
+  browL?: Point[]
+  browR?: Point[]
   mouth: Point[]
   lipUpper: Point[]
   lipLower: Point[]
@@ -47,5 +53,10 @@ export function faceParts(lm: Point[]): FaceParts | null {
   }
   // About a 4 px square in a 1000 px image: anything smaller is a failed detection or a face too small to animate.
   const tiny = 1.6e-5
-  return [f.eyeL, f.eyeR, f.lipUpper, f.lipLower].some((p) => Math.abs(polygonArea(p)) < tiny) ? null : f
+  if ([f.eyeL, f.eyeR, f.lipUpper, f.lipLower].some((p) => Math.abs(polygonArea(p)) < tiny)) return null
+  for (const [k, ids] of [['browR', BROW_R], ['browL', BROW_L]] as const) {
+    const brow = ids.map(at)
+    if (Math.abs(polygonArea(brow)) >= tiny) f[k] = brow
+  }
+  return f
 }

@@ -102,3 +102,14 @@ test('queue ignores empty envelopes', () => {
   q.push({ startMs: 0, hopMs: 0, envelope: [1] })
   assert.equal(q.size, 0)
 })
+
+test('queue: the mood of the sentence playing holds through its pauses and is gone between sentences', () => {
+  const q = new EnvelopeQueue()
+  q.push({ startMs: 1000, hopMs: 20, envelope: [1, 0, 0, 0, 1], emotion: { kind: 'joy', strength: 0.8 } })
+  q.push({ startMs: 1200, hopMs: 20, envelope: [1, 1] })
+  assert.equal(q.sample(900).emotion, undefined, 'not started yet')
+  assert.deepEqual(q.sample(1040 - L).emotion, { kind: 'joy', strength: 0.8 }, 'silent hop inside the sentence')
+  // The second sentence (no mood) takes over once it plays.
+  assert.equal(q.sample(1210 - L).emotion, undefined)
+  assert.equal(q.sample(1300).emotion, undefined, 'both over')
+})

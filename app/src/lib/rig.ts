@@ -9,7 +9,7 @@ export const MAX_POLYGON_POINTS = 1024
 export type Point = [number, number]
 export type RigKind = 'portrait' | 'fullbody'
 export type PartRole =
-  | 'eyeL' | 'eyeR' | 'mouth' | 'armL' | 'armR' | 'handL' | 'handR' | 'legL' | 'legR' | 'head' | 'body' | 'custom' | 'soft'
+  | 'eyeL' | 'eyeR' | 'browL' | 'browR' | 'mouth' | 'armL' | 'armR' | 'handL' | 'handR' | 'legL' | 'legR' | 'head' | 'body' | 'custom' | 'soft'
 
 export interface RigPart {
   id: string

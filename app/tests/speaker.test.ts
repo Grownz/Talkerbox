@@ -161,3 +161,18 @@ test('an avatar that appears mid-speech gets the sentences still playing', async
   fake.sources[0].onended!()
   assert.equal(fake.resync.flatMap((f) => f()).length, 0) // over: nothing to hand on
 })
+
+test('the avatar gets the mood of what is said, neutral text carries none', async () => {
+  const { sp } = setup()
+  sp.feed('Das freut mich sehr! ')
+  sp.feed('Der Zug fährt ab. ')
+  sp.flush()
+  fake.synth[0].resolve()
+  await tick()
+  fake.synth[1].resolve()
+  await tick()
+  const active = fake.resync.flatMap((f) => f())
+  assert.equal(active.length, 2)
+  assert.equal(active[0].emotion.kind, 'joy')
+  assert.equal(active[1].emotion, undefined)
+})

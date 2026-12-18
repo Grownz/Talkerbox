@@ -21,6 +21,8 @@ function face(s = 1): Point[] {
   ring([291, 375, 321, 405, 314, 17, 84, 181, 91, 146, 61], 0.5, 0.6, 0.08 * s, 0.03 * s, lm, 0, Math.PI)
   ring([78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308], 0.5, 0.6, 0.06 * s, 0.006 * s, lm, Math.PI, Math.PI * 2)
   ring([78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308], 0.5, 0.6, 0.06 * s, 0.006 * s, lm, Math.PI, 0)
+  ring([70, 63, 105, 66, 107, 55, 65, 52, 53, 46], 0.4, 0.31, 0.05 * s, 0.008 * s, lm)
+  ring([300, 293, 334, 296, 336, 285, 295, 282, 283, 276], 0.6, 0.31, 0.05 * s, 0.008 * s, lm)
   return lm
 }
 
@@ -72,4 +74,16 @@ test('bad or tiny landmarks give nothing; points are clamped into the image', ()
   const off = face().map(([x, y]): Point => [x - 0.38, y])
   const f = faceParts(off)!
   assert.ok(f && f.eyeR.every(([x]) => x >= 0), 'clamped at the left edge')
+})
+
+test('brows: above the eyes on the matching sides, and optional', () => {
+  const f = faceParts(face())!
+  assert.equal(f.browR!.length, 10)
+  assert.ok(bbox(f.browR!).x1 < 0.5 && bbox(f.browL!).x0 > 0.5, 'the person\'s right brow is on the image left')
+  assert.ok(bbox(f.browR!).y1 < bbox(f.eyeR).y0 && bbox(f.browL!).y1 < bbox(f.eyeL).y0, 'above the eyes')
+  // A brow that collapsed to a point is left out; eyes and mouth are still found.
+  const lm = face()
+  for (const i of [300, 293, 334, 296, 336, 285, 295, 282, 283, 276]) lm[i] = [0.6, 0.31]
+  const g = faceParts(lm)!
+  assert.ok(g.browR && g.browL === undefined && g.eyeL.length === 16)
 })

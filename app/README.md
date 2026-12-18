@@ -274,7 +274,18 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   device pixel and the base image is cut out slightly smaller than the never-moving mesh outline, so no seams show.
   Lips outlined the wrong way round are swapped; the editor warns when a lip reaches outside the mask or the lips are
   too small to move (the mouth then opens with the open shape). Each triangle only blits the texture pixels under it.
-  The preview has a Viseme menu and the Face warp slider, and Play demo cycles the mouth shapes. The preview (Preview
+  The preview has a Viseme menu and the Face warp slider, and Play demo cycles the mouth shapes. **Facial expression**
+  (`src/lib/exprWarp.ts`, pure and tested): the mood weights of the pose (`joy`, `sadness`, `anger`, `surprise`,
+  `thinking`, from `emotion.ts` and eased by `poseGen.ts`) bend the upper face with a second never-moving mesh over
+  the brows and eyes (19 x 9 vertices): handles on each brow (lift, tilt of the inner end, a pull towards the nose),
+  above each eye (upper lid) and below it (cheek) with smooth falloff, amounts in fractions of the eye width, zero
+  inside the eyes (they blink on their own) and towards the border; mixed moods are scaled to sum at most 1. Brows
+  come from the "Left brow"/"Right brow" parts (roles `browL`/`browR`, never drawn as moving parts; Face detection
+  adds them); without them a brow is assumed above each eye. The mouth corners follow through a `smile` term of the
+  lip warp (0.8 joy - 0.7 sadness - 0.3 anger, also with the mouth closed; it fades below the lower lip). The base is
+  cut out of both regions with one even-odd clip each; where the lip warp's region reaches up, the upper mesh adds its
+  displacement and is drawn over it, so the two agree. Its texture is cut once from the base as drawn (with the fill);
+  without a mood it costs nothing. The preview has a slider per mood, and Play demo cycles them. The preview (Preview
   menu) draws the character with the shared renderer: the base image within the mask, then each part cut from the
   image (part outline within the mask) and turned about its pivot, hands following their arm; sliders set mouth,
   blink and each arm or leg angle (-60 to 60 degrees), Play demo animates them. **Under moved parts** (per character,

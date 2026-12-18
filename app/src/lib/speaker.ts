@@ -1,6 +1,7 @@
 // Sentence-by-sentence speech: streamed text in, WebAudio playback out.
 import { api, errText } from './api'
 import { avatarShown, onResync, sendToPuppet } from './avatar.svelte'
+import { analyseEmotion, type Emotion } from './emotion'
 import { envelope } from './envelope'
 import type { AvatarSentence } from './avatarQueue'
 import { chunkLong, speakable, SpeechText } from './sentences'
@@ -34,12 +35,12 @@ export class Speaker {
 
   private ctx: AudioContext | null = null
   private text = new SpeechText()
-  private queue: string[] = []
+  private queue: { text: string; emotion: Emotion }[] = []
   private gen = 0
   private working = false
   private sources = new Set<AudioBufferSourceNode>()
   /** Sentences scheduled and not yet over; `msg` is their avatar data, computed when first needed. */
-  private live = new Set<{ buf: AudioBuffer; at: number; msg?: AvatarSentence }>()
+  private live = new Set<{ buf: AudioBuffer; at: number; emotion: Emotion; msg?: AvatarSentence }>()
   private nextStart = 0
 
   /** `source` tags this speaker's avatar events, so stopping it never clears another speaker's mouth. */
@@ -86,7 +87,9 @@ export class Speaker {
   private enqueue(raw: string) {
     const text = speakable(raw)
     if (!/[\p{L}\p{N}]/u.test(text)) return
-    this.queue.push(...chunkLong(text))
+    // The mood comes from the sentence as written (emoji and all), not from the cleaned-up text that is spoken.
+    const emotion = analyseEmotion(raw)
+    this.queue.push(...chunkLong(text).map((t) => ({ text: t, emotion })))
     this.update()
     void this.run()
   }
@@ -98,7 +101,7 @@ export class Speaker {
     const gen = this.gen
     try {
       while (this.queue.length && gen === this.gen) {
-        const text = this.queue.shift()!
+        const { text, emotion } = this.queue.shift()!
         try {
           const { wav, fallback } = await api.ttsSynthesize(text, this.voice, this.speed)
           if (fallback) this.onFallback(this.voice)
@@ -106,7 +109,7 @@ export class Speaker {
           this.unlock()
           const buf = await this.ctx!.decodeAudioData(wav)
           if (gen !== this.gen) break
-          this.play(buf)
+          this.play(buf, emotion)
         } catch (e) {
           // A sentence cancelled by stop() (e.g. speech switched off) failing is no error worth reporting.
           if (gen === this.gen) this.onError(`Speech failed: ${errText(e)}`)
@@ -119,7 +122,7 @@ export class Speaker {
     }
   }
 
-  private sentence(e: { buf: AudioBuffer; at: number; msg?: AvatarSentence }): AvatarSentence {
+  private sentence(e: { buf: AudioBuffer; at: number; emotion: Emotion; msg?: AvatarSentence }): AvatarSentence {
     const { buf, at } = e
     const pcm = buf.getChannelData(0)
     e.msg ??= {
@@ -128,6 +131,7 @@ export class Speaker {
       envelope: envelope(pcm, buf.sampleRate, HOP_MS),
       ...visemes(pcm, buf.sampleRate, HOP_MS),
       source: this.source,
+      ...(e.emotion.kind !== 'neutral' && { emotion: e.emotion }),
     }
     return { ...e.msg, sentMs: performance.timeOrigin + performance.now() }
   }
@@ -138,7 +142,7 @@ export class Speaker {
     return [...this.live].filter((e) => e.at + e.buf.duration > now).map((e) => this.sentence(e))
   }
 
-  private play(buf: AudioBuffer) {
+  private play(buf: AudioBuffer, emotion: Emotion) {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
     src.buffer = buf
@@ -147,7 +151,7 @@ export class Speaker {
     src.start(at)
     this.nextStart = at + buf.duration
     this.sources.add(src)
-    const entry = { buf, at }
+    const entry = { buf, at, emotion }
     this.live.add(entry)
     if (avatarShown()) sendToPuppet('avatar://sentence', this.sentence(entry))
     src.onended = () => {

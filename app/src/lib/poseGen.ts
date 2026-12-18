@@ -1,5 +1,6 @@
 // Pose generator for the avatar window: turns the loudness of the speech into a Pose every frame.
 // Pure apart from the injected clock values and RNG, so it is unit-tested (tests/poseGen.test.ts).
+import { MOODS, type Emotion, type Mood } from './emotion.ts'
 import { REST, type Pose } from './rigRender.ts'
 
 // Blinks: lids drop fast and lift more slowly (human blinks close in ~60-80 ms and open in ~100-200 ms).
@@ -29,6 +30,9 @@ export const BREATH_LIFT = 0.003
 /** Speech: the figure bobs with the syllables and with the weight of what is said, as shares of its height. */
 export const SPEECH_BOB = 0.004
 export const SPEECH_NOD = 0.004
+/** A mood fades in over about this long (ms) and out more slowly, so a face does not flicker from sentence to sentence. */
+export const MOOD_IN = 300
+export const MOOD_OUT = 800
 /** Time constant (ms) of the lips shutting for P, B, M: ~94 % shut within one 30 fps frame. */
 export const CLOSE_TAU = 12
 
@@ -52,6 +56,7 @@ export class PoseGen {
   /** Smoothed loudness that drives the gestures (slow), and the mouth (fast). */
   energy = 0
   private mouth = 0
+  private mood: Record<Mood, number> = { joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 }
   private wide = 0
   private last: number | null = null
   /** Start of the current or next blink, the start of the previous one, and whether the next is a double's second. */
@@ -104,7 +109,7 @@ export class PoseGen {
    * Pose at time `t` (ms, monotonic) for the current loudness `level` (0..1). `still` (reduced motion) keeps
    * the figure in place: no sway and no gestures, but the mouth and blinking still work.
    */
-  step(t: number, level: number, still = false, shape?: { wide: number; fric: number; close?: number; ended?: number }): Pose {
+  step(t: number, level: number, still = false, shape?: { wide: number; fric: number; close?: number; ended?: number; emotion?: Emotion }): Pose {
     // Long frames (a hidden window) are capped so nothing jumps.
     const dt = this.last === null ? 16 : Math.min(100, Math.max(0, t - this.last))
     this.last = t
@@ -129,7 +134,13 @@ export class PoseGen {
         this.nextBlink = t
       this.ended = ended
     }
-    const pose: Pose = { ...REST, mouth: this.mouth, wide: this.wide, blink: PoseGen.blinkCurve(t - this.nextBlink) }
+    // Moods ease towards the current sentence's mood and back to nothing; a face is no motion, so reduced motion keeps it.
+    const em = shape?.emotion
+    for (const m of MOODS) {
+      const to = em?.kind === m ? Math.min(1, Math.max(0, em.strength)) : 0
+      this.mood[m] = ease(this.mood[m], to, dt, to > this.mood[m] ? MOOD_IN : MOOD_OUT)
+    }
+    const pose: Pose = { ...REST, mouth: this.mouth, wide: this.wide, blink: PoseGen.blinkCurve(t - this.nextBlink), ...this.mood }
     if (still) return pose
     const e = this.energy
     // Arms swing outward a little with energy (armL is on the image's right, so outward is anticlockwise).

@@ -32,6 +32,7 @@
     type SoftParams,
     type SoftPreset,
   } from './rig'
+  import { MOODS, type Mood } from './emotion'
   import { autoSplit } from './mouthWarp'
   import { DEFAULT_LID, DEFAULT_MOUTH, LIMB_ROLES, REST, bbox, defaultPivot, drawRig, rigMouthGeo, sampleRing, softTextures, type Pose } from './rigRender'
   import { SOFT_DEFAULTS, softParams } from './softBody'
@@ -67,6 +68,8 @@
   const ROLES: { role: PartRole; label: string; colour: string }[] = [
     { role: 'eyeL', label: 'Left eye', colour: '#38bdf8' },
     { role: 'eyeR', label: 'Right eye', colour: '#38bdf8' },
+    { role: 'browL', label: 'Left brow', colour: '#2dd4bf' },
+    { role: 'browR', label: 'Right brow', colour: '#2dd4bf' },
     { role: 'mouth', label: 'Mouth', colour: '#f43f5e' },
     { role: 'armL', label: 'Left arm', colour: '#84cc16' },
     { role: 'armR', label: 'Right arm', colour: '#84cc16' },
@@ -82,6 +85,7 @@
   const roleInfo = (r: PartRole) => ROLES.find((x) => x.role === r)!
   const nameOf = (p: EPart) => p.label.trim() || roleInfo(p.role).label
   const isEye = (r: PartRole) => r === 'eyeL' || r === 'eyeR'
+  const MOOD_LABEL: Record<Mood, string> = { joy: 'Joy', sadness: 'Sadness', anger: 'Anger', surprise: 'Surprise', thinking: 'Thinking' }
   const POSE_LABEL: Record<(typeof LIMB_ROLES)[number], string> = { armL: 'Left arm', armR: 'Right arm', legL: 'Left leg', legR: 'Right leg' }
 
   // svelte-ignore state_referenced_locally
@@ -140,6 +144,8 @@
   const kind = $derived(deriveKind(parts.filter((p) => p.closed)))
   const outline = $derived(maskOutline(base))
   const hasSoft = $derived(parts.some((p) => p.role === 'soft' && p.closed))
+  const hasFace = $derived(hasLips || parts.some((p) => /^(eye|brow)[LR]$/.test(p.role) && p.closed))
+  const hasBrows = $derived(parts.some((p) => (p.role === 'browL' || p.role === 'browR') && p.closed))
   const limbs = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed)))
   const key = () => JSON.stringify([parts, subs, corners, mouthColor, warp, fill.mode, fill.rect, fill.sig, !!fill.png])
   const dirty = $derived(loaded && key() !== clean)
@@ -368,14 +374,14 @@
     stopPick()
     offerSplit = role === 'mouth'
   }
-  /** Adds the detected eyes and mouth (with lips and corners) as one undo step; roles that already have a part keep it. */
+  /** Adds the detected eyes, brows and mouth (with lips and corners) as one undo step; roles that already have a part keep it. */
   function applyFace(points: Point[]) {
     const f = faceParts(points)
     if (!f) return void (faceNote = { text: 'The face found is too small to outline.', at: -1 })
-    const found: [PartRole, Point[]][] = [['eyeR', f.eyeR], ['eyeL', f.eyeL], ['mouth', f.mouth]]
+    const found: [PartRole, Point[]][] = [['eyeR', f.eyeR], ['eyeL', f.eyeL], ['mouth', f.mouth], ...(f.browR ? [['browR', f.browR] as [PartRole, Point[]]] : []), ...(f.browL ? [['browL', f.browL] as [PartRole, Point[]]] : [])]
     const add = found.filter(([r]) => !parts.some((p) => p.role === r))
     const kept = found.filter(([r]) => !add.some(([a]) => a === r)).map(([r]) => roleInfo(r).label.toLowerCase())
-    if (!add.length) return void (faceNote = { text: 'Both eyes and the mouth already exist; delete the ones to detect again.', at: -1 })
+    if (!add.length) return void (faceNote = { text: 'The eyes, brows and mouth already exist; delete the ones to detect again.', at: -1 })
     if (parts.length + add.length > MAX_PARTS) return void (faceNote = { text: `At most ${MAX_PARTS} parts.`, at: -1 })
     commit()
     const made = add.map(([role, polygon]): EPart => {
@@ -463,6 +469,9 @@
     const step = (t: number) => {
       const s = (t - t0) / 1000
       const b = s % 3.2
+      // One mood after the other (and a neutral pause), each rising and fading over 3 s.
+      const mood = [...MOODS, null][Math.floor(s / 3) % 6]
+      const moodAt = (k: Mood) => (k === mood ? Math.sin(((s % 3) / 3) * Math.PI) : 0)
       pose = {
         mouth: Math.max(0, Math.sin(s * 8)) * (0.6 + 0.4 * Math.sin(s * 1.3)),
         // Steps through round, neutral and wide shapes (one per syllable), as speech does.
@@ -474,6 +483,11 @@
         legR: -12 * Math.sin(s * 1.2),
         sway: hasSoft ? 5 * Math.sin(s * 1.6) : 1.5 * Math.sin(s * 0.9),
         lift: 0,
+        joy: moodAt('joy'),
+        sadness: moodAt('sadness'),
+        anger: moodAt('anger'),
+        surprise: moodAt('surprise'),
+        thinking: moodAt('thinking'),
       }
       // A push up and down every so often (a nod, a bounce) so soft parts also spring vertically.
       if (hasSoft && s - lastKick > 1.8) {
@@ -1334,7 +1348,7 @@
           <div class="row">
             <span class="label">Preview</span>
             <span class="spacer"></span>
-            <button type="button" class="sm" aria-pressed={playing} title={playing ? 'Stop the demo animation' : 'Animate mouth, blink and limbs in the preview'} onclick={togglePlay}
+            <button type="button" class="sm" aria-pressed={playing} title={playing ? 'Stop the demo animation' : 'Animate mouth, blink, moods and limbs in the preview'} onclick={togglePlay}
               ><Icon name={playing ? 'stop' : 'play'} />{playing ? 'Stop' : 'Play demo'}</button
             >
             <button type="button" class="icon-only sm ghost" title="Reset the preview pose" aria-label="Reset pose" onclick={resetPose}><Icon name="refresh" /></button>
@@ -1381,6 +1395,19 @@
             <span class="label">Blink</span>
             <span class="range"><input type="range" min="0" max="1" step="0.01" value={pose.blink} oninput={(e) => setPose('blink', +e.currentTarget.value)} /><output>{pct(pose.blink)}</output></span>
           </label>
+          {#if hasFace}
+            {#each MOODS as k (k)}
+              <label
+                class="opt"
+                title={`How much the face shows ${MOOD_LABEL[k].toLowerCase()} (in the avatar window this follows the mood of the spoken text). ${hasBrows
+                  ? 'Brows bend with the Left brow and Right brow parts.'
+                  : 'Without Left brow and Right brow parts a brow is assumed above each eye (Face detection adds them on photos).'}`}
+              >
+                <span class="label">{MOOD_LABEL[k]}</span>
+                <span class="range"><input type="range" min="0" max="1" step="0.01" value={pose[k]} oninput={(e) => setPose(k, +e.currentTarget.value)} /><output>{pct(pose[k])}</output></span>
+              </label>
+            {/each}
+          {/if}
           {#if hasSoft}
             <label class="opt" title="Turn the whole figure about its feet (degrees); soft parts lag behind and swing">
               <span class="label">Sway</span>

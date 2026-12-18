@@ -200,3 +200,31 @@ test('lift: the figure breathes in silence and bobs more while it speaks, within
   const loud = run(new PoseGen(seeded(3)), 0, 12000, (t) => (Math.sin(t / 90) > 0 ? 1 : 0.1)).map((f) => f.p.lift)
   assert.ok(peak(loud) > peak(silent) && peak(loud) < 0.015, `speech ${peak(loud)}`)
 })
+
+test('moods ease in towards the sentence mood, fade out slower, and one replaces another', () => {
+  const gen = new PoseGen(seeded(5))
+  const joy = { wide: 0, fric: 0, emotion: { kind: 'joy' as const, strength: 0.8 } }
+  let t = 0
+  const at = (shape: Parameters<PoseGen['step']>[3], ms: number) => {
+    let p = REST
+    for (const end = t + ms; t < end; t += 16) p = gen.step(t, 0.5, false, shape)
+    return p
+  }
+  const first = at(joy, 100)
+  assert.ok(first.joy > 0.05 && first.joy < 0.5, `eases in: ${first.joy}`)
+  const full = at(joy, 2000)
+  assert.ok(Math.abs(full.joy - 0.8) < 0.02 && full.sadness === 0 && full.anger === 0)
+  const fading = at({ wide: 0, fric: 0 }, 300)
+  assert.ok(fading.joy > 0.4 && fading.joy < 0.8, `fades slower than it came: ${fading.joy}`)
+  const gone = at({ wide: 0, fric: 0 }, 4000)
+  assert.ok(gone.joy < 0.01)
+  const sad = at({ wide: 0, fric: 0, emotion: { kind: 'sadness', strength: 1 } }, 3000)
+  assert.ok(sad.sadness > 0.9 && sad.joy < 0.01)
+  // Without any shape (older callers) everything stays neutral; reduced motion keeps the face.
+  const neutral = new PoseGen(seeded(5)).step(0, 0.5)
+  for (const k of ['joy', 'sadness', 'anger', 'surprise', 'thinking'] as const) assert.equal(neutral[k], 0)
+  const still = new PoseGen(seeded(5))
+  let p = REST
+  for (let u = 0; u < 2000; u += 16) p = still.step(u, 0.5, true, joy)
+  assert.ok(p.joy > 0.7 && p.lift === 0)
+})

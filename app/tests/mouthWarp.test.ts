@@ -211,3 +211,22 @@ test('broken lip data gives no warp, and a broken target triangle no affine map'
   assert.equal(mouthGeometry(s.upper, s.lower, [[Infinity, 300], s.corners[1]], 1), null)
   assert.equal(triAffine([[0, 0], [10, 0], [0, 10]], [[0, 0], [Number.NaN, 0], [0, 10]]), null)
 })
+
+test('smile: corners up or down, also with the mouth closed, the middle and the seam stay', () => {
+  const upper: Point[] = [[160, 300], [200, 292], [240, 300]]
+  const lower: Point[] = [[240, 300], [200, 312], [160, 300]]
+  const g = mouthGeometry(upper, lower, undefined, 0.6)!
+  const corner: Point = [240, 300]
+  const happy = mouthMotion(g, 0, 0, 1)
+  const sad = mouthMotion(g, 0, 0, -1)
+  assert.equal(mouthMotion(g, 0, 0).smile, 0)
+  assert.deepEqual(mouthMotion(g, 0, 0, 9), happy, 'clamped')
+  assert.ok(displace(g, happy, corner, 0)[1] < -2 && displace(g, happy, corner, 1)[1] < -2, 'corner up')
+  assert.ok(displace(g, sad, corner, 0)[1] > 2, 'corner down')
+  assert.ok(Math.abs(displace(g, happy, [200, 300], 0)[1]) < 1e-9, 'the middle stays')
+  assert.deepEqual(displace(g, happy, [250, 300], 0), displace(g, happy, [250, 300], 1), 'no tear beyond the corner')
+  assert.ok(displace(g, happy, [270, 300], 0)[1] < 0, 'the cheek beside the corner follows')
+  assert.ok(Math.abs(displace(g, happy, [200, 300 + g.lowTh + 0.5 * g.radius + 2], 1)[1]) < 1e-9, 'the chin stays')
+  const lone = mouthGeometry(upper, lower, undefined, 0)!
+  assert.ok(displace(lone, mouthMotion(lone, 0, 0, 1), [200, 312], 1).every(Number.isFinite), 'no face warp: finite')
+})

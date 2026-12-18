@@ -156,6 +156,40 @@ test('the base cut for the face warp is the image minus the face outline, nothin
   }
 })
 
+test('a mood cuts the upper face out of the base and warps it; at rest nothing extra is drawn', () => {
+  const run = (pose: typeof REST) => {
+    const calls: [string, unknown[]][] = []
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (_, k: string) =>
+        k === 'getTransform' ? () => ({ a: 1, b: 0, c: 0, d: 1 }) : k === 'canvas' ? {} : (...a: unknown[]) => void calls.push([k, a]),
+      set: () => true,
+    })
+    const doc = (globalThis as { document?: unknown }).document
+    ;(globalThis as { document?: unknown }).document = { createElement: () => ({ getContext: () => ctx, width: 1, height: 1 }) }
+    try {
+      const rig = {
+        parts: [
+          part('r', 'eyeR', box(0.3, 0.4, 0.45, 0.45), [0.375, 0.425]),
+          part('l', 'eyeL', box(0.55, 0.4, 0.7, 0.45), [0.625, 0.425]),
+          part('b', 'browL', box(0.55, 0.33, 0.7, 0.35), [0.625, 0.34]),
+        ],
+        mask: { points: [] },
+      } as unknown as Rig
+      drawRig(ctx as unknown as CanvasRenderingContext2D, rig, {} as CanvasImageSource, 400, 400, pose)
+    } finally {
+      ;(globalThis as { document?: unknown }).document = doc
+    }
+    return calls
+  }
+  const rest = run(REST)
+  assert.equal(rest.filter(([k, a]) => k === 'clip' && a[0] === 'evenodd').length, 0)
+  assert.equal(rest.filter(([k]) => k === 'drawImage').length, 1, 'the base alone')
+  const glad = run({ ...REST, joy: 1, surprise: 0.5 })
+  assert.equal(glad.filter(([k, a]) => k === 'clip' && a[0] === 'evenodd').length, 1)
+  assert.ok(glad.filter(([k]) => k === 'drawImage').length > 100, 'base plus the mesh triangles')
+  assert.ok(glad.every(([, a]) => (a as unknown[]).every((v) => typeof v !== 'number' || Number.isFinite(v))), 'no NaN drawn')
+})
+
 test('a soft part turns about the middle of its top end, like a limb', () => {
   near(defaultPivot('soft', box(0.6, 0.3, 0.7, 0.6)), [0.65, 0.3 + 0.3 * 0.08])
 })

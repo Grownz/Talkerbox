@@ -44,6 +44,8 @@ export interface Motion {
   low: number
   corner: number
   pucker: number
+  /** Corners up (positive) or down, px; the middle of the lips stays, cheeks beside the corners follow. */
+  smile: number
 }
 
 const SEAM_SAMPLES = 21
@@ -174,18 +176,23 @@ export function seamAt(g: MouthGeo, x: number): number {
   return lerp(g.seam[i], g.seam[i + 1], t - i)
 }
 
-/** Lip motion for opening `open` 0..1 and shape `wide` -1 (round) .. 1 (wide), in px. */
-export function mouthMotion(g: MouthGeo, open: number, wide: number): Motion {
+/**
+ * Lip motion for opening `open` 0..1, shape `wide` -1 (round) .. 1 (wide) and `smile` -1 (corners down) .. 1 (up),
+ * in px. The smile also moves a closed mouth.
+ */
+export function mouthMotion(g: MouthGeo, open: number, wide: number, smile = 0): Motion {
   const o = clamp(open, 0, 1)
   const w = clamp(wide, -1, 1)
+  const s = clamp(smile, -1, 1)
   const wd = Math.max(0, w)
   const rd = Math.max(0, -w)
   const mw = 2 * g.half
   return {
     up: o * 0.08 * mw,
     low: o * 0.3 * mw * (1 - 0.35 * wd + 0.1 * rd),
-    corner: (0.12 * wd - 0.18 * rd) * g.half * (0.5 + 0.5 * o),
+    corner: ((0.12 * wd - 0.18 * rd) * (0.5 + 0.5 * o) + 0.04 * Math.max(0, s)) * g.half,
     pucker: 0.12 * rd * o,
+    smile: 0.16 * s * g.half,
   }
 }
 
@@ -215,8 +222,20 @@ export function displace(g: MouthGeo, m: Motion, p: Point, side: 0 | 1): Point {
   const tx = l[0] / (g.half + 0.8 * d)
   const taper = Math.max(0, 1 - tx * tx)
   const dx = m.corner * clamp(sx, -1, 1) * f
-  const dy = ((side ? m.low : -m.up) * taper + (l[1] - seamAt(g, l[0])) * m.pucker) * f
+  // The smile lifts both halves alike near the seam (most at and beyond the corners), so it never opens it; below the
+  // lower lip it fades, so the chin (and an image edge under it) stays.
+  const below = l[1] - seamAt(g, l[0])
+  const cs = clamp(sx, -1, 1)
+  const smile = m.smile ? m.smile * cs * cs * (1 - smoothstep(g.lowTh, g.lowTh + 0.5 * g.radius + 1, below)) : 0
+  const dy = ((side ? m.low : -m.up) * taper + below * m.pucker - smile) * f
   return [dx * g.u[0] + dy * g.v[0], dx * g.u[1] + dy * g.v[1]]
+}
+
+/** Displacement of a face point (image px) on whichever side of the seam it lies; zero without a face warp. */
+export function faceDisplace(g: MouthGeo, m: Motion, p: Point): Point {
+  if (!(g.radius > 0)) return [0, 0]
+  const l = toLocal(g, p)
+  return displace(g, m, p, l[1] > seamAt(g, l[0]) ? 1 : 0)
 }
 
 const add = (a: Point, b: Point): Point => [a[0] + b[0], a[1] + b[1]]
