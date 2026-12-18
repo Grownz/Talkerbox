@@ -2,6 +2,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo, listen } from '@tauri-apps/api/event'
 import type { AvatarSentence } from './avatarQueue'
+import type { Mood } from './emotion'
 import { LocalBus } from './localBus'
 
 export type AvatarBg = 'normal' | 'green' | 'transparent'
@@ -9,6 +10,9 @@ export interface AvatarOptions {
   bg: AvatarBg
   /** 0-100: background alpha in transparent mode, figure opacity otherwise. */
   opacity: number
+  /** 0-100: facial expression strength (0 = off) and per-mood intensity (see Settings.avatarExpression). */
+  expression: number
+  moods: Partial<Record<Mood, number>>
   /** Saved character id; null = built-in demo figure. */
   character: string | null
   /** Bumped when a saved character changes, so the puppet reloads it. */

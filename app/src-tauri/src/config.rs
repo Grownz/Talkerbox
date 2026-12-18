@@ -37,6 +37,10 @@ pub struct Settings {
     pub avatar_bg: String,
     /// Avatar opacity 0-100: background alpha in transparent mode, figure opacity otherwise.
     pub avatar_opacity: u32,
+    /// Strength 0-100 of the text-driven facial expression; 0 = off.
+    pub avatar_expression: u32,
+    /// Intensity 0-100 of each mood on top of `avatar_expression`.
+    pub avatar_moods: MoodIntensity,
     /// Avatar window position and inner size in logical px [x, y, w, h]; owned by the backend.
     pub avatar_bounds: Option<[f64; 4]>,
     /// Id of the character shown in the avatar window; None = built-in demo figure.
@@ -59,6 +63,31 @@ pub struct SystemPrompt {
     pub template: Option<String>,
     /// Free text, at most `MAX_PROMPT_CHARS` chars.
     pub text: String,
+}
+
+/// Per-mood expression intensity in percent (`MOODS` in src/lib/emotion.ts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MoodIntensity {
+    pub joy: u32,
+    pub sadness: u32,
+    pub anger: u32,
+    pub surprise: u32,
+    pub thinking: u32,
+}
+
+impl Default for MoodIntensity {
+    fn default() -> Self {
+        Self { joy: 100, sadness: 100, anger: 100, surprise: 100, thinking: 100 }
+    }
+}
+
+/// Caps the percent fields at 100 (a hand-edited file or a UI bug must not over-drive the face).
+fn clamp_percents(s: &mut Settings) {
+    let m = &mut s.avatar_moods;
+    for v in [&mut s.avatar_opacity, &mut s.avatar_expression, &mut m.joy, &mut m.sadness, &mut m.anger, &mut m.surprise, &mut m.thinking] {
+        *v = (*v).min(100);
+    }
 }
 
 /// Template ids the UI offers (`TEMPLATES` in src/lib/systemPrompts.ts; a test keeps both lists in step).
@@ -100,6 +129,8 @@ impl Default for Settings {
             ollama_autostart: true,
             avatar_bg: "normal".into(),
             avatar_opacity: 100,
+            avatar_expression: 100,
+            avatar_moods: MoodIntensity::default(),
             avatar_bounds: None,
             avatar_active: None,
             avatar_docked: false,
@@ -170,6 +201,7 @@ fn keep_bad(path: &Path) -> Result<(), String> {
 /// Saves settings coming from the UI. Fields owned by backend commands keep their stored values.
 pub fn save_from_ui(app: &AppHandle, mut ui: Settings) -> Result<(), String> {
     clean_prompts(&mut ui.system_prompts)?;
+    clamp_percents(&mut ui);
     update(app, |s| from_ui(s, ui))
 }
 
@@ -215,7 +247,9 @@ fn parse(bytes: &[u8]) -> Option<Settings> {
             merged.insert(k, old);
         }
     }
-    serde_json::from_value(serde_json::Value::Object(merged)).ok()
+    let mut s: Settings = serde_json::from_value(serde_json::Value::Object(merged)).ok()?;
+    clamp_percents(&mut s);
+    Some(s)
 }
 
 /// Writes `bytes` to a temp file next to `f`, then renames it over `f`, so readers never see half a file.
@@ -344,6 +378,34 @@ mod tests {
         std::fs::write(&f, br#"{"ttsEngine":"piper","voice":"m10"}"#).unwrap();
         let s = load_from(&f);
         assert_eq!((s.tts_engine, s.voice.as_deref()), (TtsEngine::Kokoro, Some("m10")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn avatar_expression_defaults_clamps_and_round_trips() {
+        let d = dir("expression");
+        let f = d.join("settings.json");
+        // A settings file from before the expression settings existed.
+        std::fs::write(&f, br#"{"avatarOpacity":80}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.avatar_opacity, s.avatar_expression, s.avatar_moods), (80, 100, MoodIntensity::default()));
+        // Missing moods keep 100, too large values are capped, a wrongly typed value falls back alone.
+        std::fs::write(&f, br#"{"avatarExpression":250,"avatarMoods":{"anger":0,"joy":400}}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!(s.avatar_expression, 100);
+        assert_eq!(s.avatar_moods, MoodIntensity { joy: 100, anger: 0, ..MoodIntensity::default() });
+        std::fs::write(&f, br#"{"avatarExpression":-5,"avatarMoods":{"sadness":30}}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.avatar_expression, s.avatar_moods.sadness), (100, 30));
+        // Saved from the UI (capped there too) and read back.
+        let mut ui = Settings { avatar_expression: 40, ..Settings::default() };
+        ui.avatar_moods.surprise = 120;
+        ui.avatar_moods.thinking = 0;
+        clamp_percents(&mut ui);
+        update_at(&f, |s| from_ui(s, ui)).unwrap();
+        let s = load_from(&f);
+        assert_eq!(s.avatar_expression, 40);
+        assert_eq!(s.avatar_moods, MoodIntensity { surprise: 100, thinking: 0, ..MoodIntensity::default() });
         let _ = std::fs::remove_dir_all(&d);
     }
 

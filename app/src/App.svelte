@@ -152,6 +152,8 @@
   const avatarOptions = (): AvatarOptions => ({
     bg: settings?.avatarBg ?? 'normal',
     opacity: settings?.avatarOpacity ?? 100,
+    expression: settings?.avatarExpression ?? 100,
+    moods: { ...settings?.avatarMoods },
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
   })

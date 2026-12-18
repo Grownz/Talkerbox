@@ -173,7 +173,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image or `rig.json` cannot be loaded, the demo figure is shown. "Test speech" on the Avatar page opens the avatar
   window and speaks a sample sentence with the selected voice (without running speech it plays a silent loudness
   pattern), so you can watch the avatar without chatting. Background: theme, green screen (#00ff00) or transparent
-  (only the cut-out and its parts are drawn), plus an opacity slider; switching to or from transparent reopens the
+  (only the cut-out and its parts are drawn), plus an opacity slider and the Expression sliders (see Facial
+  expression below); switching to or from transparent reopens the
   window. Position and size are saved when the window closes; if that place is on a monitor that is gone, the window
   opens on the primary monitor. Closing the main window closes the avatar window too.
 - **Soft parts** (role `soft`, up to 16 per character; `parts[].soft` holds `preset`, `stiffness`, `damping`, `reach`
@@ -297,7 +298,11 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   lip warp (0.8 joy - 0.7 sadness - 0.3 anger, also with the mouth closed; it fades below the lower lip). The base is
   cut out of both regions with one even-odd clip each; where the lip warp's region reaches up, the upper mesh adds its
   displacement and is drawn over it, so the two agree. Its texture is cut once from the base as drawn (with the fill);
-  without a mood it costs nothing. The preview has a slider per mood, and Play demo cycles them. The preview (Preview
+  without a mood it costs nothing. The user's Expression setting (`avatarExpression`, 0-100, 0 = off) and per-emotion
+  intensity (`avatarMoods`) travel with the avatar options (`AvatarOptions.expression`/`moods`) to `PuppetView`, which
+  hands them to `PoseGen.setExpression`; it scales the eased moods on output (sentence strength x global x
+  per-emotion), so a change shows at once and 0 gives exactly 0 (the zero-cost path above). The Rust side caps both at
+  100 on load and save. The preview has a slider per mood, and Play demo cycles them. The preview (Preview
   menu) draws the character with the shared renderer: the base image within the mask, then each part cut from the
   image (part outline within the mask) and turned about its pivot, hands following their arm; sliders set mouth,
   blink and each arm or leg angle (-60 to 60 degrees), Play demo animates them. **Under moved parts** (per character,
@@ -439,7 +444,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   open elsewhere fails the rename and leaves the model intact; a leftover is deleted on the next status refresh.
 - **Settings** (`settings.json` in the app config dir, `%APPDATA%\com.talkerbox.app`): Ollama path, last model, voice,
   TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background,
-  opacity, window bounds, selected character, whether the avatar is docked and the system prompt per model.
+  opacity, expression strength and per-emotion intensity, window bounds, selected character, whether the avatar is docked and the system prompt per model.
 
 Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%\com.talkerbox.app`): `gguf\` (temporary),
 `tts\` (Kokoro files, `voices\`, `packs\` and `tinyvoca\`), `stt\` (speech input models, removable on the Speech page), `sam\` (smart select: `onnxruntime.dll` and the two MobileSAM `.onnx` files, about 64 MB;

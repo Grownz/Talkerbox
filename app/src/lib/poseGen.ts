@@ -60,6 +60,8 @@ export class PoseGen {
   energy = 0
   private mouth = 0
   private mood: Record<Mood, number> = { joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 }
+  /** User expression gain per mood (global x per-emotion, 0..1); scales the eased moods on output. */
+  private gain: Record<Mood, number> = { joy: 1, sadness: 1, anger: 1, surprise: 1, thinking: 1 }
   private wide = 0
   private last: number | null = null
   /** Start of the current or next blink, the start of the previous one, and whether the next is a double's second. */
@@ -80,6 +82,15 @@ export class PoseGen {
       f: [0.35 + rng() * 0.2, 0.9 + rng() * 0.4],
       p: [rng() * Math.PI * 2, rng() * Math.PI * 2],
     }))
+  }
+
+  /**
+   * User expression settings in percent: `global` 0 turns every mood off, `per` scales single moods (missing = 100).
+   * Applied to the eased moods on output, so a change shows at once and 0 gives exactly 0.
+   */
+  setExpression(global = 100, per: Partial<Record<Mood, number>> = {}) {
+    const pct = (v: number | undefined) => Math.min(1, Math.max(0, (v ?? 100) / 100)) || 0
+    for (const m of MOODS) this.gain[m] = pct(global) * pct(per[m])
   }
 
   /** Lognormal gap (Box-Muller from two RNG draws; 1 - u keeps log away from 0). */
@@ -143,7 +154,8 @@ export class PoseGen {
       const to = em?.kind === m ? Math.min(1, Math.max(0, em.strength)) : 0
       this.mood[m] = ease(this.mood[m], to, dt, to > this.mood[m] ? MOOD_IN : MOOD_OUT)
     }
-    const pose: Pose = { ...REST, mouth: this.mouth, wide: this.wide, blink: PoseGen.blinkCurve(t - this.nextBlink), ...this.mood }
+    const pose: Pose = { ...REST, mouth: this.mouth, wide: this.wide, blink: PoseGen.blinkCurve(t - this.nextBlink) }
+    for (const m of MOODS) pose[m] = this.mood[m] * this.gain[m]
     if (still) return pose
     const e = this.energy
     // Arms swing outward a little with energy (armL is on the image's right, so outward is anticlockwise).

@@ -14,6 +14,7 @@
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
   import Btn from './Btn.svelte'
   import type { AvatarSentence } from './avatarQueue'
+  import { MOODS, type Mood } from './emotion'
   import { testEnvelope } from './envelope'
   import { testVisemes } from './viseme'
   import { fit } from './fit'
@@ -177,6 +178,12 @@
     }
   }
 
+  const MOOD_LABELS: Record<Mood, string> = { joy: 'Joy', sadness: 'Sadness', anger: 'Anger', surprise: 'Surprise', thinking: 'Thinking' }
+  function resetExpression() {
+    settings.avatarExpression = 100
+    settings.avatarMoods = { joy: 100, sadness: 100, anger: 100, surprise: 100, thinking: 100 }
+  }
+
   async function rename(c: Rig, input: HTMLInputElement) {
     if (input.value.trim() === c.name) return
     try {
@@ -248,6 +255,30 @@
       </span>
     </label>
   </div>
+  <div class="row expr">
+    <label class="field" title="How strongly the face shows the mood of what is said (smile, frown, raised brows); 0 turns it off. Mouth, blinking and gestures are not affected.">
+      <span class="label">Expression</span>
+      <span class="range">
+        <input type="range" min="0" max="100" step="1" bind:value={settings.avatarExpression} />
+        <output>{settings.avatarExpression ? `${settings.avatarExpression}%` : 'Off'}</output>
+      </span>
+    </label>
+    <button type="button" class="sm" title="Set the expression and every emotion back to 100 %" onclick={resetExpression}>Reset</button>
+  </div>
+  <details>
+    <summary class="label">Per-emotion intensity</summary>
+    <div class="row">
+      {#each MOODS as m (m)}
+        <label class="field">
+          <span class="label">{MOOD_LABELS[m]}</span>
+          <span class="range">
+            <input type="range" min="0" max="100" step="1" bind:value={settings.avatarMoods[m]} disabled={!settings.avatarExpression} />
+            <output>{settings.avatarMoods[m]}%</output>
+          </span>
+        </label>
+      {/each}
+    </div>
+  </details>
   <p class="help">
     Transparency can only be set when the window is created, so switching to or from Transparent reopens it. Below 100 %
     opacity a transparent window's title bar shows only while the pointer is over it. The dock button in the title bar
@@ -402,6 +433,18 @@
   }
   .row > .field {
     flex: 1 1 200px;
+  }
+  .expr {
+    align-items: flex-end;
+  }
+  details .row {
+    margin-top: 8px;
+  }
+  details .row > .field {
+    flex-basis: 140px;
+  }
+  summary {
+    cursor: pointer;
   }
   .top {
     display: flex;

@@ -21,7 +21,7 @@
     ready = () => void api.puppetReady(),
   }: { docked?: boolean; listen?: Listen; ready?: () => void } = $props()
 
-  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, character: null, rev: 0 })
+  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, character: null, rev: 0 })
   let host: HTMLDivElement
 
   // Transparent mode: the window itself is transparent, so html/body must not paint the theme background.
@@ -156,6 +156,7 @@
       }),
       listen<AvatarOptions>('avatar://options', (e) => {
         opts = sliding ? { ...e.payload, opacity: opts.opacity } : e.payload
+        gen.setExpression(opts.expression, opts.moods)
         // A saved edit (new rev) reloads the same character.
         const key = opts.character ? `${opts.character}#${opts.rev ?? 0}` : 'demo'
         if (key !== shown) {

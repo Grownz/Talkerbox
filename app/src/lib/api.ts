@@ -1,6 +1,7 @@
 // Typed wrappers around the Rust commands in src-tauri/src/lib.rs.
 import type { AvatarBg } from './avatar.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
+import type { Mood } from './emotion'
 import type { Point, Rig } from './rig'
 import type { SystemPromptChoice } from './systemPrompts'
 import type { VoiceDetail } from './voices'
@@ -25,6 +26,10 @@ export interface Settings {
   avatarBg: AvatarBg
   /** 0-100: background alpha in transparent mode, figure opacity otherwise. */
   avatarOpacity: number
+  /** 0-100: strength of the text-driven facial expression; 0 = off. */
+  avatarExpression: number
+  /** 0-100 per mood: intensity of each emotion on top of `avatarExpression`. */
+  avatarMoods: Record<Mood, number>
   /** Character shown in the avatar window; null = built-in demo figure. */
   avatarActive: string | null
   /** The avatar is shown in the sidebar instead of its own window (restored at start). */

@@ -232,6 +232,50 @@ test('moods ease in towards the sentence mood, fade out slower, and one replaces
   assert.ok(p.joy > 0.7 && p.lift === 0)
 })
 
+test('expression settings scale the eased moods live: off is exactly 0, one emotion can be silenced', () => {
+  const MOODS = ['joy', 'sadness', 'anger', 'surprise', 'thinking'] as const
+  // Two generators fed the same moods; `b` gets the settings, `a` is the default reference.
+  const feed = (setup: (g: PoseGen) => void, kind: (typeof MOODS)[number], ms = 600) => {
+    const a = new PoseGen(seeded(9))
+    const b = new PoseGen(seeded(9))
+    setup(b)
+    const shape = { wide: 0, fric: 0, emotion: { kind, strength: 0.9 } }
+    let pa = REST
+    let pb = REST
+    for (let t = 0; t < ms; t += 16) {
+      pa = a.step(t, 0.5, false, shape)
+      pb = b.step(t, 0.5, false, shape)
+    }
+    return { pa, pb, b, shape }
+  }
+  // Defaults: unchanged behaviour (an explicit 100 % equals no call at all).
+  for (const m of MOODS) {
+    const { pa, pb } = feed((g) => g.setExpression(100, { [m]: 100 }), m)
+    assert.deepEqual(pb, pa)
+    assert.ok(pa[m] > 0.5)
+  }
+  // Global 0: every mood exactly 0, the rest of the pose untouched.
+  for (const m of MOODS) {
+    const { pa, pb } = feed((g) => g.setExpression(0), m)
+    for (const k of MOODS) assert.equal(pb[k], 0)
+    assert.deepEqual({ ...pb, [m]: pa[m] }, pa)
+  }
+  // Per-emotion 0 silences only that mood.
+  assert.equal(feed((g) => g.setExpression(100, { anger: 0 }), 'anger').pb.anger, 0)
+  assert.ok(feed((g) => g.setExpression(100, { anger: 0 }), 'joy').pb.joy > 0.5)
+  // 50 % (global or per emotion) halves the eased value; out-of-range input is clamped.
+  for (const set of [(g: PoseGen) => g.setExpression(50), (g: PoseGen) => g.setExpression(100, { surprise: 50 }), (g: PoseGen) => g.setExpression(200, { surprise: 50 })]) {
+    const { pa, pb } = feed(set, 'surprise')
+    assert.ok(Math.abs(pb.surprise - pa.surprise / 2) < 1e-12, `${pb.surprise} vs ${pa.surprise}`)
+  }
+  // A change applies at once to the mood already shown, without disturbing its easing.
+  const { b, shape } = feed(() => {}, 'joy', 2000)
+  b.setExpression(0)
+  assert.equal(b.step(2000, 0.5, false, shape).joy, 0)
+  b.setExpression(100)
+  assert.ok(b.step(2016, 0.5, false, shape).joy > 0.85)
+})
+
 test('elbows flex with the speech energy, each with its own rhythm; knees bend a little with the weight shift', () => {
   const loud = run(new PoseGen(seeded(5)), 0, 8000, () => 1).slice(180)
   const quiet = run(new PoseGen(seeded(5)), 0, 8000, () => 0).slice(180)

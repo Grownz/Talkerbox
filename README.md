@@ -75,7 +75,8 @@ spoken replies:
 - **Lips and face**: outline the upper and lower lip (or let "Auto-split" suggest them from the mouth) and the lips
   part naturally while cheeks and chin follow; the strength of this face warp is adjustable.
 - **Facial expression**: brows, lids and mouth corners follow the mood of the spoken text (joy, sadness, anger,
-  surprise, thinking); mark the brows as "Left brow" and "Right brow" parts for the best result.
+  surprise, thinking); mark the brows as "Left brow" and "Right brow" parts for the best result. On the Avatar page an
+  Expression slider sets how strong it is (0 % turns it off), with an intensity slider per emotion.
 - **Life**: random blinking, a gentle sway, and arm and leg gestures that follow the speech energy (no sway or
   gestures when Windows "reduce motion" is on).
 - **Background**: the app theme, green screen (#00ff00) for streaming and video tools, or fully transparent so only
