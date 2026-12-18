@@ -302,7 +302,28 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   intensity (`avatarMoods`) travel with the avatar options (`AvatarOptions.expression`/`moods`) to `PuppetView`, which
   hands them to `PoseGen.setExpression`; it scales the eased moods on output (sentence strength x global x
   per-emotion), so a change shows at once and 0 gives exactly 0 (the zero-cost path above). The Rust side caps both at
-  100 on load and save. The preview has a slider per mood, and Play demo cycles them. The preview (Preview
+  100 on load and save. The preview has a slider per mood, and Play demo cycles them. **Mood detection**
+  (`avatarEmotion`: `lexicon` (default), `gemma` or `encoder`; one at a time, an unknown stored value falls back to
+  `lexicon`): `Speaker.enqueue` calls `moodOf` (`emotion.ts`) per sentence, which computes the word-list mood at once
+  and, for the other two, starts `emotion_classify` (`src-tauri/src/emotion.rs`) in parallel with the synthesis. When
+  the synthesised sentence is scheduled, the detector's answer is used if it has arrived, otherwise the word-list mood
+  (also after any error: Ollama or speech not running, model missing, garbled answer), so speech never waits for it.
+  `gemma` sends one `/api/chat` request per sentence to Ollama (`gemma4:e4b`, `stream: false`, `think: false`,
+  temperature 0, `num_predict` 8, `num_ctx` 2048, `keep_alive` 5m, 30 s timeout for a cold load) with a fixed
+  system prompt and few-shot example; the answer `1:<code><digit>` (codes n, j, s, a, u, t) is parsed leniently
+  (`parse_gemma`), the digit 0-9 becomes the strength (0.2-0.9, 0.5 without a digit). `encoder` posts the sentence
+  to the sidecar's `POST /emotion`; of the seven class probabilities the best one wins (disgust counts as anger, fear
+  as surprise, below 0.35 neutral, strength = probability capped at 0.9), and a neutral answer gives way to a
+  "thinking" cue of the word list (the encoder has no such class). Measured on 12 German test sentences (two per
+  mood) on the development machine: Gemma 12 of 12 at 75-95 ms per sentence (warm, on the GPU), the encoder 9 of 12
+  (both thinking sentences neutral, which the word list's cue turns into thinking) at 17-25 ms on the CPU, plus about
+  1.7 s for loading the model on the first sentence. On the 80-sentence benchmark the word list alone scored 46 %.
+  The Avatar card shows a radio per detector; Gemma and the encoder can only be chosen when installed (Gemma: listed
+  by `ollama /api/tags`; `emotion_status`), with a Download button (Gemma through the usual `pull_model`, the encoder
+  through `emotion_download_encoder`), Cancel, and for the encoder a trash button (`emotion_remove_encoder`).
+  Real-model checks: `cargo test gemma_real -- --ignored --nocapture` (Ollama running with `gemma4:e4b`) and
+  `cargo test encoder_real -- --ignored --nocapture` with `TALKERBOX_SIDECAR_PORT` set to a sidecar started with
+  `--emotion-dir`. The preview (Preview
   menu) draws the character with the shared renderer: the base image within the mask, then each part cut from the
   image (part outline within the mask) and turned about its pivot, hands following their arm; sliders set mouth,
   blink and each arm or leg angle (-60 to 60 degrees), Play demo animates them. **Under moved parts** (per character,
@@ -444,12 +465,13 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   open elsewhere fails the rename and leaves the model intact; a leftover is deleted on the next status refresh.
 - **Settings** (`settings.json` in the app config dir, `%APPDATA%\com.talkerbox.app`): Ollama path, last model, voice,
   TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background,
-  opacity, expression strength and per-emotion intensity, window bounds, selected character, whether the avatar is docked and the system prompt per model.
+  opacity, expression strength and per-emotion intensity, mood detection, window bounds, selected character, whether the avatar is docked and the system prompt per model.
 
 Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%\com.talkerbox.app`): `gguf\` (temporary),
 `tts\` (Kokoro files, `voices\`, `packs\` and `tinyvoca\`), `stt\` (speech input models, removable on the Speech page), `sam\` (smart select: `onnxruntime.dll` and the two MobileSAM `.onnx` files, about 64 MB;
 removable on the Avatar page), `inpaint\` (the LaMa model for the AI fill, about 93 MB; removable in the part editor),
 `face\` (the two MediaPipe face models, about 5 MB; removable in the part editor),
+`emotion\multilingual-basic-emotions-base\` (the mood encoder, about 676 MB; removable on the Avatar page),
 `avatars\` (each character's `rig.json`, image and optional `fill.png`) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
 
 ## Prerequisites, development and release build
@@ -505,9 +527,12 @@ Where the app looks for the sidecar:
 
 The sidecar is started as
 `tts-sidecar.exe --port <free port> --model <*.onnx> --voices <*.bin>` (Kokoro) or
-`tts-sidecar.exe --port <free port> --engine tinyvoca --tinyvoca-dir <dir>`, with a stdin pipe that stays open. The
+`tts-sidecar.exe --port <free port> --engine tinyvoca --tinyvoca-dir <dir>`, both with
+`--emotion-dir <local app data>\emotion\multilingual-basic-emotions-base`, and with a stdin pipe that stays open. The
 sidecar exits when that pipe closes, so it never outlives the app. The app waits for `GET /health`, reads
-`GET /voices`, and sends `POST /synthesize` (`{"text","voice","speed"}` -> WAV) for each sentence.
+`GET /voices`, and sends `POST /synthesize` (`{"text","voice","speed"}` -> WAV) for each sentence, and with the
+encoder chosen for mood detection `POST /emotion` (`{"text"}` -> `{"probs": {label: probability}}`; 503 while the
+files are missing). The encoder loads on its first request, so it can be downloaded while the sidecar runs.
 
 Kokoro files: **Speech -> Kokoro -> Text-to-speech model** shows them as installed once a `.onnx` of at least 20 MB and a
 `.bin` of at least 1 MB are present (`kokoro-v1.0.onnx` and `voices-v1.0.bin` are preferred). In that state the
@@ -600,6 +625,25 @@ belongs to smart select). Real-model check:
 $env:TALKERBOX_SAM_DIR = "$env:LOCALAPPDATA\com.talkerbox.app\sam"; $env:TALKERBOX_LAMA_DIR = "$env:LOCALAPPDATA\com.talkerbox.app\inpaint"
 cargo test --release lama_real -- --ignored --nocapture
 ```
+
+## Mood encoder
+
+The optional mood encoder (`src-tauri/src/emotion.rs`) is `Horizon-Labs/multilingual-basic-emotions-base`
+(Apache-2.0 per its model card; a ModernBERT classifier with the labels anger, disgust, fear, joy, neutral, sadness,
+surprise), int8 ONNX. Three files from Hugging Face at revision `5d4d61a2179c6190140a01cbefd7fde1492345cb`, each
+pinned by size and SHA-256 (the same values as the repository's `SHA256SUMS`):
+
+- `config.json`, 2,208 bytes, `5ea50805734a9ce87c72f2a509a509def089f1cffa63a9e89fc9d798838dfdef`
+- `tokenizer.json`, 34,363,286 bytes, `4379fe7f4a7af10b1ac15ffc8ae90f446f92082393699e9dd54b8c3b5ec0abad`
+- `onnx/model_quantized.onnx` (stored as `model_quantized.onnx`), 641,141,294 bytes,
+  `1a5d85f0addca99bca2d187b3e88216e52227a62e74763199675c450e2321d17`
+
+`emotion_download_encoder` fetches them with `sam::fetch_pinned` (resumable, the hash is checked before a file gets
+its final name) into `emotion\multilingual-basic-emotions-base\`; `emotion_remove_encoder` deletes the folder. The
+sidecar (`tts-sidecar/emotion.py`) loads them on the first `POST /emotion` with ONNX Runtime (2 threads, so the
+synthesis running at the same time keeps the other cores) and the `tokenizers` package (input cut at 128 tokens),
+under its own lock, so a classification never waits for a synthesis. It uses about 700 MB of memory once loaded; a
+request after the files were deleted unloads it.
 
 ## Face detection runtime
 

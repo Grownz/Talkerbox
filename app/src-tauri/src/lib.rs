@@ -2,6 +2,7 @@ mod avatar;
 mod config;
 mod discovery;
 mod download;
+mod emotion;
 mod face;
 mod featured;
 mod hf;
@@ -1006,6 +1007,8 @@ async fn start_tts_locked(app: &AppHandle, state: &AppState) -> Res<()> {
             tinyvoca::args(&dir)
         }
     };
+    // The mood encoder loads from here on first use, so it may be downloaded while the sidecar runs.
+    let args = [args, vec!["--emotion-dir".into(), emotion::encoder_dir(app)?.into()]].concat();
     let (child, ready) = tts::spawn(&exe, &args, &data_dir(app)?.join("logs").join("sidecar.log"))?;
     state.track(&child);
     state.tts.lock().unwrap().child = Some(child);
@@ -1449,6 +1452,10 @@ pub fn run() {
             face::face_download,
             face::face_remove,
             face::face_detect,
+            emotion::emotion_status,
+            emotion::emotion_download_encoder,
+            emotion::emotion_remove_encoder,
+            emotion::emotion_classify,
             avatar::puppet_open,
             avatar::puppet_retransparent,
             avatar::puppet_close,

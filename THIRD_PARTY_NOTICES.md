@@ -59,6 +59,7 @@ HTTP on `127.0.0.1`. It contains:
 | joblib | 1.6.0 | BSD-3-Clause | Copyright (c) 2008-2021, The joblib developers | bundled |
 | typing_extensions | 4.16.0 | PSF-2.0 | Python Software Foundation | bundled |
 | dlinfo | 2.0.0 | MIT | Copyright 2019 Catalysts GmbH, a Cloudflight Company | bundled |
+| tokenizers (Hugging Face) | 0.23.3 (Python package with its compiled Rust library; used for the mood encoder) | Apache-2.0 (the Rust crates compiled into it carry their own permissive licences; *not verified* per crate) | The Hugging Face team; https://github.com/huggingface/tokenizers | bundled |
 | cloudpickle | 3.1.2 | BSD-3-Clause | Copyright (c) 2015, Cloudpickle contributors; Copyright (c) 2012, Regents of the University of California | bundled |
 | Microsoft Visual C++ runtime | `msvcp140.dll` and related DLLs shipped inside the Python and NumPy packages | Microsoft Visual Studio licence terms (redistributable code) | Microsoft Corporation | bundled |
 
@@ -81,6 +82,8 @@ These files are fetched only when you start the download in the app.
 | MobileSAM ONNX export | `mobile_sam_image_encoder.onnx`, `sam_mask_decoder_single.onnx` | export repository MIT; MobileSAM weights Apache-2.0; Segment Anything mask decoder Apache-2.0 | https://huggingface.co/Acly/MobileSAM, https://github.com/ChaoningZhang/MobileSAM, https://github.com/facebookresearch/segment-anything | downloaded |
 | LaMa inpainting model (AI fill) | `inpainting_lama_2025jan.onnx` from https://huggingface.co/opencv/inpainting_lama | Apache-2.0 (OpenCV Zoo; ONNX port by Carve, Apache-2.0) | LaMa: Copyright 2021 Samsung Research, https://github.com/advimman/lama | downloaded |
 | MediaPipe face models (face detection) | `face_detector.onnx` (BlazeFace short range) and `face_landmarks.onnx` (Face Mesh V2) from https://huggingface.co/fernandotonon/QtMeshEditor-blazeface-onnx and https://huggingface.co/fernandotonon/QtMeshEditor-facemesh-onnx | Apache-2.0 (Google model cards "BlazeFace (Short Range)" and "Face Mesh V2"; ONNX conversions Apache-2.0) | Google LLC, https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker | downloaded |
+| Emotion encoder (mood detection) | `config.json`, `tokenizer.json` and `onnx/model_quantized.onnx` from https://huggingface.co/Horizon-Labs/multilingual-basic-emotions-base at revision `5d4d61a2179c6190140a01cbefd7fde1492345cb` | Apache-2.0 (declared on the model card) | Horizon-Labs, https://huggingface.co/Horizon-Labs/multilingual-basic-emotions-base | downloaded |
+| Gemma 4 E4B (mood detection) | `gemma4:e4b`, pulled by your Ollama from its library when you click Download | Apache-2.0 (as listed on https://ollama.com/library/gemma4) | Google; https://ollama.com/library/gemma4 | downloaded (by Ollama) |
 
 The app offers only the two small Vosk models above. Other Vosk models use different licences (some GPL, AGPL or
 non-commercial CC BY-NC) and are not offered.

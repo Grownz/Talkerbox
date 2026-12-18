@@ -1,7 +1,7 @@
 // Typed wrappers around the Rust commands in src-tauri/src/lib.rs.
 import type { AvatarBg } from './avatar.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
-import type { Mood } from './emotion'
+import type { Detector, Emotion, Mood } from './emotion'
 import type { Point, Rig } from './rig'
 import type { SystemPromptChoice } from './systemPrompts'
 import type { VoiceDetail } from './voices'
@@ -30,6 +30,8 @@ export interface Settings {
   avatarExpression: number
   /** 0-100 per mood: intensity of each emotion on top of `avatarExpression`. */
   avatarMoods: Record<Mood, number>
+  /** What reads the mood of a spoken sentence; the word list also stands in whenever the others cannot answer. */
+  avatarEmotion: Detector
   /** Character shown in the avatar window; null = built-in demo figure. */
   avatarActive: string | null
   /** The avatar is shown in the sidebar instead of its own window (restored at start). */
@@ -349,6 +351,15 @@ export const api = {
     invoke<{ points: Point[]; score: number; presence: number; ms: number }>('face_detect', new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength), {
       headers: { 'x-width': String(width), 'x-height': String(height) },
     }),
+
+  /** Optional mood detectors for the avatar: Gemma 4 through Ollama, or an ONNX encoder (downloaded into `emotion\`) in the speech sidecar. */
+  emotionStatus: () =>
+    invoke<{ ollama: boolean; gemma: boolean; encoderInstalled: boolean; encoderBytes: number; encoderSize: number }>('emotion_status'),
+  emotionDownloadEncoder: (id: string, onProgress: (p: Progress) => void) =>
+    invoke<boolean>('emotion_download_encoder', { id, onProgress: channel(onProgress) }),
+  emotionRemoveEncoder: () => invoke<void>('emotion_remove_encoder'),
+  /** Rejects when the detector cannot answer (not installed, Ollama or speech not running); the caller uses the word list then. */
+  emotionClassify: (detector: Detector, text: string) => invoke<Emotion>('emotion_classify', { detector, text }),
 
   /** Opens an https link in the default browser; the backend only allows the hosts the About page uses. */
   openLink: (url: string) => invoke<void>('open_link', { url }),

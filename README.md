@@ -77,6 +77,11 @@ spoken replies:
 - **Facial expression**: brows, lids and mouth corners follow the mood of the spoken text (joy, sadness, anger,
   surprise, thinking); mark the brows as "Left brow" and "Right brow" parts for the best result. On the Avatar page an
   Expression slider sets how strong it is (0 % turns it off), with an intensity slider per emotion.
+- **Mood detection**: by default a built-in word list (German and English words, emoji, punctuation) reads the mood.
+  For better results choose Gemma 4 through your Ollama (most accurate, also recognises thinking; about 7 GB of VRAM
+  next to the chat model) or a local emotion encoder (runs on the CPU in the speech engine, no Ollama needed). Both
+  are optional downloads on the Avatar page. Each sentence is classified while it is synthesised; if the detector has
+  no answer by the time the sentence plays, the word list decides, so speech never waits.
 - **Life**: random blinking, a gentle sway, and arm and leg gestures that follow the speech energy (no sway or
   gestures when Windows "reduce motion" is on).
 - **Background**: the app theme, green screen (#00ff00) for streaming and video tools, or fully transparent so only
@@ -129,6 +134,8 @@ Nothing large is bundled: you download what you use, and everything stays in
 | Smart select (MobileSAM + ONNX Runtime) | about 60 MB | mask editor or part editor | "Remove model…" on the Avatar page or the trash button in the Smart select bar |
 | AI fill under moved parts (LaMa) | about 93 MB (plus 15 MB runtime if Smart select is not installed) | part editor, "Fill (AI)" | trash button next to "Generate with AI" |
 | Face detection (MediaPipe face detector + landmarks) | about 5 MB (plus 15 MB runtime if Smart select is not installed) | part editor, "Face" | trash button next to "Detect eyes and mouth" |
+| Mood detection: emotion encoder (multilingual-basic-emotions-base) | about 676 MB | Avatar page, "Mood detection" | trash button next to "Encoder (local)" |
+| Mood detection: Gemma 4 E4B (`gemma4:e4b`, stored by Ollama) | about 6.6 GB | Avatar page, "Mood detection" | delete button on the Models page |
 | Chat models | varies | Models page (through Ollama) | delete button on the Models page |
 
 Settings are stored in `%APPDATA%\com.talkerbox.app\settings.json`.
@@ -136,7 +143,7 @@ Settings are stored in `%APPDATA%\com.talkerbox.app\settings.json`.
 ### Privacy
 All processing happens on your computer: the language model in your Ollama, speech in the bundled Kokoro or
 Kartoffel TinyVoca engine, speech recognition in Vosk, Smart select in ONNX Runtime. Talkerbox only goes online to download files you ask for
-(each Smart select and Kartoffel TinyVoca file is checked against a fixed checksum) and, once at startup, to ask GitHub whether
+(each Smart select, Kartoffel TinyVoca and emotion encoder file is checked against a fixed checksum) and, once at startup, to ask GitHub whether
 a newer release exists (no personal data is sent; switch it off on the About page). With that switch on, installed speech model
 files are also checked against the checksums this version expects (no network unless a file differs) and downloaded again
 if a new Talkerbox version replaces them. An update is only downloaded when you click
@@ -183,7 +190,7 @@ Copy-Item tts-sidecar\dist\tts-sidecar-x86_64-pc-windows-msvc.exe app\src-tauri\
 ```
 
 `build.ps1` creates `tts-sidecar\.venv` with the default `py -3` interpreter, installs the pinned `requirements-lock.txt`
-(kokoro-onnx, PyInstaller, pytest, exact versions) and writes a single-file exe of about 38 MB to `tts-sidecar\dist\`. It also
+(kokoro-onnx, tokenizers, PyInstaller, pytest, exact versions; with `--no-deps`, because the file lists every package) and writes a single-file exe of about 41 MB to `tts-sidecar\dist\`. It also
 bundles the vendored `tts-sidecar\dizione` package (Kartoffel TinyVoca's German text front-end; no extra packages). Tauri bundles
 `app\src-tauri\binaries\tts-sidecar-x86_64-pc-windows-msvc.exe`, so that file must exist. To build without spoken
 replies, create an empty placeholder instead; the app then reports speech as unavailable:
@@ -294,7 +301,7 @@ the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runt
 `libgcc_s_seh-1.dll` (GPL-3.0 with the GCC Runtime Library Exception) and `libwinpthread-1.dll` (MIT-style licence),
 and the TTS sidecar, a separate program the app talks to over local HTTP. The sidecar is a PyInstaller one-file
 executable (bootloader GPL-2.0-or-later with the PyInstaller exception) built from kokoro-onnx (MIT), ONNX Runtime
-(MIT), NumPy (BSD-3-Clause), the dizione German text front-end of Kartoffel TinyVoca (CC-BY-4.0; a commit there says Apache-2.0) and the Python
+(MIT), NumPy (BSD-3-Clause), Hugging Face tokenizers (Apache-2.0), the dizione German text front-end of Kartoffel TinyVoca (CC-BY-4.0; a commit there says Apache-2.0) and the Python
 runtime (PSF-2.0) with espeak-ng (GPL-3.0-or-later) and phonemizer
 (GPL-3.0-or-later), so the sidecar is distributed under the GPL-3.0; the app itself stays MIT.
 Downloaded on demand, not bundled: the Kokoro model and voices (Apache-2.0), the Kartoffel-TinyVoca-v0.1 model by
@@ -304,7 +311,9 @@ Smart select ONNX Runtime 1.31.1 (`onnxruntime.dll`, MIT) and the MobileSAM ONNX
 Hugging Face (MobileSAM weights and the Segment Anything mask decoder Apache-2.0, export repository MIT), and for the
 AI fill the LaMa inpainting model (Apache-2.0) as exported by the OpenCV Zoo (`opencv/inpainting_lama`, Apache-2.0),
 and for face detection the MediaPipe BlazeFace and Face Mesh V2 models (Apache-2.0) as ONNX conversions from the
-`fernandotonon/QtMeshEditor-blazeface-onnx` and `-facemesh-onnx` repositories on Hugging Face (Apache-2.0). Flags from
+`fernandotonon/QtMeshEditor-blazeface-onnx` and `-facemesh-onnx` repositories on Hugging Face (Apache-2.0), and for
+mood detection the emotion encoder `Horizon-Labs/multilingual-basic-emotions-base` (Apache-2.0) and Gemma 4 E4B
+(Apache-2.0, pulled by Ollama). Flags from
 [flag-icons](https://github.com/lipis/flag-icons) (MIT); chat replies are rendered with
 [markdown-it](https://github.com/markdown-it/markdown-it) (MIT; its `entities` tables BSD-2-Clause).
 

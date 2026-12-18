@@ -1,7 +1,7 @@
 // Sentence-by-sentence speech: streamed text in, WebAudio playback out.
 import { api, errText } from './api'
 import { avatarShown, onResync, sendToPuppet } from './avatar.svelte'
-import { analyseEmotion, type Emotion } from './emotion'
+import { moodOf, type Detector, type Emotion } from './emotion'
 import { envelope } from './envelope'
 import type { AvatarSentence } from './avatarQueue'
 import { chunkLong, speakable, SpeechText } from './sentences'
@@ -22,6 +22,8 @@ function epochAt(ctx: AudioContext, at: number): number {
 export class Speaker {
   voice = ''
   speed = 1
+  /** Reads the mood of each sentence (Settings.avatarEmotion); the word list stands in until it answers. */
+  detector: Detector = 'lexicon'
   onError: (msg: string) => void = () => {}
   /** The sidecar reported (X-TTS-Fallback) that it used the base model for this voice. */
   onFallback: (voice: string) => void = () => {}
@@ -35,7 +37,7 @@ export class Speaker {
 
   private ctx: AudioContext | null = null
   private text = new SpeechText()
-  private queue: { text: string; emotion: Emotion }[] = []
+  private queue: { text: string; emotion: () => Emotion }[] = []
   private gen = 0
   private working = false
   private sources = new Set<AudioBufferSourceNode>()
@@ -87,8 +89,10 @@ export class Speaker {
   private enqueue(raw: string) {
     const text = speakable(raw)
     if (!/[\p{L}\p{N}]/u.test(text)) return
-    // The mood comes from the sentence as written (emoji and all), not from the cleaned-up text that is spoken.
-    const emotion = analyseEmotion(raw)
+    // The mood comes from the sentence as written (emoji and all), not from the cleaned-up text that is spoken. It is
+    // read while the sentence is synthesised and taken when it plays.
+    const d = this.detector
+    const emotion = moodOf(raw, d === 'lexicon' ? undefined : (t) => api.emotionClassify(d, t), d === 'encoder')
     this.queue.push(...chunkLong(text).map((t) => ({ text: t, emotion })))
     this.update()
     void this.run()
@@ -109,7 +113,7 @@ export class Speaker {
           this.unlock()
           const buf = await this.ctx!.decodeAudioData(wav)
           if (gen !== this.gen) break
-          this.play(buf, emotion)
+          this.play(buf, emotion())
         } catch (e) {
           // A sentence cancelled by stop() (e.g. speech switched off) failing is no error worth reporting.
           if (gen === this.gen) this.onError(`Speech failed: ${errText(e)}`)

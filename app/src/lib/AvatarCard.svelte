@@ -4,13 +4,16 @@
   // so stopping it never clears the mouth of a reply the chat speaker is reading out, and the other way round.
   const testSpeaker = new Speaker('test')
   const SAMPLE = 'Hello! This is how your avatar looks while it speaks.'
+  // Mood detector downloads outlive the card (switching pages keeps them running and shown).
+  const gemmaJob = new Job()
+  const encoderJob = new Job()
 </script>
 
 <script lang="ts">
   // Avatar page cards: avatar window switch with its background options, the saved characters and the smart select model.
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
-  import { api, errText, formatBytes, type Settings } from './api'
+  import { api, errText, formatBytes, progressText, type Settings } from './api'
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
   import Btn from './Btn.svelte'
   import type { AvatarSentence } from './avatarQueue'
@@ -19,6 +22,8 @@
   import { testVisemes } from './viseme'
   import { fit } from './fit'
   import Icon from './Icon.svelte'
+  import { Job } from './job.svelte'
+  import JobStatus from './JobStatus.svelte'
   import MaskEditor from './MaskEditor.svelte'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
@@ -92,9 +97,55 @@
     }
   }
 
+  // Mood detection: what is installed (Gemma 4 in Ollama, the encoder files) decides what can be chosen.
+  const GEMMA = 'gemma4:e4b'
+  let emo = $state<Awaited<ReturnType<typeof api.emotionStatus>> | null>(null)
+  const gemmaInfo = $derived(
+    !emo
+      ? 'Checking…'
+      : !emo.ollama
+        ? 'Ollama is not running; start it on the Models page'
+        : emo.gemma
+          ? `Installed (${GEMMA}); most accurate, also shows thinking`
+          : 'Not installed (6.6 GB); most accurate, also shows thinking',
+  )
+  const encoderInfo = $derived(
+    !emo
+      ? 'Checking…'
+      : `${emo.encoderInstalled ? `Installed (${formatBytes(emo.encoderBytes)})` : `Not installed (${formatBytes(emo.encoderSize)})`}; on the CPU in the speech engine, no Ollama needed`,
+  )
+  const emoRefresh = () => api.emotionStatus().then((s) => (emo = s), (e) => onError(errText(e)))
+  async function downloadGemma() {
+    await gemmaJob.run((id, p) => api.pullModel(id, GEMMA, p), 'Gemma 4 downloaded; choose it above.')
+    await emoRefresh()
+  }
+  async function downloadEncoder() {
+    await encoderJob.run((id, p) => api.emotionDownloadEncoder(id, p), 'Encoder downloaded; choose it above.')
+    await emoRefresh()
+  }
+  async function removeEncoder() {
+    if (!emo) return
+    const ok = await ask(`Delete the emotion encoder files (${formatBytes(emo.encoderBytes)})? Using it again needs a new download.`, {
+      title: 'Remove emotion encoder',
+      kind: 'warning',
+      okLabel: 'Remove',
+      cancelLabel: 'Keep',
+    })
+    if (!ok) return
+    try {
+      await api.emotionRemoveEncoder()
+      if (settings.avatarEmotion === 'encoder') settings.avatarEmotion = 'lexicon'
+    } catch (e) {
+      onError(`Removing the emotion encoder failed: ${errText(e)}`)
+    } finally {
+      await emoRefresh()
+    }
+  }
+
   onMount(() => {
     void refresh()
     void samRefresh()
+    void emoRefresh()
     return () => {
       refreshing++
       Object.values(thumbs).forEach((u) => URL.revokeObjectURL(u))
@@ -158,6 +209,7 @@
         testSpeaker.stop()
         testSpeaker.voice = settings.voice
         testSpeaker.speed = settings.ttsSpeed
+        testSpeaker.detector = settings.avatarEmotion
         testSpeaker.feed(SAMPLE)
         testSpeaker.flush()
       } else {
@@ -279,7 +331,71 @@
       {/each}
     </div>
   </details>
+  <fieldset class="mood" disabled={!settings.avatarExpression}>
+    <legend class="label" id="mood-h">Mood detection</legend>
+    <div class="list" role="radiogroup" aria-labelledby="mood-h">
+      <label class="item" title="Looks for mood words, emoji and punctuation in German and English; instant, no download">
+        <input type="radio" name="avatar-emotion" value="lexicon" bind:group={settings.avatarEmotion} />
+        <span class="txt"><span class="n">Word list</span><span class="s">Built in</span></span>
+      </label>
+      <div class="item">
+        <input
+          type="radio"
+          name="avatar-emotion"
+          value="gemma"
+          bind:group={settings.avatarEmotion}
+          disabled={!emo?.gemma}
+          aria-label="Gemma 4 (Ollama)"
+          title={emo?.gemma ? 'Ask Gemma 4 in Ollama for the mood of each sentence' : 'Download Gemma 4 first'}
+        />
+        <span class="txt"><span class="n">Gemma 4 (Ollama)</span><span class="s" title={gemmaInfo}>{gemmaInfo}</span></span>
+        {#if gemmaJob.busy}
+          <Btn icon="x" label="Cancel" class="sm" title="Stop the download; Ollama resumes it next time" onclick={() => gemmaJob.cancel()} />
+        {:else if emo?.ollama && !emo.gemma}
+          <Btn icon="download" label="Download (6.6 GB)" short="Download" class="sm" title={`Pull ${GEMMA} into Ollama`} onclick={downloadGemma} />
+        {/if}
+      </div>
+      <div class="item">
+        <input
+          type="radio"
+          name="avatar-emotion"
+          value="encoder"
+          bind:group={settings.avatarEmotion}
+          disabled={!emo?.encoderInstalled}
+          aria-label="Encoder (local)"
+          title={emo?.encoderInstalled ? 'Classify each sentence with the encoder in the speech engine' : 'Download the encoder first'}
+        />
+        <span class="txt"><span class="n">Encoder (local)</span><span class="s" title={encoderInfo}>{encoderInfo}</span></span>
+        {#if encoderJob.busy}
+          <Btn icon="x" label="Cancel" class="sm" title="Stop the download; it resumes next time" onclick={() => encoderJob.cancel()} />
+        {:else if emo && !emo.encoderInstalled}
+          <Btn
+            icon="download"
+            label={`Download (${formatBytes(emo.encoderSize)})`}
+            short="Download"
+            class="sm"
+            title="Download multilingual-basic-emotions-base (Apache-2.0) from Hugging Face; every file is checked against a fixed checksum"
+            onclick={downloadEncoder}
+          />
+        {/if}
+        {#if emo?.encoderBytes && !encoderJob.busy}
+          <button
+            type="button"
+            class="icon-only ghost danger"
+            title="Delete the encoder files (asks first)"
+            aria-label="Remove the emotion encoder"
+            onclick={removeEncoder}><Icon name="trash" /></button
+          >
+        {/if}
+      </div>
+    </div>
+    <JobStatus job={gemmaJob} text={progressText(gemmaJob.progress)} />
+    <JobStatus job={encoderJob} text={progressText(encoderJob.progress)} />
+  </fieldset>
   <p class="help">
+    Mood detection reads each sentence while it is being synthesised; whenever the chosen detector has no answer by
+    the time the sentence plays (Ollama or speech not running, model missing), the word list decides. Gemma 4 needs
+    about 7 GB of VRAM next to the chat model; with too little, Ollama swaps models and replies get slow.
     Transparency can only be set when the window is created, so switching to or from Transparent reopens it. Below 100 %
     opacity a transparent window's title bar shows only while the pointer is over it. The dock button in the title bar
     moves the avatar into the sidebar (on the sidebar background); double-click it there to get the window back.
@@ -439,6 +555,14 @@
   }
   details .row {
     margin-top: 8px;
+  }
+  .mood {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    display: grid;
+    gap: 6px;
   }
   details .row > .field {
     flex-basis: 140px;

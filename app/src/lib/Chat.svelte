@@ -229,6 +229,7 @@
     speaker.unlock()
     speaker.voice = settings.voice!
     speaker.speed = settings.ttsSpeed
+    speaker.detector = settings.avatarEmotion
     speakingMsg = msg
   }
 

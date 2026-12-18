@@ -7,8 +7,8 @@ It ships as one Windows exe and the Tauri app starts it as a sidecar. One proces
 ## Contract
 
 ```
-tts-sidecar.exe --port <int> [--engine kokoro] --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin> [--voices-dir <dir>] [--packs-dir <dir>]
-tts-sidecar.exe --port <int> --engine tinyvoca --tinyvoca-dir <dir>
+tts-sidecar.exe --port <int> [--engine kokoro] --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin> [--voices-dir <dir>] [--packs-dir <dir>] [--emotion-dir <dir>]
+tts-sidecar.exe --port <int> --engine tinyvoca --tinyvoca-dir <dir> [--emotion-dir <dir>]
 ```
 
 `--engine` defaults to `kokoro`, so the Kokoro call is unchanged. Each engine needs its own arguments; a missing one
@@ -117,6 +117,7 @@ other four from the model repository at revision `a7ba7dc2`, each pinned by size
 |---|---|
 | `GET /health` | `{"status":"ok"}` |
 | `GET /voices` | `{"voices":["af_alloy", ...], "details":[{"id":str,"pack":null\|"<pack id>","language":"<espeak code>","fallback":bool}, ...]}` |
+| `POST /emotion` `{"text":str}` | `{"probs":{"anger":float,"disgust":float,"fear":float,"joy":float,"neutral":float,"sadness":float,"surprise":float}}`, see below |
 | `POST /synthesize` `{"text":str,"voice":str,"speed":float}` | `audio/wav`, 16-bit PCM, mono, 24 kHz, with headers `X-TTS-Model: base\|<pack id>\|tinyvoca` and `X-TTS-Fallback: 1` (fallback voices only) |
 
 Errors are JSON `{"error": "..."}`:
@@ -130,6 +131,18 @@ Errors are JSON `{"error": "..."}`:
 - 404: unknown path
 
 Inference calls, and loading a pack model, run one at a time behind a single global lock.
+
+### Mood encoder (`POST /emotion`, both engines)
+
+`--emotion-dir` is optional and names a folder with `config.json`, `tokenizer.json` and `model_quantized.onnx` of
+[multilingual-basic-emotions-base](https://huggingface.co/Horizon-Labs/multilingual-basic-emotions-base)
+(Apache-2.0; the app downloads them, pinned by SHA-256). The model loads on the first request (about 1-2 s, about
+700 MB), classifies one text of at most 2000 characters (cut at 128 tokens) in about 20 ms on the CPU with two
+threads, and has its own lock, so it runs while a synthesis is in progress. Errors: 422 for a missing, empty or too
+long `text`; 503 when started without `--emotion-dir` or while a file is missing (a loaded model is dropped then);
+500 when the model fails to load (not retried until the model file changes). The labels are those of the model;
+mapping them to the avatar's moods is the app's job. With `TALKERBOX_EMOTION_DIR` set to such a folder,
+`test_real_emotion_model` checks four sentences against the real model.
 
 ## Development
 
@@ -165,7 +178,8 @@ $env:SIDECAR_EXE = "dist\tts-sidecar.exe"; .venv\Scripts\python -m pytest -s tes
 .\build.ps1
 ```
 
-This builds `dist\tts-sidecar.exe` (one file, about 38 MB) and a copy named
+`build.ps1` installs `requirements-lock.txt` with `--no-deps`: the file lists every package, and tokenizers'
+huggingface-hub dependency (only for downloading tokenizers) is not needed. This builds `dist\tts-sidecar.exe` (one file, about 41 MB) and a copy named
 `dist\tts-sidecar-x86_64-pc-windows-msvc.exe`, the name Tauri's `externalBin` expects.
 The model files are not bundled. The app passes their paths at startup. The vendored `dizione` package is bundled
 (its code through the import in `tinyvoca.py`, its `data\*.txt` through `--add-data`).

@@ -27,6 +27,7 @@ export const COMPONENTS: Component[] = [
   { name: 'dizione German text front-end (TTS sidecar), by SebastianBodza', licence: 'CC-BY-4.0 (a commit in the repository says Apache-2.0)', url: 'https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1', source: 'shipped' },
   { name: 'ONNX Runtime', licence: 'MIT', url: 'https://github.com/microsoft/onnxruntime', source: 'shipped' },
   { name: 'NumPy', licence: 'BSD-3-Clause', url: 'https://github.com/numpy/numpy', source: 'shipped' },
+  { name: 'Hugging Face tokenizers (TTS sidecar)', licence: 'Apache-2.0', url: 'https://github.com/huggingface/tokenizers', source: 'shipped' },
   { name: 'Python runtime', licence: 'PSF-2.0', url: 'https://docs.python.org/3/license.html', source: 'shipped' },
   { name: 'PyInstaller bootloader', licence: 'GPL-2.0-or-later with bootloader exception', url: 'https://github.com/pyinstaller/pyinstaller', source: 'shipped' },
   { name: 'Kokoro-82M model and voices', licence: 'Apache-2.0', url: 'https://huggingface.co/hexgrad/Kokoro-82M', source: 'download' },
@@ -40,4 +41,6 @@ export const COMPONENTS: Component[] = [
   { name: 'MobileSAM (Smart select)', licence: 'Apache-2.0', url: 'https://github.com/ChaoningZhang/MobileSAM', source: 'download' },
   { name: 'LaMa inpainting (AI fill)', licence: 'Apache-2.0', url: 'https://github.com/advimman/lama', source: 'download' },
   { name: 'MediaPipe face models', licence: 'Apache-2.0', url: 'https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker', source: 'download' },
+  { name: 'multilingual-basic-emotions-base (mood encoder)', licence: 'Apache-2.0', url: 'https://huggingface.co/Horizon-Labs/multilingual-basic-emotions-base', source: 'download' },
+  { name: 'Gemma 4 (mood detection, through Ollama)', licence: 'Apache-2.0', url: 'https://ollama.com/library/gemma4', source: 'download' },
 ]

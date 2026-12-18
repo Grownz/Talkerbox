@@ -666,3 +666,79 @@ def test_real_tinyvoca():
         assert status == 200 and len(body) > 24000 * 2 * 60  # well over a minute of audio
     finally:
         stop_server(proc)
+
+
+@pytest.fixture
+def emotion_server(tmp_path):
+    """In-process sidecar whose /emotion uses an Encoder on an empty folder, then on fake files."""
+    import emotion
+
+    enc = emotion.Encoder(tmp_path)
+    httpd = tts_sidecar.Server(("127.0.0.1", 0), tts_sidecar.make_handler({}, None, enc))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/emotion", enc
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_emotion_http_contract(emotion_server, monkeypatch):
+    url, enc = emotion_server
+    assert request(url, {"text": "Hallo"})[0] == 503  # files not downloaded (yet)
+    for bad in ({}, {"text": ""}, {"text": 5}, {"text": "x" * 2001}, ["Hallo"]):
+        assert request(url, bad)[0] == 422, bad
+    for f in ("config.json", "tokenizer.json", "model_quantized.onnx"):
+        (enc.dir / f).write_text("{}")
+    loads = []
+
+    def broken():
+        loads.append(1)
+        raise ValueError("unexpected labels []")
+
+    monkeypatch.setattr(enc, "_load", broken)
+    assert request(url, {"text": "Hallo"})[0] == 500
+    assert request(url, {"text": "Hallo"})[0] == 500
+    assert len(loads) == 1, "a broken file is not reloaded until it changes"
+
+    class Tok:
+        def encode(self, text):
+            return types.SimpleNamespace(ids=[1, 2, 3], attention_mask=[1, 1, 1])
+
+    class Sess:
+        def run(self, _, feed):
+            assert feed["input_ids"].shape == (1, 3) and "token_type_ids" not in feed
+            return [np.array([[0.0, 0.0, 0.0, 5.0, 0.0, 0.0, 0.0]], np.float32)]
+
+    labels = ["anger", "disgust", "fear", "joy", "neutral", "sadness", "surprise"]
+    monkeypatch.setattr(enc, "_load", lambda: (labels, Tok(), Sess(), {"input_ids", "attention_mask"}))
+    (enc.dir / "model_quantized.onnx").write_text("{ }")  # downloaded again: loads anew
+    status, _, body = request(url, {"text": "Das ist schön!"})
+    probs = json.loads(body)["probs"]
+    assert status == 200 and set(probs) == set(labels) and max(probs, key=probs.get) == "joy"
+    assert abs(sum(probs.values()) - 1) < 1e-3
+    (enc.dir / "tokenizer.json").unlink()  # removed in the app: unloaded, not installed
+    assert request(url, {"text": "Hallo"})[0] == 503 and enc.model is None
+
+
+def test_emotion_needs_an_encoder_and_is_optional():
+    a = tts_sidecar.parse_args(["--port", "0", "--engine", "tinyvoca", "--tinyvoca-dir", "d", "--emotion-dir", "e"])
+    assert a.emotion_dir == "e"
+    assert tts_sidecar.parse_args(["--port", "0", "--model", "m", "--voices", "v"]).emotion_dir is None
+
+
+EMOTION_DIR = os.environ.get("TALKERBOX_EMOTION_DIR")  # folder with emotion.FILES, see README
+
+
+@pytest.mark.skipif(not EMOTION_DIR, reason="TALKERBOX_EMOTION_DIR not set")
+def test_real_emotion_model():
+    proc, url = start_server("--emotion-dir", EMOTION_DIR)
+    try:
+        cases = {"Ich freue mich riesig, dass du da bist!": "joy", "Das macht mich so wütend, immer dasselbe!": "anger",
+                 "Leider ist mein Hund gestern gestorben.": "sadness", "Der Zug fährt um acht Uhr.": "neutral"}
+        for text, want in cases.items():
+            t = time.perf_counter()
+            status, _, body = request(url + "/emotion", {"text": text})
+            probs = json.loads(body)["probs"]
+            print(f"{max(probs, key=probs.get)} {max(probs.values()):.2f} {(time.perf_counter() - t) * 1000:.0f} ms  {text}")
+            assert status == 200 and max(probs, key=probs.get) == want
+    finally:
+        stop_server(proc)

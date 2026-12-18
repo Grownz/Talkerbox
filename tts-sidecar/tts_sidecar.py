@@ -1,8 +1,8 @@
 """Talkerbox local TTS sidecar: a tiny HTTP server around kokoro-onnx or Kartoffel TinyVoca.
 
 Usage: tts-sidecar --port <int> [--engine kokoro] --model <kokoro-v1.0.onnx> --voices <voices-v1.0.bin>
-                   [--voices-dir <dir>] [--packs-dir <dir>]
-       tts-sidecar --port <int> --engine tinyvoca --tinyvoca-dir <dir>
+                   [--voices-dir <dir>] [--packs-dir <dir>] [--emotion-dir <dir>]
+       tts-sidecar --port <int> --engine tinyvoca --tinyvoca-dir <dir> [--emotion-dir <dir>]
 Binds 127.0.0.1 only, exclusively (--port 0 picks a free port). Prints "READY port=<port>" once serving and exits
 when stdin closes.
 """
@@ -25,6 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
+import emotion
 import tinyvoca
 
 MAX_TEXT_CHARS = 2000
@@ -325,8 +326,9 @@ def tinyvoca_engine(directory):
     return voices, lambda text, v, speed: (*tv.synthesize(text, v.style, speed), "tinyvoca")
 
 
-def make_handler(voices, synth):
-    """voices: {id: Voice}; synth(text, Voice, speed) -> (samples, rate, model name for X-TTS-Model)."""
+def make_handler(voices, synth, encoder=None):
+    """voices: {id: Voice}; synth(text, Voice, speed) -> (samples, rate, model name for X-TTS-Model); encoder: an
+    emotion.Encoder for POST /emotion, or None."""
     lock = threading.Lock()  # one inference (and pack model load) at a time; onnxruntime already uses all cores
     voice_list = sorted(voices)
     details = [{"id": vid, "pack": voices[vid].pack, "language": voices[vid].language,
@@ -371,7 +373,7 @@ def make_handler(voices, synth):
         def do_POST(self):
             if not self.host_ok():
                 return
-            if self.path != "/synthesize":
+            if self.path not in ("/synthesize", "/emotion"):
                 return self.send(404, {"error": "not found"})
             # Browsers can only send JSON cross-origin after a CORS preflight, which we never answer.
             if self.headers.get_content_type() != "application/json":
@@ -385,9 +387,13 @@ def make_handler(voices, synth):
             if length > MAX_BODY_BYTES:
                 return self.send(413, {"error": "request body too large"})
             try:
-                text, voice, speed = validate(json.loads(self.rfile.read(length)), voices)
+                payload = json.loads(self.rfile.read(length))
             except json.JSONDecodeError:
                 return self.send(400, {"error": "body is not valid JSON"})
+            if self.path == "/emotion":
+                return self.classify_emotion(payload)
+            try:
+                text, voice, speed = validate(payload, voices)
             except ValueError as e:
                 return self.send(422, {"error": str(e)})
             v = voices[voice]
@@ -401,6 +407,20 @@ def make_handler(voices, synth):
                 return self.send(500, {"error": f"synthesis failed: {e}"})
             headers = [("X-TTS-Model", model)] + ([("X-TTS-Fallback", "1")] if v.fallback else [])
             self.send(200, to_wav(samples, rate), "audio/wav", headers)
+
+        def classify_emotion(self, payload):
+            text = payload.get("text") if isinstance(payload, dict) else None
+            if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT_CHARS:
+                return self.send(422, {"error": f"'text' must be a non-empty string of at most {MAX_TEXT_CHARS} characters"})
+            if encoder is None:
+                return self.send(503, {"error": "started without --emotion-dir"})
+            try:
+                return self.send(200, {"probs": encoder.classify(text)})
+            except emotion.NotInstalled as e:
+                return self.send(503, {"error": str(e)})
+            except Exception as e:
+                sys.stderr.write(f"emotion failed: {e!r}\n")
+                return self.send(500, {"error": f"emotion failed: {e}"})
 
     return Handler
 
@@ -427,6 +447,8 @@ def parse_args(argv=None):
     k.add_argument("--packs-dir", help="optional directory of language packs (subfolders with pack.json)")
     t = p.add_argument_group("--engine tinyvoca")
     t.add_argument("--tinyvoca-dir", help=f"folder with {', '.join(tinyvoca.FILES)} (required)")
+    p.add_argument("--emotion-dir", help=f"optional folder with {', '.join(emotion.FILES)} for POST /emotion "
+                                         "(loaded on first use; may be filled later)")
     a = p.parse_args(argv)
     if a.engine == "kokoro" and not (a.model and a.voices):
         p.error("--engine kokoro needs --model and --voices")
@@ -482,7 +504,8 @@ def main():
         voices, synth = load_kokoro(a)
 
     try:
-        httpd = Server(("127.0.0.1", a.port), make_handler(voices, synth))
+        encoder = emotion.Encoder(a.emotion_dir) if a.emotion_dir else None
+        httpd = Server(("127.0.0.1", a.port), make_handler(voices, synth, encoder))
     except OSError as e:
         sys.exit(f"error: cannot bind 127.0.0.1:{a.port}: {e}")
 

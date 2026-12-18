@@ -11,7 +11,9 @@ try {
     }
     & $py -c "import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 13) else 1)"
     if ($LASTEXITCODE) { throw "unsupported Python in .venv (3.10 to 3.13 needed): install 3.12 or 3.13, make it the default ('py -0' lists them), delete .venv and retry" }
-    & $py -m pip install -q -r requirements-lock.txt
+    # The lock file lists every package, so nothing is resolved on top of it. --no-deps also keeps out
+    # tokenizers' huggingface-hub dependency, which only downloads tokenizers and is never used here.
+    & $py -m pip install -q --no-deps -r requirements-lock.txt
     if ($LASTEXITCODE) { throw "pip install failed" }
 
     # --collect-all bundles package data PyInstaller cannot see as imports:

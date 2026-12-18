@@ -12,6 +12,8 @@ export interface Emotion {
   strength: number
 }
 export const NEUTRAL: Emotion = { kind: 'neutral', strength: 0 }
+/** Who reads the mood (Settings.avatarEmotion): this word list, Gemma 4 through Ollama, or the encoder in the sidecar. */
+export type Detector = 'lexicon' | 'gemma' | 'encoder'
 
 /** Word starts (so "freue", "freut" and "freuen" all match "freu") and whole words, per mood. Lower case. */
 const STEMS: Record<Mood, string[]> = {
@@ -86,4 +88,20 @@ export function analyseEmotion(text: string): Emotion {
   if (!best) return NEUTRAL
   const boost = best === 'joy' || best === 'anger' || best === 'surprise' ? excl * 0.5 : 0
   return { kind: best, strength: Math.min(1, 0.4 * score[best] + boost + (best === 'anger' || best === 'surprise' ? 0.1 : 0)) }
+}
+
+/**
+ * Starts `detect` on a sentence and returns what to show when it plays: the detector's answer if it has arrived by
+ * then, the word list's otherwise (also after a failure), so speech never waits for a detector. `wordsThink`: a
+ * neutral answer gives way to the word list's "thinking" (for a detector without that class).
+ */
+export function moodOf(raw: string, detect?: (text: string) => Promise<Emotion>, wordsThink = false): () => Emotion {
+  const words = analyseEmotion(raw)
+  if (!detect) return () => words
+  let got: Emotion | undefined
+  detect(raw).then(
+    (e) => (got = wordsThink && e.kind === 'neutral' && words.kind === 'thinking' ? words : e),
+    () => {},
+  )
+  return () => got ?? words
 }

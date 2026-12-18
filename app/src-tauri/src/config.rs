@@ -41,6 +41,8 @@ pub struct Settings {
     pub avatar_expression: u32,
     /// Intensity 0-100 of each mood on top of `avatar_expression`.
     pub avatar_moods: MoodIntensity,
+    /// What reads the mood of a spoken sentence; the word list also stands in whenever the other two cannot answer.
+    pub avatar_emotion: EmotionDetector,
     /// Avatar window position and inner size in logical px [x, y, w, h]; owned by the backend.
     pub avatar_bounds: Option<[f64; 4]>,
     /// Id of the character shown in the avatar window; None = built-in demo figure.
@@ -131,6 +133,7 @@ impl Default for Settings {
             avatar_opacity: 100,
             avatar_expression: 100,
             avatar_moods: MoodIntensity::default(),
+            avatar_emotion: EmotionDetector::Lexicon,
             avatar_bounds: None,
             avatar_active: None,
             avatar_docked: false,
@@ -147,6 +150,15 @@ impl Default for Settings {
 pub enum TtsEngine {
     Kokoro,
     Tinyvoca,
+}
+
+/// Mood detection for the avatar (one at a time). An unknown stored value falls back to the word list (see `parse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmotionDetector {
+    Lexicon,
+    Gemma,
+    Encoder,
 }
 
 // Serialises load-modify-save cycles from different commands.
@@ -406,6 +418,28 @@ mod tests {
         let s = load_from(&f);
         assert_eq!(s.avatar_expression, 40);
         assert_eq!(s.avatar_moods, MoodIntensity { surprise: 100, thinking: 0, ..MoodIntensity::default() });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn emotion_detector_defaults_and_round_trips() {
+        let d = dir("emotion");
+        let f = d.join("settings.json");
+        // A settings file from before mood detection could be chosen.
+        std::fs::write(&f, br#"{"avatarExpression":60}"#).unwrap();
+        assert_eq!(load_from(&f).avatar_emotion, EmotionDetector::Lexicon);
+        let ui = Settings { avatar_emotion: EmotionDetector::Encoder, ..Settings::default() };
+        update_at(&f, |s| from_ui(s, ui)).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains(r#""avatarEmotion": "encoder""#));
+        assert_eq!(load_from(&f).avatar_emotion, EmotionDetector::Encoder);
+        std::fs::write(&f, br#"{"avatarEmotion":"gemma"}"#).unwrap();
+        assert_eq!(load_from(&f).avatar_emotion, EmotionDetector::Gemma);
+        // Unknown or wrongly typed values fall back alone; the other fields stay.
+        std::fs::write(&f, br#"{"avatarEmotion":"gpt","avatarExpression":60}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.avatar_emotion, s.avatar_expression), (EmotionDetector::Lexicon, 60));
+        std::fs::write(&f, br#"{"avatarEmotion":3}"#).unwrap();
+        assert_eq!(load_from(&f).avatar_emotion, EmotionDetector::Lexicon);
         let _ = std::fs::remove_dir_all(&d);
     }
 

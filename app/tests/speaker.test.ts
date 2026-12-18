@@ -20,6 +20,8 @@ const fake = {
   sources: [] as FakeSource[],
   puppet: [] as string[],
   resync: [] as (() => any[])[],
+  /** Mood detector calls (detector, text) and how to settle them. */
+  classify: [] as { detector: string; text: string; resolve: (e: any) => void; reject: (e: Error) => void }[],
 }
 ;(globalThis as any).__speakerFake = fake
 
@@ -28,7 +30,8 @@ stubModules({
   './api': `const f = globalThis.__speakerFake
 export const errText = (e) => String(e?.message ?? e)
 export const api = { ttsSynthesize: (text) => new Promise((resolve, reject) =>
-  f.synth.push({ text, reject, resolve: () => resolve({ wav: new ArrayBuffer(8), fallback: false }) })) }`,
+  f.synth.push({ text, reject, resolve: () => resolve({ wav: new ArrayBuffer(8), fallback: false }) })),
+  emotionClassify: (detector, text) => new Promise((resolve, reject) => f.classify.push({ detector, text, resolve, reject })) }`,
   './avatar.svelte': `export const avatarShown = () => false
 export const onResync = (f) => globalThis.__speakerFake.resync.push(f)
 export const sendToPuppet = (ev) => globalThis.__speakerFake.puppet.push(ev)`,
@@ -69,6 +72,7 @@ function setup() {
   fake.sources.length = 0
   fake.puppet.length = 0
   fake.resync.length = 0
+  fake.classify.length = 0
   const sp = new Speaker('test')
   const log = { errors: [] as string[], speaking: [] as boolean[] }
   sp.onError = (m) => log.errors.push(m)
@@ -175,4 +179,54 @@ test('the avatar gets the mood of what is said, neutral text carries none', asyn
   assert.equal(active.length, 2)
   assert.equal(active[0].emotion.kind, 'joy')
   assert.equal(active[1].emotion, undefined)
+})
+
+/** Moods of the sentences scheduled so far, as an avatar joining now would get them. */
+const moods = () => fake.resync.at(-1)!().map((m) => m.emotion?.kind ?? 'neutral')
+
+test('the word list alone asks no detector', async () => {
+  const { sp } = setup()
+  sp.feed('I am so happy! ')
+  fake.synth[0].resolve()
+  await tick()
+  assert.equal(fake.classify.length, 0)
+  assert.deepEqual(moods(), ['joy'])
+})
+
+test('a detector answer that arrives before playback is used; a late or failed one falls back to the word list, in order', async () => {
+  const { sp, log } = setup()
+  sp.detector = 'gemma'
+  sp.feed('The printer is upstairs. I am so happy! What a lovely day. ')
+  assert.deepEqual(fake.classify.map((c) => [c.detector, c.text.trim()]), [
+    ['gemma', 'The printer is upstairs.'],
+    ['gemma', 'I am so happy!'],
+    ['gemma', 'What a lovely day.'],
+  ]) // all asked at once, in parallel with synthesis
+  fake.classify[0].resolve({ kind: 'anger', strength: 0.6 }) // answered in time
+  fake.classify[1].reject(new Error('Ollama is not running')) // failed: word list
+  fake.synth[0].resolve()
+  await tick()
+  fake.synth[1].resolve()
+  await tick()
+  fake.synth[2].resolve() // its detector has not answered yet: word list, speech does not wait
+  await tick()
+  assert.equal(fake.sources.length, 3)
+  fake.classify[2].resolve({ kind: 'sadness', strength: 0.5 }) // too late for a sentence already scheduled
+  await tick()
+  assert.deepEqual(moods(), ['anger', 'joy', 'neutral'])
+  assert.deepEqual(log.errors, [])
+})
+
+test('the encoder\'s neutral gives way to a thinking cue of the word list', async () => {
+  const { sp } = setup()
+  sp.detector = 'encoder'
+  sp.feed('Hmm, maybe we should wait? Hmm, maybe later? ')
+  fake.classify[0].resolve({ kind: 'neutral', strength: 0 })
+  fake.classify[1].resolve({ kind: 'surprise', strength: 0.5 })
+  await tick()
+  fake.synth[0].resolve()
+  await tick()
+  fake.synth[1].resolve()
+  await tick()
+  assert.deepEqual(moods(), ['thinking', 'surprise'])
 })

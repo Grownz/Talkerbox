@@ -5,7 +5,7 @@ use std::process::Command;
 use tauri::{AppHandle, Manager, Url};
 
 /// Hosts the About page links to (`src/lib/licences.ts`, `src/lib/About.svelte`); a test keeps them in sync.
-const HOSTS: &[&str] = &["github.com", "huggingface.co", "gcc.gnu.org", "docs.python.org", "alphacephei.com", "ai.google.dev"];
+const HOSTS: &[&str] = &["github.com", "huggingface.co", "gcc.gnu.org", "docs.python.org", "alphacephei.com", "ai.google.dev", "ollama.com"];
 
 fn allowed(url: &str) -> Option<Url> {
     let u = Url::parse(url).ok()?;

@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+- **Mood detection choices** on the Avatar page: besides the built-in word list, the mood of each spoken sentence can be
+  read by Gemma 4 E4B through Ollama (`gemma4:e4b`, 6.6 GB, about 7 GB of VRAM next to the chat model) or by a local
+  emotion encoder (multilingual-basic-emotions-base, Apache-2.0, about 676 MB, runs on the CPU in the speech engine).
+  One detector is active at a time; both are optional downloads with progress, cancel and (encoder) removal. A
+  sentence is classified while it is synthesised; without an answer by the time it plays, the word list decides.
+- Speech engine: `POST /emotion` endpoint and `--emotion-dir` option; the build adds the `tokenizers` package.
+
 ## [0.9.0] - 2026-12-18
 
 ### Added
