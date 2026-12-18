@@ -12,11 +12,13 @@ import {
   DOUBLE_GAP_MAX,
   DOUBLE_GAP_MIN,
   DOUBLE_P,
+  ELBOW_BEND,
+  KNEE_BEND,
   MAX_ANGLE,
   PoseGen,
   seeded,
 } from '../src/lib/poseGen.ts'
-import { REST, type Pose } from '../src/lib/rigRender.ts'
+import { REST, bendSign, type Pose } from '../src/lib/rigRender.ts'
 
 /** Runs `gen` at 60 fps from `t0` for `ms`, with loudness `level(t)`; returns every pose with its time. */
 function run(gen: PoseGen, t0: number, ms: number, level: (t: number) => number, still = false) {
@@ -151,7 +153,8 @@ test('mouth follows the loudness smoothly', () => {
 
 test('reduced motion: no sway or gestures, mouth and blink still work', () => {
   const frames = run(new PoseGen(seeded(2)), 0, 8000, () => 1, true)
-  for (const f of frames) for (const k of ['armL', 'armR', 'legL', 'legR', 'sway', 'lift'] as const) assert.equal(f.p[k], 0)
+  for (const f of frames)
+    for (const k of ['armL', 'armR', 'legL', 'legR', 'sway', 'lift', 'elbowL', 'elbowR', 'kneeL', 'kneeR'] as const) assert.equal(f.p[k], 0)
   assert.ok(frames.at(-1)!.p.mouth > 0.9)
   assert.ok(frames.some((f) => f.p.blink > 0))
 })
@@ -227,4 +230,20 @@ test('moods ease in towards the sentence mood, fade out slower, and one replaces
   let p = REST
   for (let u = 0; u < 2000; u += 16) p = still.step(u, 0.5, true, joy)
   assert.ok(p.joy > 0.7 && p.lift === 0)
+})
+
+test('elbows flex with the speech energy, each with its own rhythm; knees bend a little with the weight shift', () => {
+  const loud = run(new PoseGen(seeded(5)), 0, 8000, () => 1).slice(180)
+  const quiet = run(new PoseGen(seeded(5)), 0, 8000, () => 0).slice(180)
+  // A flex: the side's sign times a bend of 0..ELBOW_BEND (towards the body in a frontal picture).
+  const flex = (f: { p: Pose }, k: 'elbowL' | 'elbowR' | 'kneeL' | 'kneeR', role: 'armL' | 'armR' | 'legL' | 'legR') => f.p[k] * bendSign(role)
+  for (const [k, role, max] of [['elbowL', 'armL', ELBOW_BEND], ['elbowR', 'armR', ELBOW_BEND], ['kneeL', 'legL', KNEE_BEND], ['kneeR', 'legR', KNEE_BEND]] as const) {
+    const xs = loud.map((f) => flex(f, k, role))
+    assert.ok(xs.every((x) => x >= -1e-9 && x <= max + 1e-9), `${k} flexes one way, within ${max}`)
+    assert.ok(Math.max(...xs) > max * 0.5, `${k} flexes clearly`)
+    assert.ok(peak(quiet.map((f) => f.p[k])) < 1e-9, `${k} rests while silent`)
+  }
+  assert.ok(loud.every((f) => flex(f, 'elbowL', 'armL') > ELBOW_BEND * 0.1), 'elbows stay a little bent while speaking')
+  assert.notDeepEqual(loud.map((f) => flex(f, 'elbowL', 'armL').toFixed(2)), loud.map((f) => flex(f, 'elbowR', 'armR').toFixed(2)))
+  assert.ok(loud.every((f) => f.p.kneeL === 0 || f.p.kneeR === 0), 'only the unweighted knee bends')
 })

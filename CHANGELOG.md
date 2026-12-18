@@ -14,6 +14,9 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
   and a Nudge button in the preview. They lag behind the figure's sway, its breathing and the bob with the speech, and
   swing when the avatar window is dragged. Up to 16 per character.
 - The avatar breathes and bobs a little with the syllables and the energy of the speech.
+- **Elbows and knees**: "Add elbow" / "Add knee" in the part editor gives an arm or leg a joint (a draggable orange
+  marker); the limb then bends there smoothly and the hand follows the forearm. Bend sliders and the demo in the
+  preview; while speaking the elbows flex a little and the knees bend with the weight shift.
 - **Export and import of characters** (Avatar page): a `.tbavatar` file holds image, mask, parts, soft part settings and
   fill, and is imported again as a new character.
 

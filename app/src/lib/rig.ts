@@ -24,6 +24,8 @@ export interface RigPart {
   lid?: string
   /** Physics of a `soft` part; the preset values apply when absent. */
   soft?: SoftParams
+  /** Elbow (arms) or knee (legs): the limb's lower segment bends about it. Limb roles only. */
+  joint?: Point
 }
 
 export type SoftPreset = 'hair' | 'ear' | 'lash' | 'chest' | 'custom'
@@ -147,6 +149,10 @@ export function validateRig(r: Rig): string | null {
       if (p.role !== 'soft') return `Part '${p.id}': physics settings need the soft role`
       if (!SOFT_PRESETS.includes(preset) || !inImage([[stiffness, damping], [reach, 0]]) || !Number.isInteger(segments) || segments < MIN_SEGMENTS || segments > MAX_SEGMENTS)
         return `Part '${p.id}': physics values out of range`
+    }
+    if (p.joint !== undefined) {
+      if (!LIMBS.includes(p.role)) return `Part '${p.id}': only arms and legs have an elbow or knee`
+      if (!inImage([p.joint])) return `Part '${p.id}': invalid joint`
     }
   }
   const byId = new Map(r.parts.map((p) => [p.id, p]))

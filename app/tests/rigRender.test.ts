@@ -4,11 +4,13 @@ import type { Point, Rig, RigPart } from '../src/lib/rig.ts'
 import {
   REST,
   apply,
+  bendSign,
   blinkMatrix,
   defaultPivot,
   drawRig,
   featherPx,
   isIdentity,
+  jointBend,
   mouthOpenPolygon,
   mul,
   partMatrix,
@@ -198,4 +200,72 @@ test('feather width: at least 3 px, a quarter of a percent of the long side', ()
   assert.equal(featherPx(300, 200), 3)
   assert.equal(featherPx(1000, 4000), 10)
   assert.equal(featherPx(2048, 1024), 5)
+})
+
+test('a hand on a jointed arm follows the forearm; the arm itself and parts above the joint do not bend', () => {
+  // Arm from the shoulder (55, 0) down to y 50, elbow at (55, 25); hand below, a patch on the upper arm.
+  const arm = { ...part('arm-l', 'armL', box(50, 0, 60, 50), [55, 0]), joint: [55, 25] as Point }
+  const hand = part('hand-l', 'handL', box(50, 50, 60, 60), [55, 50], 'arm-l')
+  const patch = part('patch', 'custom', box(52, 5, 58, 10), [55, 8], 'arm-l')
+  const parts = [arm, hand, patch]
+  const bent = { ...REST, elbowL: 90 }
+  near(apply(partMatrix(parts, hand, bent, 1, 1), [55, 50]), [30, 25]) // the wrist swings about the elbow
+  assert.ok(isIdentity(partMatrix(parts, arm, bent, 1, 1)), 'the limb bends in its mesh, not its matrix')
+  assert.ok(isIdentity(partMatrix(parts, patch, bent, 1, 1)), 'above the joint')
+  // Bend first, then the shoulder: elbow 90 and shoulder -90 leave the upper arm pointing right, the forearm down.
+  near(apply(partMatrix(parts, hand, { ...bent, armL: -90 }, 1, 1), [55, 50]), [80, 25])
+  // Without a joint the elbow angle is ignored.
+  assert.ok(isIdentity(partMatrix([{ ...arm, joint: undefined }, hand], hand, bent, 1, 1)))
+})
+
+test('joint bend: per role, clamped, zero without a joint; flex signs per side', () => {
+  const j: Point = [0.5, 0.5]
+  const pose = { ...REST, elbowL: 30, elbowR: -40, kneeL: 500, kneeR: -5 }
+  assert.equal(jointBend({ role: 'armL', joint: j }, pose), 30)
+  assert.equal(jointBend({ role: 'armR', joint: j }, pose), -40)
+  assert.equal(jointBend({ role: 'legL', joint: j }, pose), 150)
+  assert.equal(jointBend({ role: 'legR', joint: j }, pose), -5)
+  assert.equal(jointBend({ role: 'armL' }, pose), 0)
+  assert.equal(jointBend({ role: 'handL', joint: j }, pose), 0)
+  assert.equal(bendSign('armL') * bendSign('armR'), -1)
+  assert.equal(bendSign('legL'), 1)
+  // A flex of the arm on the image's right (armL, hanging down) brings its forearm towards the middle (left).
+  const arm = { ...part('a', 'armL', box(50, 0, 60, 50), [55, 0]), joint: [55, 25] as Point }
+  const hand = part('h', 'handL', box(50, 50, 60, 60), [55, 50], 'a')
+  assert.ok(apply(partMatrix([arm, hand], hand, { ...REST, elbowL: bendSign('armL') * 30 }, 1, 1), [55, 50])[0] < 55)
+})
+
+test('a bent limb is drawn as a mesh; straight, it is one rigid sprite', () => {
+  const run = (pose: typeof REST) => {
+    const calls: [string, unknown[]][] = []
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (_, k: string) =>
+        k === 'getTransform' ? () => ({ a: 1, b: 0, c: 0, d: 1 }) : k === 'canvas' ? {} : (...a: unknown[]) => void calls.push([k, a]),
+      set: () => true,
+    })
+    const doc = (globalThis as { document?: unknown }).document
+    ;(globalThis as { document?: unknown }).document = { createElement: () => ({ getContext: () => ctx, width: 1, height: 1 }) }
+    try {
+      const rig = {
+        parts: [
+          { ...part('a', 'armL', box(0.45, 0.1, 0.55, 0.9), [0.5, 0.1]), joint: [0.5, 0.5] },
+          part('h', 'handL', box(0.45, 0.9, 0.55, 0.95), [0.5, 0.9], 'a'),
+        ],
+        mask: { points: [] },
+      } as unknown as Rig
+      drawRig(ctx as unknown as CanvasRenderingContext2D, rig, {} as CanvasImageSource, 400, 400, pose)
+    } finally {
+      ;(globalThis as { document?: unknown }).document = doc
+    }
+    return calls
+  }
+  const blits = (c: [string, unknown[]][]) => c.filter(([k, a]) => k === 'drawImage' && a.length === 9).length
+  const rest = run(REST)
+  assert.equal(blits(rest), 0, 'no mesh at rest')
+  const bent = run({ ...REST, elbowL: 60 })
+  assert.ok(blits(bent) > 50 && blits(bent) <= 400, `${blits(bent)} triangles`)
+  assert.equal(rest.filter(([k]) => k === 'drawImage').length, 1, 'the base alone')
+  const last = bent.filter(([k]) => k === 'drawImage').at(-1)!
+  assert.equal(last[1].length, 3, 'the hand is drawn as one sprite after the arm mesh')
+  assert.ok(bent.every(([, a]) => (a as unknown[]).every((v) => typeof v !== 'number' || Number.isFinite(v))), 'no NaN drawn')
 })

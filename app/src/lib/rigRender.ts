@@ -3,6 +3,7 @@
 // of the base image. With `rig.fill` the area moving parts uncover is cut out or filled in the base layer, which is
 // computed once per load (`baseLayer`); with mode `none` it keeps the original pixels.
 import { applyFill, dilate, fillPolygons, movingParts, overlayColours, rasterize } from './fillUnder.ts'
+import { MAX_BEND, limbChain, limbGeometry, limbMesh, pastJoint, type LimbGeo } from './limbMesh.ts'
 import { exprGeometry, exprMesh, exprOutline, hasMood, moodSmile, type ExprGeo } from './exprWarp.ts'
 import { resample } from './maskGeometry.ts'
 import { faceDisplace, faceMesh, faceOutline, gapPolygon, grow, lipMesh, mouthGeometry, mouthMotion, triAffine, type Mesh, type MouthGeo, type Motion } from './mouthWarp.ts'
@@ -13,6 +14,8 @@ import { DEFAULT_WARP, maskOutline, type PartRole, type Point, type Rig, type Ri
  * `sway` in degrees (positive = clockwise), `lift` the whole figure's vertical shift as a share of the image height
  * (positive = down; breathing and the speech bob). The caller moves the picture by `lift`; soft parts lag behind it.
  * `joy`, `sadness`, `anger`, `surprise` and `thinking` 0..1: how much of each mood the face shows (poseGen.ts eases them).
+ * `elbowL`, `elbowR`, `kneeL`, `kneeR`: bend in degrees of the limbs that have a joint, 0 straight, positive clockwise
+ * like the other angles; `bendSign` turns a flex (towards the body in a frontal picture) into this sign per side.
  */
 export interface Pose {
   mouth: number
@@ -29,9 +32,23 @@ export interface Pose {
   anger: number
   surprise: number
   thinking: number
+  elbowL: number
+  elbowR: number
+  kneeL: number
+  kneeR: number
 }
-export const REST: Pose = { mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0, joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 }
+export const REST: Pose = {
+  mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0, joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0,
+  elbowL: 0, elbowR: 0, kneeL: 0, kneeR: 0,
+}
 export const LIMB_ROLES = ['armL', 'armR', 'legL', 'legR'] as const
+/** The pose angle that bends each limb role at its joint. */
+export const JOINT_POSE = { armL: 'elbowL', armR: 'elbowR', legL: 'kneeL', legR: 'kneeR' } as const
+/**
+ * Sign that turns a flex into a pose angle: the limbs on the image's right (armL, legL in a frontal picture) flex
+ * towards the body clockwise (positive), those on the image's left anticlockwise.
+ */
+export const bendSign = (role: PartRole) => (role === 'armR' || role === 'legR' ? -1 : 1)
 export const DEFAULT_LID = '#d9a882'
 export const DEFAULT_MOUTH = '#3a1016'
 
@@ -84,12 +101,26 @@ export function defaultPivot(role: PartRole, polygon: Point[]): Point {
 /** The pose angle that turns a part of this role (hands only follow their parent). */
 export const poseAngle = (role: PartRole, pose: Pose) => ((LIMB_ROLES as readonly string[]).includes(role) ? pose[role as (typeof LIMB_ROLES)[number]] : 0)
 
-/** Transform of a part in image pixels (w*h): its own rotation about its pivot, then its parents'. */
+/** Bend (degrees, clamped to +-MAX_BEND) of a limb part at its joint; 0 without a joint. */
+export function jointBend(part: Pick<RigPart, 'role' | 'joint'>, pose: Pose): number {
+  const key = part.joint && (JOINT_POSE as Partial<Record<PartRole, keyof Pose>>)[part.role]
+  return key ? Math.max(-MAX_BEND, Math.min(MAX_BEND, pose[key] || 0)) : 0
+}
+
+/**
+ * Transform of a part in image pixels (w*h): its own rotation about its pivot, then its parents'. A part hanging on a
+ * limb past its joint (a hand) also turns with the limb's bend about the joint, before the limb's own rotation.
+ */
 export function partMatrix(parts: RigPart[], part: RigPart, pose: Pose, w: number, h: number): Mat {
   let m = IDENTITY
   let cur: RigPart | undefined = part
+  let child: RigPart | undefined
   for (let depth = 0; cur && depth <= parts.length; depth++) {
+    const bend = child ? jointBend(cur, pose) : 0
+    const chain = bend ? limbChain(cur, w, h) : null
+    if (chain && child && pastJoint(chain, [child.pivot[0] * w, child.pivot[1] * h])) m = mul(rotateAbout(bend, chain[1]), m)
     m = mul(rotateAbout(poseAngle(cur.role, pose), [cur.pivot[0] * w, cur.pivot[1] * h]), m)
+    child = cur
     const parent: string | undefined = cur.parent
     cur = parent === undefined ? undefined : parts.find((q) => q.id === parent)
   }
@@ -433,6 +464,15 @@ function previewTexture(rig: Rig, p: RigPart, src: CanvasImageSource, w: number,
   return t
 }
 
+// Bend meshes of jointed limbs, built once per part object (the editors build new parts on every change) and size.
+const limbCache = new WeakMap<RigPart, { w: number; h: number; geo: LimbGeo | null }>()
+function limbGeo(p: RigPart, w: number, h: number): LimbGeo | null {
+  let c = limbCache.get(p)
+  // The grid reaches as far as the feathered texture does (featheredPart: grown by featherPx, then blurred).
+  if (!c || c.w !== w || c.h !== h) limbCache.set(p, (c = { w, h, geo: limbGeometry(p, w, h, Math.ceil(featherPx(w, h) * 1.5)) }))
+  return c.geo
+}
+
 /** Textures of the soft parts alone (the editor preview has no sprites): each part's polygon within the mask. */
 export function softTextures(rig: Rig, src: CanvasImageSource, w: number, h: number): Map<string, Tex> {
   const outline = maskOutline(rig)
@@ -553,6 +593,17 @@ export function drawRig(
       continue
     }
     const m = partMatrix(rig.parts, p, pose, w, h)
+    // A limb bent at its joint: its texture follows the bent grid (straight, it is the rigid sprite below).
+    const bend = jointBend(p, pose)
+    const geo = Math.abs(bend) > 0.05 ? limbGeo(p, w, h) : null
+    if (geo) {
+      const tex = sprites?.parts.get(p.id) ?? previewTexture(rig, p, src, w, h)
+      ctx.save()
+      ctx.transform(...sway)
+      drawMesh(ctx, { img: tex.img as HTMLCanvasElement, x: tex.x, y: tex.y }, limbMesh(geo, bend, (q) => apply(m, q)))
+      ctx.restore()
+      continue
+    }
     const eye = isEye(p.role) && pose.blink > 0
     const mouth = p.role === 'mouth' && !lips ? mouthOpenPolygon(rig, pose.mouth, pose.wide) : null
     if (!eye && !mouth && isIdentity(m) && !always?.has(p.id)) continue // unmoved: the base image already shows it

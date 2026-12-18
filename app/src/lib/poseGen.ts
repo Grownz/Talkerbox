@@ -1,7 +1,7 @@
 // Pose generator for the avatar window: turns the loudness of the speech into a Pose every frame.
 // Pure apart from the injected clock values and RNG, so it is unit-tested (tests/poseGen.test.ts).
 import { MOODS, type Emotion, type Mood } from './emotion.ts'
-import { REST, type Pose } from './rigRender.ts'
+import { REST, bendSign, type Pose } from './rigRender.ts'
 
 // Blinks: lids drop fast and lift more slowly (human blinks close in ~60-80 ms and open in ~100-200 ms).
 export const BLINK_CLOSE_MS = 65
@@ -24,6 +24,9 @@ export const ARM_SWING = 22
 export const ARM_LIFT = 8
 export const LEG_SWING = 3
 export const MAX_ANGLE = 60
+/** Largest elbow flex while speaking and knee bend with the weight shift, in degrees (only limbs with a joint use them). */
+export const ELBOW_BEND = 18
+export const KNEE_BEND = 4
 /** Breathing: about 16 breaths a minute, lifting the figure by this share of its height. */
 export const BREATH_HZ = 0.27
 export const BREATH_LIFT = 0.003
@@ -150,6 +153,13 @@ export class PoseGen {
     const shift = LEG_SWING * e * this.wave(2, t)
     pose.legL = clampAngle(shift)
     pose.legR = clampAngle(shift + LEG_SWING * 0.3 * e * this.wave(3, t))
+    // Elbows flex with the energy, each with its arm's own rhythm a little behind the swing; the knee of the leg the
+    // weight shifts away from bends a little.
+    pose.elbowL = bendSign('armL') * ELBOW_BEND * e * (0.6 + 0.4 * this.wave(0, t - 400))
+    pose.elbowR = bendSign('armR') * ELBOW_BEND * e * (0.6 + 0.4 * this.wave(1, t - 400))
+    const w2 = this.wave(2, t)
+    pose.kneeL = bendSign('legL') * KNEE_BEND * e * Math.max(0, w2)
+    pose.kneeR = bendSign('legR') * KNEE_BEND * e * Math.max(0, -w2)
     pose.sway = Math.sin(t / 1000 * 0.9) * 1.2 + e * 0.8 * this.wave(3, t)
     // Breathing never stops; speech adds a quick lift with each syllable (the mouth) and a slower nod with the energy.
     pose.lift = BREATH_LIFT * Math.sin(2 * Math.PI * BREATH_HZ * (t / 1000)) - SPEECH_BOB * this.mouth + SPEECH_NOD * e * this.wave(2, t)

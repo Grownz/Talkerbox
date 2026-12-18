@@ -101,6 +101,8 @@ spoken replies:
   realistic paintings, **Face** finds both eyes, the brows and the mouth with its lips in one click (MediaPipe face landmarks,
   about 5 MB download); on cartoons the face is often not found or the eyes come out too flat, so use Pick there. A
   preview with sliders (including one per mood) and a demo animation shows the result before you save.
+  Arms and legs can get an **elbow** or **knee** (Add elbow / Add knee, then drag the orange marker): the limb bends
+  there and the hand follows the forearm.
 - **Soft parts**: mark hair, ears, lashes or a soft body as a soft part and it bends and swings like cloth or hair:
   it lags when the figure sways, breathes or bobs with the speech and when you drag the avatar window, then settles
   again. Presets (Hair, Ear, Lash, Soft body) set stiffness, damping and reach, and you can change them; the preview

@@ -93,6 +93,9 @@ pub struct Part {
     /// Physics of a `soft` part; the renderer's preset values apply when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft: Option<Soft>,
+    /// Elbow (arms) or knee (legs) of a limb part: the lower segment bends about it. Limb roles only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<Point>,
 }
 
 /// How a `soft` part bends and swings: `stiffness` (0 floppy .. 1 stiff), `damping` (0 swings long .. 1 settles at
@@ -310,6 +313,12 @@ pub fn validate(r: &Rig) -> Result<(), String> {
             if ![s.stiffness, s.damping, s.reach].iter().all(|v| (0.0..=1.0).contains(v)) || !(MIN_SEGMENTS..=MAX_SEGMENTS).contains(&s.segments) {
                 return Err(format!("Part '{}': physics values out of range", p.id));
             }
+        }
+        if let Some(j) = p.joint {
+            if !matches!(p.role, Role::ArmL | Role::ArmR | Role::LegL | Role::LegR) {
+                return Err(format!("Part '{}': only arms and legs have an elbow or knee", p.id));
+            }
+            check_points(&format!("Part '{}' joint", p.id), &[j], 1)?;
         }
     }
     // Parents must exist and must not form a loop (a chain longer than the part count is one).
@@ -786,7 +795,7 @@ mod tests {
     }
 
     fn part(id: &str, role: Role) -> Part {
-        Part { id: id.into(), role, polygon: vec![[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], pivot: [0.15, 0.15], z: 0, parent: None, label: None, lid: None, soft: None }
+        Part { id: id.into(), role, polygon: vec![[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], pivot: [0.15, 0.15], z: 0, parent: None, label: None, lid: None, soft: None, joint: None }
     }
 
     #[test]
@@ -1028,6 +1037,30 @@ mod tests {
         let json = r#"{"preset":"chest","stiffness":0.5,"damping":0.5,"reach":0.2,"segments":3}"#;
         assert_eq!(serde_json::to_string(&serde_json::from_str::<Soft>(json).unwrap()).unwrap(), json);
         assert!(serde_json::from_str::<Soft>(&json.replace("chest", "tail")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn limb_joints_are_validated() {
+        let root = tmp_root("joint");
+        let base = import_png(&root, "Anna.png", 64, 32);
+        let check = |parts: Vec<Part>| validate(&Rig { parts, ..base.clone() });
+        let with = |role: Role, j: Point| Part { joint: Some(j), ..part("l", role) };
+        for role in [Role::ArmL, Role::ArmR, Role::LegL, Role::LegR] {
+            assert!(check(vec![with(role, [0.15, 0.2])]).is_ok());
+        }
+        assert!(check(vec![with(Role::HandL, [0.15, 0.2])]).is_err());
+        assert!(check(vec![with(Role::Soft, [0.15, 0.2])]).is_err());
+        for bad in [[1.5, 0.2], [-0.1, 0.2], [f64::NAN, 0.2], [0.2, f64::INFINITY]] {
+            assert!(check(vec![with(Role::ArmL, bad)]).is_err(), "{bad:?}");
+        }
+        // A part written without the field loads unchanged and is written back without it.
+        let json = r#"{"id":"a","role":"armL","polygon":[[0.1,0.1],[0.2,0.1],[0.2,0.2]],"pivot":[0.15,0.15],"z":0}"#;
+        let p: Part = serde_json::from_str(json).unwrap();
+        assert_eq!(p.joint, None);
+        assert_eq!(serde_json::to_string(&p).unwrap(), json);
+        let jp = Part { joint: Some([0.15, 0.18]), ..p };
+        assert_eq!(serde_json::from_str::<Part>(&serde_json::to_string(&jp).unwrap()).unwrap(), jp);
         let _ = std::fs::remove_dir_all(root);
     }
 

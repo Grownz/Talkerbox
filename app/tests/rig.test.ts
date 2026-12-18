@@ -161,3 +161,11 @@ test('at most 16 soft parts', () => {
   assert.equal(validateRig(rig({ parts: many(16) })), null)
   assert.match(validateRig(rig({ parts: many(17) })) ?? '', /soft parts/)
 })
+
+test('limb joints: elbows and knees on arms and legs only, inside the image', () => {
+  for (const role of ['armL', 'armR', 'legL', 'legR'] as const)
+    assert.equal(validateRig(rig({ parts: [{ ...part('a', role), joint: [0.15, 0.2] }] })), null)
+  assert.match(validateRig(rig({ parts: [{ ...part('a', 'handL'), joint: [0.15, 0.2] }] })) ?? '', /elbow or knee/)
+  for (const bad of [[1.2, 0.5], [-0.1, 0.5], [NaN, 0.5], [0.5, Infinity]] as const)
+    assert.match(validateRig(rig({ parts: [{ ...part('a', 'armL'), joint: [...bad] }] })) ?? '', /invalid joint/, `${bad}`)
+})

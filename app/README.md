@@ -189,6 +189,18 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   steady drag; not when docked or with reduced motion). Parts that move against their neighbours (limbs, hands, soft
   parts) are cut with a faded edge 2 to 3 px wide (`featheredPart` in `rigRender.ts`) so no line or gap opens at a
   joint; the mask outline stays sharp.
+- **Elbows and knees** (`parts[].joint`, a normalised point, only on `armL`, `armR`, `legL`, `legR`; absent = rigid
+  limb as before): the pose angles `elbowL`, `elbowR`, `kneeL`, `kneeR` (degrees, clamped to +-150, positive clockwise
+  like all angles; `bendSign` maps a flex towards the body to + for the limbs on the image's right, armL/legL, and - for
+  the others) bend the lower segment about the joint. `src/lib/limbMesh.ts` turns the limb polygon into a triangle grid
+  (at most 160 cells, reaching the feathered edge) and turns every grid point about the joint by a share of the bend
+  that eases from 0 on the upper segment to 1 on the lower one across a zone about the limb's width (a single-joint
+  dual-quaternion blend, fold-free to 150 degrees), so past the zone the lower segment turns exactly like
+  `rotateAbout(bend, joint)`; `partMatrix` applies that rotation to parts hanging on the limb past the joint (the hand,
+  soft parts) before the limb's own turn. Bent limbs are drawn with `drawMesh` over the limb's feathered texture; a
+  straight one (bend below 0.05 degrees) stays the rigid sprite, so an idle figure costs nothing extra. The fill hole
+  is the rest polygon as before. `PoseGen` flexes the elbows with the speech energy (`ELBOW_BEND`, each arm with its
+  own oscillator a little behind the swing) and bends the unweighted knee with the weight shift (`KNEE_BEND`).
 - **Characters** (Avatar page, below the avatar options): "Import image…" copies a PNG, JPEG or WebP (max 20 MB and
   8192 px per side, type checked by its header bytes; JPEG photos turned by their EXIF orientation are sized upright)
   into `avatars\<id>\image.<ext>` and creates

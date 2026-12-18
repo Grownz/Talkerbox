@@ -34,7 +34,7 @@
   } from './rig'
   import { MOODS, type Mood } from './emotion'
   import { autoSplit } from './mouthWarp'
-  import { DEFAULT_LID, DEFAULT_MOUTH, LIMB_ROLES, REST, bbox, defaultPivot, drawRig, rigMouthGeo, sampleRing, softTextures, type Pose } from './rigRender'
+  import { DEFAULT_LID, DEFAULT_MOUTH, JOINT_POSE, LIMB_ROLES, REST, bbox, bendSign, defaultPivot, drawRig, rigMouthGeo, sampleRing, softTextures, type Pose } from './rigRender'
   import { SOFT_DEFAULTS, softParams } from './softBody'
   import { SoftBodies } from './softMesh'
   import { VISEMES, type Viseme } from './viseme'
@@ -49,7 +49,7 @@
 
   let { rig, onClose, onSaved }: { rig: Rig; onClose: () => void; onSaved: (r: Rig) => void } = $props()
 
-  type EPart = { id: string; role: PartRole; label: string; polygon: Point[]; closed: boolean; pivot: Point | null; parent: string; lid: string; soft: SoftParams | null }
+  type EPart = { id: string; role: PartRole; label: string; polygon: Point[]; closed: boolean; pivot: Point | null; parent: string; lid: string; soft: SoftParams | null; joint: Point | null }
   /** Extra outlines of the mouth part: the open-mouth shape and the two lips. */
   type Sub = 'interior' | 'lipUpper' | 'lipLower'
   type Subs = Record<Sub, { pts: Point[]; closed: boolean }>
@@ -87,6 +87,11 @@
   const isEye = (r: PartRole) => r === 'eyeL' || r === 'eyeR'
   const MOOD_LABEL: Record<Mood, string> = { joy: 'Joy', sadness: 'Sadness', anger: 'Anger', surprise: 'Surprise', thinking: 'Thinking' }
   const POSE_LABEL: Record<(typeof LIMB_ROLES)[number], string> = { armL: 'Left arm', armR: 'Right arm', legL: 'Left leg', legR: 'Right leg' }
+  const JOINT_LABEL: Record<(typeof LIMB_ROLES)[number], string> = { armL: 'Left elbow', armR: 'Right elbow', legL: 'Left knee', legR: 'Right knee' }
+  const isLimb = (r: PartRole): r is (typeof LIMB_ROLES)[number] => (LIMB_ROLES as readonly string[]).includes(r)
+  /** Elbow for arms, knee for legs. */
+  const jointWord = (r: PartRole) => (r.startsWith('arm') ? 'elbow' : 'knee')
+  const JOINT_COLOUR = '#f59e0b'
 
   // svelte-ignore state_referenced_locally
   let W = rig.image.width
@@ -147,6 +152,7 @@
   const hasFace = $derived(hasLips || parts.some((p) => /^(eye|brow)[LR]$/.test(p.role) && p.closed))
   const hasBrows = $derived(parts.some((p) => (p.role === 'browL' || p.role === 'browR') && p.closed))
   const limbs = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed)))
+  const jointed = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed && p.joint)))
   const key = () => JSON.stringify([parts, subs, corners, mouthColor, warp, fill.mode, fill.rect, fill.sig, !!fill.png])
   const dirty = $derived(loaded && key() !== clean)
 
@@ -167,6 +173,7 @@
       if (l && l !== roleInfo(p.role).label) r.label = l
       if (isEye(p.role) && p.lid) r.lid = p.lid
       if (p.role === 'soft' && p.soft) r.soft = p.soft
+      if (p.joint && isLimb(p.role)) r.joint = p.joint
       return r
     })
     let mouth: RigMouth | undefined = base.mouth?.states.length ? { states: base.mouth.states } : undefined
@@ -204,6 +211,8 @@
     if (!outline) return 'No mask yet: edit the mask first for a clean cut-out (parts work without one).'
     const out = parts.find((p) => p.polygon.some((q) => !pointInPolygon(q, outline)))
     if (out) return `"${nameOf(out)}" reaches outside the mask; that area is cut off in the avatar.`
+    const stray = parts.find((p) => p.joint && !pointInPolygon(p.joint, p.polygon))
+    if (stray) return `The ${jointWord(stray.role)} of "${nameOf(stray)}" lies outside the part; drag it onto the ${stray.role.startsWith('arm') ? 'arm' : 'leg'}.`
     const mouth = parts.find((p) => p.role === 'mouth')
     if (mouth && subs.interior.pts.some((q) => !pointInPolygon(q, mouth.polygon))) return 'The open mouth shape reaches outside the mouth; it is cut off there.'
     if (mouth && subs.lipUpper.closed !== subs.lipLower.closed) return 'Only one lip is outlined: the lips move once both are closed (or use Auto-split).'
@@ -223,7 +232,7 @@
           ? `Click points around ${sub ? SUB[sub].what : nameOf(sel)}; click the first point, double-click or press Enter to close. Backspace removes the last point.`
           : sub
             ? `Drag points of ${SUB[sub].what}, click an edge to insert one; right-click or Delete removes a point.`
-            : 'Drag points or the pivot crosshair (the point the part turns about); click an edge to insert a point; right-click or Delete removes one. Click another part to select it.',
+            : `Drag points or the pivot crosshair (the point the part turns about)${sel.joint ? ` or the ${jointWord(sel.role)} (orange, where it bends)` : ''}; click an edge to insert a point; right-click or Delete removes one. Click another part to select it.`,
   )
 
   let fillLoad = 0
@@ -231,7 +240,7 @@
     base = r
     parts = [...r.parts]
       .sort((a, b) => a.z - b.z)
-      .map((p) => ({ id: p.id, role: p.role, label: p.label ?? '', polygon: p.polygon, closed: true, pivot: p.pivot, parent: p.parent ?? '', lid: p.lid ?? '', soft: p.soft ?? null }))
+      .map((p) => ({ id: p.id, role: p.role, label: p.label ?? '', polygon: p.polygon, closed: true, pivot: p.pivot, parent: p.parent ?? '', lid: p.lid ?? '', soft: p.soft ?? null, joint: p.joint ?? null }))
     const one = (pts?: Point[]) => ({ pts: pts ?? [], closed: (pts?.length ?? 0) >= 3 })
     subs = { interior: one(r.mouth?.interior), lipUpper: one(r.mouth?.lipUpper), lipLower: one(r.mouth?.lipLower) }
     corners = r.mouth?.corners ?? null
@@ -339,7 +348,7 @@
     const role = newRole
     // A hand hangs on the arm of the same side when there is one.
     const arm = /^hand/.test(role) ? parts.find((p) => p.role === role.replace('hand', 'arm')) : undefined
-    const p: EPart = { id: newId(role), role, label: '', polygon: [], closed: false, pivot: null, parent: arm?.id ?? '', lid: '', soft: null }
+    const p: EPart = { id: newId(role), role, label: '', polygon: [], closed: false, pivot: null, parent: arm?.id ?? '', lid: '', soft: null, joint: null }
     parts = [...parts, p]
     select(p.id)
     preview = 'off'
@@ -367,7 +376,7 @@
     if (!polygon) return void (smart.err = 'The proposal is too small to outline; add a point or a box.')
     commit()
     const arm = /^hand/.test(role) ? parts.find((q) => q.role === role.replace('hand', 'arm')) : undefined
-    const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: arm?.id ?? '', lid: '', soft: null }
+    const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: arm?.id ?? '', lid: '', soft: null, joint: null }
     if (isEye(role)) p.lid = sample(p)
     parts = [...parts, p]
     select(p.id)
@@ -385,7 +394,7 @@
     if (parts.length + add.length > MAX_PARTS) return void (faceNote = { text: `At most ${MAX_PARTS} parts.`, at: -1 })
     commit()
     const made = add.map(([role, polygon]): EPart => {
-      const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: '', lid: '', soft: null }
+      const p: EPart = { id: newId(role), role, label: '', polygon, closed: true, pivot: defaultPivot(role, polygon), parent: '', lid: '', soft: null, joint: null }
       if (isEye(role)) p.lid = sample(p)
       return p
     })
@@ -445,6 +454,16 @@
     })
     if (preview === 'off') preview = 'checker'
   }
+  /** Puts an elbow or knee halfway from the pivot to the part's farthest point (where it bends), or removes it. */
+  function setJoint(id: string, on: boolean) {
+    commit()
+    update(id, (p) => {
+      if (!on) return { ...p, joint: null }
+      const [px, py] = pivotOf(p)
+      const far = p.polygon.reduce((a, q) => (Math.hypot((q[0] - px) * W, (q[1] - py) * H) > Math.hypot((a[0] - px) * W, (a[1] - py) * H) ? q : a), [px, py])
+      return { ...p, joint: [(px + far[0]) / 2, (py + far[1]) / 2] }
+    })
+  }
   function resetPivot(id: string) {
     commit()
     update(id, (p) => ({ ...p, pivot: defaultPivot(p.role, p.polygon) }))
@@ -488,6 +507,11 @@
         anger: moodAt('anger'),
         surprise: moodAt('surprise'),
         thinking: moodAt('thinking'),
+        // Elbows and knees (where the limb has one) flex and straighten.
+        elbowL: bendSign('armL') * (35 + 35 * Math.sin(s * 2.1)),
+        elbowR: bendSign('armR') * (35 + 35 * Math.sin(s * 2.1 + 1.2)),
+        kneeL: bendSign('legL') * (12 + 12 * Math.sin(s * 1.2)),
+        kneeR: bendSign('legR') * (12 - 12 * Math.sin(s * 1.2)),
       }
       // A push up and down every so often (a nod, a bounce) so soft parts also spring vertically.
       if (hasSoft && s - lastKick > 1.8) {
@@ -525,7 +549,7 @@
     if (!bitmap) return null
     if (bodiesFor !== draft) {
       bodiesFor = draft
-      const key = JSON.stringify([W, H, draft.parts.map((p) => [p.id, p.role, p.parent, p.pivot, p.role === 'soft' ? [p.polygon, p.soft] : 0])])
+      const key = JSON.stringify([W, H, draft.parts.map((p) => [p.id, p.role, p.parent, p.pivot, p.joint, p.role === 'soft' ? [p.polygon, p.soft] : 0])])
       if (key !== bodiesKey) {
         bodiesKey = key
         const next = new SoftBodies(draft, W, H, softTextures(draft, bitmap, W, H))
@@ -690,6 +714,21 @@
       ctx.moveTo(x + 5, y)
       ctx.arc(x, y, 5, 0, Math.PI * 2)
       outlineStroke(acc, 2)
+      // Elbow or knee: a diamond with a cross, in its own colour.
+      if (sel.joint) {
+        const [jx, jy] = toScreen(sel.joint)
+        ctx.beginPath()
+        ctx.moveTo(jx, jy - 8)
+        ctx.lineTo(jx + 8, jy)
+        ctx.lineTo(jx, jy + 8)
+        ctx.lineTo(jx - 8, jy)
+        ctx.closePath()
+        ctx.moveTo(jx - 4, jy)
+        ctx.lineTo(jx + 4, jy)
+        ctx.moveTo(jx, jy - 4)
+        ctx.lineTo(jx, jy + 4)
+        outlineStroke(JOINT_COLOUR, 2)
+      }
     }
   }
 
@@ -703,6 +742,7 @@
     | { kind: 'pan'; sx: number; sy: number; ox: number; oy: number }
     | { kind: 'point'; i: number; committed: boolean }
     | { kind: 'pivot'; committed: boolean }
+    | { kind: 'joint'; committed: boolean }
     | { kind: 'smart' }
   let drag: Drag | null = null
   const pointers = new Map<number, Point>()
@@ -743,6 +783,13 @@
     if (e.button !== 0) return
     const p = toNorm(sx, sy)
     if (sel) {
+      if (sel.closed && !sub && sel.joint) {
+        const [jx, jy] = toScreen(sel.joint)
+        if (Math.hypot(jx - sx, jy - sy) <= 10) {
+          drag = { kind: 'joint', committed: false }
+          return
+        }
+      }
       if (sel.closed && !sub) {
         const [px, py] = toScreen(pivotOf(sel))
         if (Math.hypot(px - sx, py - sy) <= 10) {
@@ -803,6 +850,7 @@
       }
       const p = toNorm(sx, sy)
       if (drag.kind === 'pivot') update(sel.id, (q) => ({ ...q, pivot: p }))
+      else if (drag.kind === 'joint') update(sel.id, (q) => ({ ...q, joint: p }))
       else setPts(editPts.with(drag.i, p))
     }
     draw()
@@ -1174,6 +1222,17 @@
                 disabled={!sel.closed}
                 onclick={() => resetPivot(sel.id)}><Icon name="target" /></button
               >
+              {#if isLimb(sel.role)}
+                <button
+                  type="button"
+                  class="sm"
+                  title={sel.joint
+                    ? `Remove the ${jointWord(sel.role)}: the ${sel.role.startsWith('arm') ? 'arm' : 'leg'} turns as one piece again`
+                    : `Add an ${jointWord(sel.role)} (orange marker) where the ${sel.role.startsWith('arm') ? 'arm' : 'leg'} bends; drag it into place`}
+                  disabled={!sel.closed}
+                  onclick={() => setJoint(sel.id, !sel.joint)}>{sel.joint ? 'Remove' : 'Add'} {jointWord(sel.role)}</button
+                >
+              {/if}
               <span class="spacer"></span>
               <button
                 type="button"
@@ -1424,6 +1483,21 @@
               <span class="label">{POSE_LABEL[r]}</span>
               <span class="range"
                 ><input type="range" min="-60" max="60" step="1" value={pose[r]} oninput={(e) => setPose(r, +e.currentTarget.value)} /><output>{Math.round(pose[r])}°</output></span
+              >
+            </label>
+          {/each}
+          {#each jointed as r (r)}
+            <label class="opt" title={`Bend the ${JOINT_LABEL[r].toLowerCase()} (degrees; positive bends towards the body in a picture from the front)`}>
+              <span class="label">{JOINT_LABEL[r]}</span>
+              <span class="range"
+                ><input
+                  type="range"
+                  min="-120"
+                  max="120"
+                  step="1"
+                  value={pose[JOINT_POSE[r]] * bendSign(r)}
+                  oninput={(e) => setPose(JOINT_POSE[r], +e.currentTarget.value * bendSign(r))}
+                /><output>{Math.round(pose[JOINT_POSE[r]] * bendSign(r))}°</output></span
               >
             </label>
           {/each}
