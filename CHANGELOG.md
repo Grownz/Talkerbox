@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
 ### Added
 - **Mood detection choices** on the Avatar page: besides the built-in word list, the mood of each spoken sentence can be
   read by Gemma 4 E4B through Ollama (`gemma4:e4b`, 6.6 GB, about 7 GB of VRAM next to the chat model) or by a local
@@ -12,6 +14,18 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
   One detector is active at a time; both are optional downloads with progress, cancel and (encoder) removal. A
   sentence is classified while it is synthesised; without an answer by the time it plays, the word list decides.
 - Speech engine: `POST /emotion` endpoint and `--emotion-dir` option; the build adds the `tokenizers` package.
+
+### Changed
+- Gemma mood requests run one at a time, are dropped for sentences that already played or after Stop, and Gemma stays
+  loaded in Ollama for 60 seconds instead of 5 minutes. The emotion encoder is unloaded from memory after a minute
+  without requests.
+- A limb's bend at an elbow or knee is limited to the largest angle at which its strip does not fold; short, wide limbs
+  bend less than 150 degrees.
+
+### Fixed
+- Less work per frame in the avatar: mesh drawing, soft part simulation and joint chains no longer allocate temporary
+  data every frame, and the editor re-cuts the texture of only the part that changed.
+- The hole under moving parts is grown in constant time instead of one pass per pixel of radius.
 
 ## [0.9.0] - 2026-12-18
 
@@ -367,7 +381,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Grownz/Talkerbox/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Grownz/Talkerbox/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/Grownz/Talkerbox/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/Grownz/Talkerbox/compare/v0.8.2...v0.8.3

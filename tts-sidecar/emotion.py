@@ -34,11 +34,21 @@ class Encoder:
         self.used = 0.0  # time.monotonic() of the last request
         self.timer = None
 
+    def _arm(self, delay):
+        self.timer = threading.Timer(delay, self._unload_if_idle)
+        self.timer.daemon = True
+        self.timer.start()
+
     def _unload_if_idle(self):
         with self.lock:
-            if self.model is not None and time.monotonic() - self.used >= self.idle_s:
-                self.model = None
-                sys.stderr.write("info: unloaded the idle emotion model\n")
+            if self.model is None:
+                return
+            left = self.idle_s - (time.monotonic() - self.used)
+            if left > 0.001:  # a timer can fire a little early, or a request came in: wait for the rest
+                self._arm(left)
+                return
+            self.model = None
+            sys.stderr.write("info: unloaded the idle emotion model\n")
 
     def _load(self):
         import onnxruntime as ort
@@ -63,9 +73,7 @@ class Encoder:
             self.used = time.monotonic()
             if self.timer is not None:
                 self.timer.cancel()
-            self.timer = threading.Timer(self.idle_s, self._unload_if_idle)
-            self.timer.daemon = True
-            self.timer.start()
+            self._arm(self.idle_s)
             paths = [self.dir / f for f in FILES]
             if not all(p.is_file() for p in paths):
                 self.model = None
