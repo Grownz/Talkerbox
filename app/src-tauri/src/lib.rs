@@ -8,6 +8,7 @@ mod featured;
 mod hf;
 mod inpaint;
 mod links;
+mod model3d;
 mod names;
 mod ollama;
 mod packs;
@@ -1467,6 +1468,8 @@ pub fn run() {
             avatar::puppet_ready,
             rig::avatar_list,
             rig::avatar_import_image,
+            rig::avatar_import_model,
+            rig::avatar_model_info,
             rig::avatar_load,
             rig::avatar_save,
             rig::avatar_rename,

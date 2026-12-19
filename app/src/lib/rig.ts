@@ -76,6 +76,9 @@ export interface Rig {
   version: number
   id: string
   name: string
+  /** `3d`: drawn from `model.vrm` (see model3d.ts); the image is its thumbnail and there are no mask, parts or fill.
+   *  Absent (2D) in files written before 3D characters. */
+  engine?: '2d' | '3d'
   /** Derived from the parts on save: full body iff arm or leg parts exist. */
   kind: RigKind
   image: { file: string; width: number; height: number }

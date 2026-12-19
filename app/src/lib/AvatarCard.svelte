@@ -27,6 +27,7 @@
   import { Job } from './job.svelte'
   import JobStatus from './JobStatus.svelte'
   import MaskEditor from './MaskEditor.svelte'
+  import { licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
 
@@ -34,6 +35,9 @@
 
   let characters = $state<Rig[]>([])
   let thumbs = $state<Record<string, string>>({})
+  // Manifests of the 3D characters (licence and statistics), and the one whose licence panel is open.
+  let models = $state<Record<string, ModelManifest>>({})
+  let infoOpen = $state<string | null>(null)
   let importing = $state(false)
   let editing = $state<Rig | null>(null)
   let editingParts = $state<Rig | null>(null)
@@ -43,6 +47,9 @@
     const o = maskOutline(c)
     return o ? `polygon(${o.map(([x, y]) => `${(x * 100).toFixed(2)}% ${(y * 100).toFixed(2)}%`).join(',')})` : undefined
   }
+
+  const facts3d = (m: ModelManifest | undefined) =>
+    m ? `VRM ${m.specVersion} · ${formatBytes(m.bytes)} · ${m.stats.triangles.toLocaleString('en')} triangles` : 'VRM model'
 
   const facts = (c: Rig) =>
     `${c.image.width} x ${c.image.height} px · ${maskOutline(c) ? 'Cut out' : 'No mask'} · ${
@@ -63,6 +70,9 @@
     try {
       const list = await api.avatarList()
       if (token === refreshing) characters = list
+      const infos: Record<string, ModelManifest> = {}
+      for (const c of list) if (c.engine === '3d') await api.avatarModelInfo(c.id).then((m) => (infos[c.id] = m), (e) => onError(`${c.name}: ${errText(e)}`))
+      if (token === refreshing) models = infos
       for (const c of list) next[c.id] = old[c.id] ?? URL.createObjectURL(await api.avatarImage(c))
       if (token !== refreshing) throw null // a newer refresh (or unmount) owns the thumbnails
       for (const [id, url] of Object.entries(old)) if (!next[id]) URL.revokeObjectURL(url)
@@ -160,7 +170,7 @@
     try {
       for (const { path, kind } of files) {
         try {
-          const rig = await (kind === 'image' ? api.avatarImportImage(path) : api.avatarImportPackage(path))
+          const rig = await (kind === 'image' ? api.avatarImportImage(path) : kind === 'model' ? api.avatarImportModel(path) : api.avatarImportPackage(path))
           await refresh()
           settings.avatarActive = rig.id
         } catch (e) {
@@ -175,6 +185,11 @@
   async function importImage() {
     const path = await open({ title: 'Choose a character image', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
     if (typeof path === 'string') await addFiles([{ path, kind: 'image' }])
+  }
+
+  async function importModel() {
+    const path = await open({ title: 'Choose a 3D model', filters: [{ name: 'VRM models', extensions: ['vrm'] }] })
+    if (typeof path === 'string') await addFiles([{ path, kind: 'model' }])
   }
 
   const PACKAGE = [{ name: 'Talkerbox character', extensions: ['tbavatar'] }]
@@ -196,7 +211,7 @@
         dropOver = false
         if (!overCard(p.position) || importing) return
         const { files, skipped } = sortDrop(p.paths)
-        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images or .tbavatar files): ${skipped.join(', ')}`)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm models or .tbavatar files): ${skipped.join(', ')}`)
         if (files.length) void addFiles(files)
       }
     })
@@ -204,10 +219,20 @@
     return () => void un.then((f) => f()).catch(() => {})
   })
   async function exportCharacter(c: Rig) {
+    // A 3D model whose licence does not clearly allow sharing it is only exported after the user said yes.
+    let acknowledged = false
+    if (c.engine === '3d') {
+      const m = models[c.id] ?? (await api.avatarModelInfo(c.id).catch((e) => void onError(`Export failed: ${errText(e)}`)))
+      if (!m) return
+      if (needsRightsConfirm(m.meta)) {
+        acknowledged = await ask(rightsQuestion(c.name, m.meta), { title: 'Model licence', kind: 'warning', okLabel: 'Yes, export', cancelLabel: 'No' })
+        if (!acknowledged) return
+      }
+    }
     const path = await save({ title: `Export ${c.name}`, defaultPath: `${c.name}.tbavatar`, filters: PACKAGE })
     if (!path) return
     try {
-      await api.avatarExport(c.id, path)
+      await api.avatarExport(c.id, path, acknowledged)
     } catch (e) {
       onError(`Export failed: ${errText(e)}`)
     }
@@ -270,7 +295,7 @@
   }
 
   async function remove(c: Rig) {
-    if (!(await ask(`Delete the character "${c.name}" and its copied image? This cannot be undone.`, { title: 'Delete character', kind: 'warning' })))
+    if (!(await ask(`Delete the character "${c.name}" and its copied ${c.engine === '3d' ? 'model' : 'image'}? This cannot be undone.`, { title: 'Delete character', kind: 'warning' })))
       return
     try {
       await api.avatarDelete(c.id)
@@ -444,6 +469,14 @@
         disabled={importing}
         onclick={importPackage}
       />
+      <Btn
+        icon="cube"
+        label="Import 3D model…"
+        short="3D…"
+        title="Add a character from a VRM model (.vrm, VRM 0.x or 1.0, max 200 MB; compressed models are not supported). The file is copied into the app data folder and its licence is shown. 3D rendering comes later: until then the avatar window shows the demo figure."
+        disabled={importing}
+        onclick={importModel}
+      />
     </div>
   </div>
   <div class="list" role="radiogroup" aria-labelledby="chars-h">
@@ -473,16 +506,34 @@
             onchange={(e) => rename(c, e.currentTarget)}
             onkeydown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
-          <span class="s"
-            ><span
-              class="badge"
-              title={c.kind === 'fullbody'
-                ? 'Full body: has arm or leg parts, which gesture while it speaks'
-                : 'Portrait: no arm or leg parts (add some with Edit parts for a full-body figure)'}>{c.kind === 'fullbody' ? 'Full body' : 'Portrait'}</span
+          {#if c.engine === '3d'}
+            <span class="s"
+              ><span class="badge" title="3D model (VRM). 3D rendering is not available yet: the avatar window shows the demo figure.">3D</span>
+              <span title={facts3d(models[c.id])}>{facts3d(models[c.id])}</span></span
             >
-            <span title={facts(c)}>{facts(c)}</span></span
-          >
+          {:else}
+            <span class="s"
+              ><span
+                class="badge"
+                title={c.kind === 'fullbody'
+                  ? 'Full body: has arm or leg parts, which gesture while it speaks'
+                  : 'Portrait: no arm or leg parts (add some with Edit parts for a full-body figure)'}>{c.kind === 'fullbody' ? 'Full body' : 'Portrait'}</span
+              >
+              <span title={facts(c)}>{facts(c)}</span></span
+            >
+          {/if}
         </span>
+        {#if c.engine === '3d'}
+          <Btn
+            icon="info"
+            label="Licence"
+            class="sm"
+            title={`Show who made ${c.name} and what its licence allows`}
+            aria-expanded={infoOpen === c.id}
+            disabled={!models[c.id]}
+            onclick={() => (infoOpen = infoOpen === c.id ? null : c.id)}
+          />
+        {:else}
         <div class="fit" use:fit>
           <Btn
             icon="scissors"
@@ -503,10 +554,13 @@
             onclick={() => (editingParts = c)}
           />
         </div>
+        {/if}
         <button
           type="button"
           class="icon-only ghost"
-          title={`Export ${c.name} with its image, mask, parts and fill to a .tbavatar file`}
+          title={c.engine === '3d'
+            ? `Export ${c.name} with its 3D model to a .tbavatar file (asks first if its licence does not clearly allow sharing it)`
+            : `Export ${c.name} with its image, mask, parts and fill to a .tbavatar file`}
           aria-label={`Export ${c.name}`}
           onclick={() => exportCharacter(c)}><Icon name="arrow-up" /></button
         >
@@ -518,13 +572,34 @@
           onclick={() => remove(c)}><Icon name="trash" /></button
         >
       </div>
+      {#if infoOpen === c.id && models[c.id]}
+        {@const m = models[c.id].meta}
+        <div class="lic">
+          <dl>
+            <dt>Name</dt><dd>{m.name ?? 'Not stated'}{m.version ? ` (version ${m.version})` : ''}</dd>
+            <dt>Author</dt><dd>{m.authors.join(', ') || 'Not stated'}</dd>
+            {#if m.copyrightInformation}<dt>Copyright</dt><dd>{m.copyrightInformation}</dd>{/if}
+            {#if m.contactInformation}<dt>Contact</dt><dd>{m.contactInformation}</dd>{/if}
+            {#if m.references.length}<dt>Based on</dt><dd>{m.references.join(', ')}</dd>{/if}
+            {#if m.licenseName}<dt>Licence</dt><dd>{m.licenseName}</dd>{/if}
+            {#if m.licenseUrl}<dt>Licence link</dt><dd class="url">{m.licenseUrl}</dd>{/if}
+            {#if m.otherLicenseUrl}<dt>Other licence</dt><dd class="url">{m.otherLicenseUrl}</dd>{/if}
+            {#if m.otherPermissionUrl}<dt>Other permissions</dt><dd class="url">{m.otherPermissionUrl}</dd>{/if}
+            {#each licenceRows(m) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
+            <dt>File</dt><dd>{models[c.id].originalName}</dd>
+          </dl>
+          {#each licenceWarnings(m) as w (w)}<p class="warn"><Icon name="alert" />{w}</p>{/each}
+          <p class="help">Links are shown as text; copy one into your browser to read the licence.</p>
+        </div>
+      {/if}
     {/each}
   </div>
   <p class="help">
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
-    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images or .tbavatar files on
-    this card to add them as characters.
+    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm models or .tbavatar
+    files on this card to add them as characters. 3D models (VRM) are stored with their licence; they cannot be shown
+    in 3D yet, so the avatar window uses the demo figure for them.
   </p>
 </div>
 
@@ -634,6 +709,42 @@
     max-width: 100%;
     max-height: 100%;
     display: block;
+  }
+  .lic {
+    padding: 4px 8px 8px 34px;
+    display: grid;
+    gap: 6px;
+  }
+  .lic dl {
+    margin: 0;
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 2px 12px;
+    font-size: var(--fs-sm);
+  }
+  .lic dt {
+    color: var(--text-2);
+  }
+  .lic dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .lic .url {
+    user-select: text;
+  }
+  .lic .warn {
+    margin: 0;
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    font-size: var(--fs-sm);
+  }
+  .lic .warn :global(.i) {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--busy);
   }
   .cname {
     font-weight: 600;

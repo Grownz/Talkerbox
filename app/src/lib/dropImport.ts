@@ -1,6 +1,6 @@
 // Files dropped on the Characters card: what each one is, and whether the drop landed on the card.
 
-export type DropKind = 'image' | 'package'
+export type DropKind = 'image' | 'package' | 'model'
 
 const IMAGES = ['png', 'jpg', 'jpeg', 'webp']
 
@@ -9,7 +9,7 @@ export function dropKind(path: string): DropKind | null {
   const name = path.split(/[\\/]/).pop() ?? ''
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
-  return ext === 'tbavatar' ? 'package' : IMAGES.includes(ext) ? 'image' : null
+  return ext === 'tbavatar' ? 'package' : ext === 'vrm' ? 'model' : IMAGES.includes(ext) ? 'image' : null
 }
 
 /** Splits a drop into the importable files (in drop order) and the names of the rest. */

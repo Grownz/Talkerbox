@@ -211,10 +211,42 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   window shows (`avatarActive`; the demo figure is the fallback). The export button of a character writes a `.tbavatar`
   file (a zip with `rig.json`, the image and `fill.png` when the rig references one; `avatar_export`) and "Import
   character…" reads one as a new character (`avatar_import_package`): only those three names are read, each at most its
-  size limit, the rig is validated, the image must match the rig's size and type, and the id is generated again. Without a mask the avatar window shows the whole
+  size limit, the rig is validated, the image must match the rig's size and type, and the id is generated again.
+  A 3D character's package also has `model3d.json` and `model.vrm` (stored uncompressed); on import the model is
+  checked like a fresh import and the manifest is made again from it (only `originalName` is taken from the package).
+  Packages up to `MAX_PACKAGE_3D_BYTES` (200 MB model + manifest + image + rig + 64 KB) are opened; a 2D rig keeps the
+  old limit. `rig.json` stays `version: 1`: older Talkerbox versions ignore `engine` and refuse packages over their
+  40 MB limit. `avatar_export` takes `acknowledgedRights`: for a 3D model whose `allowRedistribution` is not `yes` it
+  refuses to export without it, and the UI asks first (Yes/No dialog with author and licence). Without a mask the avatar window shows the whole
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
+- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`,
+  `avatar_import_model`) reads the file in Rust by path and checks it before anything is stored: GLB header (`glTF`,
+  version 2, declared length = file length), every chunk inside the file, the JSON chunk first and at most
+  `MAX_JSON_BYTES` (16 MB), `asset.version` 2.x, the `VRMC_vrm` (1.0) or legacy `VRM` (0.x) extension, no
+  `extensionsRequired` entry for Draco, Meshopt or KTX2/Basis (they need a WebAssembly decoder, which the CSP does not
+  allow; WebP is fine), one buffer and no `uri` on buffers or images (only the GLB's own BIN chunk), every buffer view
+  inside the buffer, and the caps `MAX_MODEL_BYTES` 200 MB, `MAX_NODES` 10,000, `MAX_MESHES` 2,000,
+  `MAX_MATERIALS` 1,000, `MAX_TEXTURES` 1,000, `MAX_IMAGES` 1,000, `MAX_EMBEDDED_IMAGE_BYTES` 64 MB per image,
+  `MAX_TRIANGLES` 1,000,000 (index count / 3, strips and fans count - 2) and `MAX_JOINTS` 1,024 per skin. Nothing in
+  the model is decoded or run. The character folder then holds `model.vrm` (the original bytes), `model3d.json`
+  (manifest `version: 1`: `format` (`vrm`; GLB, FBX and MMD are planned as further values), `file`,
+  `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
+  `meta`) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
+  the image checks) or a 1 x 1 placeholder PNG. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
+  2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
+  texts (`name`, `version`, `authors`, `copyrightInformation`, `contactInformation`, `references`, `licenseUrl`,
+  `otherLicenseUrl`, and for 0.x `licenseName`, `otherPermissionUrl`; cut to 2,000 characters) and the permissions
+  `avatarPermission`, `commercialUsage`, `creditNotation`, `modification` and `allowRedistribution` /
+  `allowExcessively…` / `allowAntisocialOrHateUsage` / `allowPoliticalOrReligiousUsage` (`yes`, `no` or `unknown`
+  when missing or unrecognised). VRM 0.x values are mapped (`allowedUserName`, `…UssageName`; a Creative Commons
+  `licenseName` sets redistribution, credit and modification, `Redistribution_Prohibited` forbids redistribution,
+  `Other` leaves them unknown). `avatar_model_info` returns the manifest; the Characters card shows a 3D badge and a
+  Licence panel (links as plain text, `open_link` only opens allow-listed hosts) with warnings (no author, no licence,
+  credit required, sharing not allowed or not stated). The mask, part and fill editors are not offered for 3D
+  characters, and until the renderer exists the avatar window and the docked view show the demo figure with the
+  notice "3D rendering is not available yet".
 - **Mask editor** ("Edit mask" on a character, `src/lib/MaskEditor.svelte`, geometry in `src/lib/maskGeometry.ts`):
   outline the figure so the avatar window shows a cut-out (it renders the image clipped to the outline, which makes
   green-screen and transparent mode useful). Tools: **Polygon** (click to add points; click the first point,
@@ -472,7 +504,7 @@ Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%
 removable on the Avatar page), `inpaint\` (the LaMa model for the AI fill, about 93 MB; removable in the part editor),
 `face\` (the two MediaPipe face models, about 5 MB; removable in the part editor),
 `emotion\multilingual-basic-emotions-base\` (the mood encoder, about 676 MB; removable on the Avatar page),
-`avatars\` (each character's `rig.json`, image and optional `fill.png`) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
+`avatars\` (each character's `rig.json`, image and optional `fill.png`; 3D characters `model.vrm` and `model3d.json`) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
 
 ## Prerequisites, development and release build
 
@@ -692,7 +724,7 @@ default pivots already cover limbs in every art style.
 
 - All HTTP (Ollama, sidecar, downloads) runs in Rust. The webview's CSP allows only `'self'` and Tauri IPC.
 - Window permissions: see below. No shell or filesystem plugin permissions are granted to any webview. Processes are spawned only by fixed Rust commands. Character files are only read and written under `avatars\<id>`
-  with ids checked in Rust; the image path from the open dialog is only read and copied.
+  with ids checked in Rust; the image or model path from the open dialog or a drop is only read and copied.
 - Download URLs must be http(s). Local file names are sanitised to `[A-Za-z0-9._-]`.
 - `open_link` hands only https URLs to an allow-listed host to `explorer` (one argument, no shell); `open_notices`
   opens a fixed file in the resource dir. The webview never passes a program or a file path.
@@ -744,7 +776,8 @@ src-tauri/src/
   tinyvoca.rs        Kartoffel TinyVoca files: pinned URLs, sizes, SHA-256, sidecar arguments (unit-tested)
   stt.rs             speech input: mic capture, resampling, Vosk, idle timer, model zip install (unit-tested)
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
-  rig.rs             avatar characters: rig.json model, validation, image import (unit-tested)
+  rig.rs             avatar characters: rig.json model, validation, image and 3D model import, .tbavatar (unit-tested)
+  model3d.rs         VRM import checks (GLB structure, caps), licence data, model3d.json (unit-tested)
   sam.rs             smart select: pinned downloads, ONNX Runtime + MobileSAM encoder/decoder (unit-tested)
   inpaint.rs         AI fill under moved parts: LaMa download and one-shot inference (unit-tested)
   config.rs          settings.json

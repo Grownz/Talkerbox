@@ -1,5 +1,5 @@
 //! Avatar characters: rig data model (`avatars/<id>/rig.json` + `image.<ext>` in the app data dir),
-//! validation, image import and the Tauri commands. Ids are always generated here; paths never come from the UI.
+//! validation, image and 3D model import (`model3d.rs`) and the Tauri commands. Ids are always generated here; paths never come from the UI.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,23 @@ pub type Point = [f64; 2];
 pub enum Kind {
     Portrait,
     Fullbody,
+}
+
+/// How a character is drawn: `2d` from its image and parts, `3d` from `model.vrm` (the image is then the model's
+/// thumbnail or a placeholder, and there are no mask, parts, mouth or fill). Absent in files written before 3D.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Engine {
+    #[default]
+    #[serde(rename = "2d")]
+    Flat,
+    #[serde(rename = "3d")]
+    Model,
+}
+
+impl Engine {
+    fn is_flat(&self) -> bool {
+        *self == Engine::Flat
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -184,6 +201,8 @@ pub struct Rig {
     pub version: u32,
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Engine::is_flat")]
+    pub engine: Engine,
     /// Derived from the parts on save (full body iff arms or legs exist); stored for the UI.
     pub kind: Kind,
     pub image: Image,
@@ -367,6 +386,9 @@ pub fn validate(r: &Rig) -> Result<(), String> {
     if let Some(f) = &r.fill {
         check_fill(f)?;
     }
+    if r.engine == Engine::Model && (!r.mask.points.is_empty() || r.mask.smoothed.is_some() || !r.parts.is_empty() || r.mouth.is_some() || r.fill.is_some()) {
+        return Err("A 3D character has no mask, parts, mouth or fill".into());
+    }
     Ok(())
 }
 
@@ -520,8 +542,9 @@ pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
     let now = now_ms();
     let rig = Rig {
         version: VERSION,
-        id: id.clone(),
+        id,
         name,
+        engine: Engine::Flat,
         kind: Kind::Portrait,
         image: Image { file: format!("image.{ext}"), width, height },
         mask: Mask::default(),
@@ -531,18 +554,80 @@ pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
         created_at: now,
         updated_at: now,
     };
-    let tmp = root.join(format!(".import-{id}"));
+    store_new(root, &rig, &[(&rig.image.file, &bytes)])?;
+    Ok(rig)
+}
+
+/// Writes a new character folder: filled under a temporary name (not a valid id, so `list` ignores it) and renamed
+/// at the end, so a failed import leaves nothing behind.
+fn store_new(root: &Path, rig: &Rig, files: &[(&str, &[u8])]) -> Result<(), String> {
+    let tmp = root.join(format!(".import-{}", rig.id));
     let _ = std::fs::remove_dir_all(&tmp);
     let result = (|| {
         std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::write(tmp.join(&rig.image.file), &bytes).map_err(|e| format!("Cannot copy the image: {e}"))?;
-        write_rig(&tmp, &rig)?;
-        std::fs::rename(&tmp, root.join(&id)).map_err(|e| format!("Cannot store the character: {e}"))
+        for (name, bytes) in files {
+            std::fs::write(tmp.join(name), bytes).map_err(|e| format!("Cannot copy {name}: {e}"))?;
+        }
+        write_rig(&tmp, rig)?;
+        std::fs::rename(&tmp, root.join(&rig.id)).map_err(|e| format!("Cannot store the character: {e}"))
     })();
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&tmp);
     }
-    result.map(|_| rig)
+    result
+}
+
+/// A 3D character's rig: no parts, the model's thumbnail (or a placeholder) as its image.
+fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, Vec<u8>), String> {
+    let image = thumbnail.map_or_else(|| crate::model3d::PLACEHOLDER_PNG.to_vec(), <[u8]>::to_vec);
+    let (ext, width, height) = sniff_image(&image)?;
+    let rig = Rig {
+        version: VERSION,
+        id: String::new(),
+        name,
+        engine: Engine::Model,
+        kind: Kind::Portrait,
+        image: Image { file: format!("image.{ext}"), width, height },
+        mask: Mask::default(),
+        parts: Vec::new(),
+        mouth: None,
+        fill: None,
+        created_at: now,
+        updated_at: now,
+    };
+    Ok((rig, image))
+}
+
+/// Copies a VRM model into a new 3D character (`model.vrm`, `model3d.json`, the thumbnail as the image). The model
+/// is checked by `model3d::parse` first; its name is the model's own name, else the file name.
+pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
+    use crate::model3d;
+    let len = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len();
+    if len > model3d::MAX_MODEL_BYTES {
+        return Err(format!("The model is larger than {} MB", model3d::MAX_MODEL_BYTES / 1024 / 1024));
+    }
+    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let file_name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let parsed = model3d::parse(&bytes, &file_name)?;
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = [parsed.manifest.meta.name.clone().unwrap_or_default(), stem]
+        .iter()
+        .find_map(|n| clean_name(&n.chars().take(MAX_NAME_CHARS).collect::<String>()).ok())
+        .unwrap_or_else(|| "Character".into());
+    let (mut rig, image) = model_rig(name, parsed.thumbnail, now_ms())?;
+    std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    rig.id = crate::packs::unique_id(&rig.name, |c| root.join(c).exists());
+    let manifest = serde_json::to_vec_pretty(&parsed.manifest).map_err(|e| e.to_string())?;
+    store_new(root, &rig, &[(&rig.image.file, &image), (model3d::MANIFEST_FILE, &manifest), (model3d::MODEL_FILE, &bytes)])?;
+    Ok(rig)
+}
+
+/// Licence data and statistics of a 3D character.
+pub fn model_info(root: &Path, id: &str) -> Result<crate::model3d::Manifest, String> {
+    if load(root, id)?.engine != Engine::Model {
+        return Err("This character has no 3D model".into());
+    }
+    crate::model3d::read_manifest(&root.join(id))
 }
 
 /// Saves edits to an existing character. Id, image and creation time always come from the stored rig;
@@ -551,6 +636,7 @@ pub fn save(root: &Path, mut rig: Rig) -> Result<Rig, String> {
     let old = load(root, &rig.id)?;
     rig.name = clean_name(&rig.name)?;
     rig.image = old.image;
+    rig.engine = old.engine;
     rig.created_at = old.created_at;
     rig.updated_at = now_ms().max(old.updated_at);
     rig.kind = derive_kind(&rig.parts);
@@ -608,15 +694,24 @@ pub fn image(root: &Path, id: &str) -> Result<Vec<u8>, String> {
 
 // ---------- export and import of a whole character ----------
 
-/// An exported character (`.tbavatar`) is a zip with `rig.json`, the image and, with an AI fill, `fill.png`.
-/// Larger packages are refused before they are opened: two images, the rig and a little zip overhead.
+/// An exported character (`.tbavatar`) is a zip with `rig.json`, the image and, with an AI fill, `fill.png`; a 3D
+/// character has `model3d.json` and `model.vrm` instead of the fill. Larger packages are refused before they are
+/// opened: two images, the rig and a little zip overhead, or for 3D the model, its manifest, the image and the rig.
 const MAX_PACKAGE_BYTES: u64 = 2 * MAX_IMAGE_BYTES + MAX_RIG_BYTES + 64 * 1024;
+const MAX_PACKAGE_3D_BYTES: u64 = crate::model3d::MAX_MODEL_BYTES + crate::model3d::MAX_MANIFEST_BYTES + MAX_IMAGE_BYTES + MAX_RIG_BYTES + 64 * 1024;
 
-/// The character `id` as a package: rig, image and AI fill in one zip.
-pub fn export_bytes(root: &Path, id: &str) -> Result<Vec<u8>, String> {
+/// Returned by `export_bytes` when a 3D model's licence does not clearly allow redistribution and the user has not
+/// confirmed the export; the UI shows the licence and asks before it exports with `acknowledged_rights`.
+pub const RIGHTS_NOT_CONFIRMED: &str = "The model's licence does not allow redistribution, or does not say; confirm the licence to export it";
+
+/// The character `id` as a package: rig, image and AI fill (2D) or model and manifest (3D) in one zip.
+pub fn export_bytes(root: &Path, id: &str, acknowledged_rights: bool) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let rig = load(root, id)?;
     let dir = root.join(id);
+    if rig.engine == Engine::Model && crate::model3d::read_manifest(&dir)?.meta.allow_redistribution != crate::model3d::Allow::Yes && !acknowledged_rights {
+        return Err(RIGHTS_NOT_CONFIRMED.into());
+    }
     let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("Cannot read {name}: {e}"));
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -627,6 +722,10 @@ pub fn export_bytes(root: &Path, id: &str) -> Result<Vec<u8>, String> {
     add(&rig.image.file, &read(&rig.image.file)?, stored)?;
     if rig.fill.as_ref().is_some_and(|f| f.image.is_some()) {
         add(FILL_FILE, &read(FILL_FILE)?, stored)?;
+    }
+    if rig.engine == Engine::Model {
+        add(crate::model3d::MANIFEST_FILE, &read(crate::model3d::MANIFEST_FILE)?, packed)?;
+        add(crate::model3d::MODEL_FILE, &read(crate::model3d::MODEL_FILE)?, stored)?;
     }
     Ok(z.finish().map_err(|e| format!("Cannot pack the character: {e}"))?.into_inner())
 }
@@ -651,13 +750,17 @@ fn package_entry<R: std::io::Read + std::io::Seek>(z: &mut zip::ZipArchive<R>, n
 /// under a temporary name and renamed at the end.
 pub fn import_package(root: &Path, src: &Path) -> Result<Rig, String> {
     let len = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len();
-    if len > MAX_PACKAGE_BYTES {
-        return Err("The file is too large for a character".into());
+    let too_large = || "The file is too large for a character".to_string();
+    if len > MAX_PACKAGE_3D_BYTES {
+        return Err(too_large());
     }
     let f = std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let mut z = zip::ZipArchive::new(f).map_err(|_| "The file is not a Talkerbox character".to_string())?;
     let mut rig: Rig = serde_json::from_slice(&package_entry(&mut z, RIG_FILE, MAX_RIG_BYTES)?).map_err(|e| format!("rig.json is invalid: {e}"))?;
     validate(&rig)?;
+    if rig.engine == Engine::Flat && len > MAX_PACKAGE_BYTES {
+        return Err(too_large());
+    }
     let image = package_entry(&mut z, &rig.image.file, MAX_IMAGE_BYTES)?;
     let (ext, width, height) = sniff_image(&image)?;
     if rig.image.file != format!("image.{ext}") || (rig.image.width, rig.image.height) != (width, height) {
@@ -672,24 +775,31 @@ pub fn import_package(root: &Path, src: &Path) -> Result<Rig, String> {
     } else {
         None
     };
+    // A 3D model is checked like a fresh import; its manifest is made again from the model, only the original file
+    // name is taken from the packaged one.
+    let model = if rig.engine == Engine::Model {
+        use crate::model3d;
+        let packaged = package_entry(&mut z, model3d::MANIFEST_FILE, model3d::MAX_MANIFEST_BYTES)?;
+        let original = serde_json::from_slice::<model3d::Manifest>(&packaged).map(|m| m.original_name).unwrap_or_else(|_| model3d::MODEL_FILE.into());
+        let bytes = package_entry(&mut z, model3d::MODEL_FILE, model3d::MAX_MODEL_BYTES)?;
+        let manifest = serde_json::to_vec_pretty(&model3d::parse(&bytes, &original)?.manifest).map_err(|e| e.to_string())?;
+        Some((manifest, bytes))
+    } else {
+        None
+    };
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     rig.id = crate::packs::unique_id(&rig.name, |c| root.join(c).exists());
     rig.updated_at = now_ms();
-    let tmp = root.join(format!(".import-{}", rig.id));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let result = (|| {
-        std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::write(tmp.join(&rig.image.file), &image).map_err(|e| format!("Cannot copy the image: {e}"))?;
-        if let Some(b) = &fill {
-            std::fs::write(tmp.join(FILL_FILE), b).map_err(|e| format!("Cannot copy the fill image: {e}"))?;
-        }
-        write_rig(&tmp, &rig)?;
-        std::fs::rename(&tmp, root.join(&rig.id)).map_err(|e| format!("Cannot store the character: {e}"))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
+    let mut files: Vec<(&str, &[u8])> = vec![(&rig.image.file, &image)];
+    if let Some(b) = &fill {
+        files.push((FILL_FILE, b));
     }
-    result.map(|_| rig)
+    if let Some((manifest, bytes)) = &model {
+        files.push((crate::model3d::MANIFEST_FILE, manifest));
+        files.push((crate::model3d::MODEL_FILE, bytes));
+    }
+    store_new(root, &rig, &files)?;
+    Ok(rig)
 }
 
 // ---------- commands ----------
@@ -708,6 +818,19 @@ pub fn avatar_list(app: AppHandle) -> Result<Vec<Rig>, String> {
 pub async fn avatar_import_image(app: AppHandle, path: String) -> Result<Rig, String> {
     let root = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || import(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+/// `path` is the model the user picked or dropped; only its bytes are used (checked by `model3d::parse`).
+#[tauri::command]
+pub async fn avatar_import_model(app: AppHandle, path: String) -> Result<Rig, String> {
+    let root = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || import_model(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
+}
+
+/// Licence data and statistics of a 3D character (`model3d.json`).
+#[tauri::command(async)]
+pub fn avatar_model_info(app: AppHandle, id: String) -> Result<crate::model3d::Manifest, String> {
+    model_info(&root(&app)?, &id)
 }
 
 #[tauri::command(async)]
@@ -730,11 +853,14 @@ pub fn avatar_delete(app: AppHandle, id: String) -> Result<(), String> {
     delete(&root(&app)?, &id)
 }
 
-/// Writes the character as a package to `path` (picked in the save dialog).
+/// Writes the character as a package to `path` (picked in the save dialog). `acknowledged_rights`: the user confirmed
+/// the licence of a 3D model that does not clearly allow redistribution (see `RIGHTS_NOT_CONFIRMED`).
 #[tauri::command]
-pub async fn avatar_export(app: AppHandle, id: String, path: String) -> Result<(), String> {
+pub async fn avatar_export(app: AppHandle, id: String, path: String, acknowledged_rights: bool) -> Result<(), String> {
     let root = root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || crate::config::write_atomic(Path::new(&path), &export_bytes(&root, &id)?)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || crate::config::write_atomic(Path::new(&path), &export_bytes(&root, &id, acknowledged_rights)?))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Adds the character in the package at `path` (picked in the open dialog) as a new one.
@@ -950,7 +1076,7 @@ mod tests {
         use std::io::Write;
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (name, bytes) in entries {
-            z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.start_file(*name, zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
             z.write_all(bytes).unwrap();
         }
         z.finish().unwrap().into_inner()
@@ -964,7 +1090,7 @@ mod tests {
         let soft = Soft { preset: SoftPreset::Ear, stiffness: 0.6, damping: 0.5, reach: 0.25, segments: 4 };
         let edited = save(&avatars, Rig { parts: vec![Part { soft: Some(soft), ..part("ear", Role::Soft) }], ..rig.clone() }).unwrap();
         let file = root.join("anna.tbavatar");
-        std::fs::write(&file, export_bytes(&avatars, &edited.id).unwrap()).unwrap();
+        std::fs::write(&file, export_bytes(&avatars, &edited.id, false).unwrap()).unwrap();
         // Importing the same package twice makes two new characters; the original is untouched.
         let a = import_package(&avatars, &file).unwrap();
         let b = import_package(&avatars, &file).unwrap();
@@ -1005,8 +1131,12 @@ mod tests {
         assert!(import_package(&avatars, &f).is_err());
         assert!(import_package(&avatars, &root.join("missing.tbavatar")).is_err());
         let big = std::fs::File::create(&f).unwrap();
-        big.set_len(MAX_PACKAGE_BYTES + 1).unwrap();
+        big.set_len(MAX_PACKAGE_3D_BYTES + 1).unwrap();
+        drop(big);
         assert!(import_package(&avatars, &f).unwrap_err().contains("too large"));
+        // A 2D character keeps its smaller limit (the padding entry is ignored otherwise).
+        let pad = vec![0u8; usize::try_from(MAX_PACKAGE_BYTES).unwrap()];
+        assert!(try_import(&[("rig.json", rig_json.clone()), ("image.png", png(64, 32)), ("pad", pad)]).unwrap_err().contains("too large"));
         assert!(try_import(&[("rig.json", rig_json), ("image.png", png(64, 32)), ("../evil.txt", b"x".to_vec())]).is_ok());
         assert!(!root.join("evil.txt").exists() && !avatars.join("evil.txt").exists());
         let _ = std::fs::remove_dir_all(root);
@@ -1193,6 +1323,102 @@ mod tests {
         std::fs::create_dir_all(avatars.join(".import-x")).unwrap();
         let ids: Vec<String> = list(&avatars).into_iter().map(|r| r.id).collect();
         assert_eq!(ids, ["alice", "alice-2", "bob"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn import_vrm(root: &Path, file: &str, meta: serde_json::Value) -> Rig {
+        let src = root.join(file);
+        std::fs::write(&src, crate::model3d::tests::vrm1(meta)).unwrap();
+        import_model(&root.join("avatars"), &src).unwrap()
+    }
+
+    #[test]
+    fn model_import_save_and_info() {
+        use crate::model3d::{tests::png as tpng, Allow, MANIFEST_FILE, MODEL_FILE};
+        let root = tmp_root("model");
+        let avatars = root.join("avatars");
+        let rig = import_vrm(&root, "file name.vrm", serde_json::json!({}));
+        // Named after the model's own name; the thumbnail is the image; the files sit in the character folder.
+        assert_eq!((rig.id.as_str(), rig.name.as_str(), rig.engine), ("tiny", "Tiny", Engine::Model));
+        assert_eq!(rig.image, Image { file: "image.png".into(), width: 64, height: 32 });
+        assert_eq!(image(&avatars, &rig.id).unwrap(), tpng(64, 32));
+        let dir = avatars.join(&rig.id);
+        assert_eq!(std::fs::read(dir.join(MODEL_FILE)).unwrap(), crate::model3d::tests::vrm1(serde_json::json!({})));
+        assert!(dir.join(MANIFEST_FILE).is_file());
+        let info = model_info(&avatars, &rig.id).unwrap();
+        assert_eq!((info.original_name.as_str(), info.meta.allow_redistribution, info.thumbnail), ("file name.vrm", Allow::Yes, true));
+        assert!(std::fs::read_to_string(dir.join(RIG_FILE)).unwrap().contains("\"engine\": \"3d\""));
+        // Without a name or thumbnail: the file name and the placeholder image.
+        let plain = import_vrm(&root, "Plain.vrm", serde_json::json!({ "name": "", "thumbnailImage": null }));
+        assert_eq!((plain.name.as_str(), plain.image.width), ("Plain", 1));
+        assert!(!model_info(&avatars, &plain.id).unwrap().thumbnail);
+        // Rename keeps the engine even if the UI sends a 2D rig; parts cannot be added; 2D characters have no info.
+        assert_eq!(save(&avatars, Rig { name: "Zed".into(), engine: Engine::Flat, ..rig.clone() }).unwrap().engine, Engine::Model);
+        assert!(save(&avatars, Rig { parts: vec![part("a", Role::Head)], ..rig.clone() }).unwrap_err().contains("3D"));
+        let flat = import_png(&root, "Anna.png", 10, 10);
+        assert!(model_info(&avatars, &flat.id).is_err());
+        // Not a model, too large: nothing is left behind.
+        let bad = root.join("bad.vrm");
+        std::fs::write(&bad, b"glTF nonsense").unwrap();
+        assert!(import_model(&avatars, &bad).is_err());
+        std::fs::File::create(&bad).unwrap().set_len(crate::model3d::MAX_MODEL_BYTES + 1).unwrap();
+        assert!(import_model(&avatars, &bad).unwrap_err().contains("larger"));
+        assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), 3, "no temporary folder is left");
+        delete(&avatars, &rig.id).unwrap();
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn engine_is_backward_compatible() {
+        let old = r#"{"version":1,"id":"a","name":"A","kind":"portrait","image":{"file":"image.png","width":2,"height":2},"createdAt":1,"updatedAt":1}"#;
+        let r: Rig = serde_json::from_str(old).unwrap();
+        assert_eq!(r.engine, Engine::Flat);
+        assert!(!serde_json::to_string(&r).unwrap().contains("engine"), "2D rigs are written as before");
+        let r3: Rig = serde_json::from_str(&old.replace("\"kind\"", "\"engine\":\"3d\",\"kind\"")).unwrap();
+        assert_eq!(r3.engine, Engine::Model);
+        assert!(validate(&r3).is_ok());
+        assert!(validate(&Rig { mask: Mask { points: vec![[0.1, 0.1], [0.2, 0.1], [0.2, 0.2]], ..Mask::default() }, ..r3.clone() }).is_err());
+        assert!(validate(&Rig { fill: Some(Fill::default()), ..r3 }).is_err());
+        assert!(serde_json::from_str::<Rig>(&old.replace("\"kind\"", "\"engine\":\"4d\",\"kind\"")).is_err());
+    }
+
+    #[test]
+    fn model_package_roundtrip_and_rights() {
+        use crate::model3d::{MANIFEST_FILE, MODEL_FILE};
+        let root = tmp_root("model-package");
+        let avatars = root.join("avatars");
+        let free = import_vrm(&root, "Free.vrm", serde_json::json!({ "name": "Free" }));
+        let closed = import_vrm(&root, "Closed.vrm", serde_json::json!({ "name": "Closed", "allowRedistribution": false }));
+        let unsaid = import_vrm(&root, "Unsaid.vrm", serde_json::json!({ "name": "Unsaid", "allowRedistribution": null }));
+        // Redistribution allowed: exported without asking. Not allowed or unknown: only after confirmation.
+        let pkg = export_bytes(&avatars, &free.id, false).unwrap();
+        for r in [&closed, &unsaid] {
+            assert_eq!(export_bytes(&avatars, &r.id, false).unwrap_err(), RIGHTS_NOT_CONFIRMED);
+            assert!(export_bytes(&avatars, &r.id, true).is_ok());
+        }
+        let file = root.join("free.tbavatar");
+        std::fs::write(&file, &pkg).unwrap();
+        let back = import_package(&avatars, &file).unwrap();
+        assert_eq!((back.id.as_str(), back.engine, back.image.clone()), ("free-2", Engine::Model, free.image.clone()));
+        assert_eq!(model_info(&avatars, &back.id).unwrap(), model_info(&avatars, &free.id).unwrap());
+        assert_eq!(std::fs::read(avatars.join(&back.id).join(MODEL_FILE)).unwrap(), std::fs::read(avatars.join(&free.id).join(MODEL_FILE)).unwrap());
+        // The packaged manifest is not trusted: a lying one is replaced by what the model says.
+        let entries = |manifest: Vec<u8>, model: Vec<u8>| {
+            let rig_json = std::fs::read(avatars.join(&free.id).join(RIG_FILE)).unwrap();
+            package(&[(RIG_FILE, rig_json), ("image.png", crate::model3d::tests::png(64, 32)), (MANIFEST_FILE, manifest), (MODEL_FILE, model)])
+        };
+        let model = std::fs::read(avatars.join(&free.id).join(MODEL_FILE)).unwrap();
+        let lie = std::fs::read_to_string(avatars.join(&free.id).join(MANIFEST_FILE)).unwrap().replace("\"triangles\": 1", "\"triangles\": 0");
+        std::fs::write(&file, entries(lie.into_bytes(), model.clone())).unwrap();
+        let r = import_package(&avatars, &file).unwrap();
+        assert_eq!(model_info(&avatars, &r.id).unwrap().stats.triangles, 1);
+        // A broken model or a missing model file is refused.
+        std::fs::write(&file, entries(b"{}".to_vec(), b"glTF broken".to_vec())).unwrap();
+        assert!(import_package(&avatars, &file).is_err());
+        let rig_json = std::fs::read(avatars.join(&free.id).join(RIG_FILE)).unwrap();
+        std::fs::write(&file, package(&[(RIG_FILE, rig_json), ("image.png", crate::model3d::tests::png(64, 32))])).unwrap();
+        assert!(import_package(&avatars, &file).unwrap_err().contains("model3d.json is missing"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -2,6 +2,7 @@
 import type { AvatarBg } from './avatar.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { Detector, Emotion, Mood } from './emotion'
+import type { ModelManifest } from './model3d'
 import type { Point, Rig } from './rig'
 import type { SystemPromptChoice } from './systemPrompts'
 import type { VoiceDetail } from './voices'
@@ -317,11 +318,16 @@ export const api = {
   avatarList: () => invoke<Rig[]>('avatar_list'),
   /** Copies a PNG/JPEG/WebP (max 20 MB, 8192 px per side) picked in the open dialog into a new character. */
   avatarImportImage: (path: string) => invoke<Rig>('avatar_import_image', { path }),
+  /** Copies a VRM model (max 200 MB, checked in Rust, no compressed models) picked or dropped into a new 3D character. */
+  avatarImportModel: (path: string) => invoke<Rig>('avatar_import_model', { path }),
+  /** Licence data and statistics of a 3D character. */
+  avatarModelInfo: (id: string) => invoke<ModelManifest>('avatar_model_info', { id }),
   avatarLoad: (id: string) => invoke<Rig>('avatar_load', { id }),
   /** Id, image and createdAt stay as stored; kind is re-derived from the parts. */
   avatarSave: (rig: Rig) => invoke<Rig>('avatar_save', { rig }),
-  /** Writes the character (rig, image, AI fill) as a `.tbavatar` package to `path`. */
-  avatarExport: (id: string, path: string) => invoke<void>('avatar_export', { id, path }),
+  /** Writes the character (rig, image, AI fill or 3D model) as a `.tbavatar` package to `path`. `acknowledgedRights`: the
+   *  user said yes to exporting a 3D model whose licence does not clearly allow sharing it (refused without). */
+  avatarExport: (id: string, path: string, acknowledgedRights = false) => invoke<void>('avatar_export', { id, path, acknowledgedRights }),
   /** Adds the character of a `.tbavatar` package as a new one. */
   avatarImportPackage: (path: string) => invoke<Rig>('avatar_import_package', { path }),
   avatarRename: (id: string, name: string) => invoke<Rig>('avatar_rename', { id, name }),

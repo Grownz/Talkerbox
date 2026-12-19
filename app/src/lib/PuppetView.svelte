@@ -24,6 +24,8 @@
 
   let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, character: null, rev: 0 })
   let host: HTMLDivElement
+  // shortcut: a 3D character shows the demo figure with a notice until the 3D renderer exists (roadmap Phase 2).
+  let no3d = $state(false)
 
   // Transparent mode: the window itself is transparent, so html/body must not paint the theme background.
   $effect(() => {
@@ -84,9 +86,12 @@
       let next: Puppet | null = null
       let url = ''
       let fill: ImageBitmap | null = null
+      let is3d = false
       if (id) {
         try {
           const rig = await api.avatarLoad(id)
+          is3d = rig.engine === '3d'
+          if (is3d) throw null
           url = URL.createObjectURL(await api.avatarImage(rig))
           const img = new Image()
           img.src = url
@@ -95,7 +100,7 @@
           fill = rig.fill?.mode === 'ai' && rig.fill.image ? await api.avatarFill(id).then(createImageBitmap, () => null) : null
           if (token === loading) next = new RigPuppet(host, rig, img, fill)
         } catch (e) {
-          console.warn(`Avatar character '${id}' could not be shown; using the demo figure`, e)
+          if (!is3d) console.warn(`Avatar character '${id}' could not be shown; using the demo figure`, e)
         }
       }
       // Superseded (a newer call, or unmounted) or failed: free the image (up to 20 MB) and the fill now.
@@ -104,6 +109,7 @@
         fill?.close()
         if (token !== loading) return
       }
+      no3d = is3d
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
       URL.revokeObjectURL(imageUrl)
@@ -260,6 +266,7 @@
       </div>
     </header>
   {/if}
+  {#if no3d}<p class="no3d">3D rendering is not available yet</p>{/if}
   <div class="figure" bind:this={host} style:opacity={docked || opts.bg === 'transparent' ? 1 : opts.opacity / 100}></div>
 </div>
 
@@ -278,6 +285,19 @@
   }
   .figure {
     height: 100%;
+  }
+  .no3d {
+    position: absolute;
+    inset: auto 8px 8px;
+    z-index: 1;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: var(--r);
+    background: color-mix(in srgb, var(--surface) 85%, transparent);
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    text-align: center;
+    pointer-events: none;
   }
   .tb {
     position: absolute;

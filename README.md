@@ -69,6 +69,11 @@ spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
   characters and choose which one is shown. Without one, a built-in demo figure is used.
+- **3D models (in preparation)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0, up to 200 MB) as a
+  character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
+  sharing). Models with Draco, Meshopt or KTX2/Basis compression and models that load external files are refused.
+  3D rendering is not available yet: until it is, the avatar window shows the demo figure with a notice. When you
+  export a 3D character whose licence does not clearly allow sharing the model, Talkerbox asks first.
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.
@@ -120,8 +125,8 @@ spoken replies:
   its model is a one-time download of about 93 MB.
 - **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
   part settings and fill) and imported again as a new character, to back it up or move it to another computer.
-  Images (PNG, JPEG, WebP) and `.tbavatar` files can also be dropped on the Characters card of the Avatar page; that
-  imports them like the Import buttons do.
+  A 3D character's package contains the whole model. Images (PNG, JPEG, WebP), `.vrm` models and `.tbavatar` files
+  can also be dropped on the Characters card of the Avatar page; that imports them like the Import buttons do.
 - **Voice menu in the avatar window**: a speech-bubble button in the title bar opens the list of voices (up to 8 rows,
   scrollable); it is kept in step with the voice picker in the chat. Changing the voice while a reply is being spoken
   fades the old voice out and continues the sentence in the new one (the position in the sentence is estimated, so a

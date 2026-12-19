@@ -79,6 +79,8 @@ permissions = [
   "allow-puppet-ready",
   "allow-avatar-list",
   "allow-avatar-import-image",
+  "allow-avatar-import-model",
+  "allow-avatar-model-info",
   "allow-avatar-load",
   "allow-avatar-save",
   "allow-avatar-rename",
