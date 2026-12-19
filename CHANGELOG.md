@@ -13,6 +13,7 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ### Fixed
 
+- The avatar window can no longer be made narrower than its title bar symbols need (230 px); its minimum height is the same value (it was 160 x 120). A saved smaller size is raised on the next start. The title bar buttons stay at the right edge in narrow windows.
 - The docked avatar no longer flickers while the window is resized: the figure is painted again immediately after each size change.
 
 ## [0.10.1] - 2026-12-18

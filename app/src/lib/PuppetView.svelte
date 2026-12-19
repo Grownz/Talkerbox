@@ -352,7 +352,10 @@
     min-width: 0;
     margin: 0 8px;
   }
+  /* Always in the right column, also when the slider in the middle is hidden. The smallest window (MIN_SIDE in avatar.rs)
+     is just wide enough for the title icon, the voice button and these four buttons. */
   .btns {
+    grid-column: 3;
     display: flex;
     justify-content: flex-end;
   }

@@ -18,6 +18,10 @@ struct State {
     minimized: bool,
 }
 
+/// Smallest avatar window, as width and as height: the title bar's left side (10 px padding, figure icon, voice button,
+/// two 6 px gaps; the title text gives way first) plus its four 40 px buttons (`.tb` in PuppetView.svelte).
+const MIN_SIDE: f64 = 230.0;
+
 static STATE: Mutex<State> = Mutex::new(State { transparent: false, pending: None, bounds: None, minimized: false });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -112,7 +116,7 @@ fn build(app: &AppHandle, transparent: bool) -> Result<(), String> {
     let mut b = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("puppet.html".into()))
         .title("Talkerbox Avatar")
         .inner_size(360.0, 480.0)
-        .min_inner_size(160.0, 120.0)
+        .min_inner_size(MIN_SIDE, MIN_SIDE)
         // Own title bar in puppet.html (PuppetView), so it can fade out with a transparent background. Tauri keeps
         // the edges resizable; no shadow on a transparent window, it would outline the invisible window.
         .decorations(false)
@@ -121,7 +125,8 @@ fn build(app: &AppHandle, transparent: bool) -> Result<(), String> {
         .always_on_top(config::load(app).avatar_on_top);
     if let Some(saved) = config::load(app).avatar_bounds {
         let [x, y, w, h] = clamp_to_monitors(saved, &monitors(app));
-        b = b.position(x, y).inner_size(w, h);
+        // A size saved with an older, smaller minimum is raised to the current one.
+        b = b.position(x, y).inner_size(w.max(MIN_SIDE), h.max(MIN_SIDE));
     }
     let win = b.build().map_err(|e| format!("Cannot open the avatar window: {e}"))?;
     {

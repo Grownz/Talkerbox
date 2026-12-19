@@ -155,7 +155,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   hidden or minimised (the Rust side reports minimising with `avatar://minimized`, because WebView2 keeps running a
   minimised webview). The window has no native frame (`decorations: false`, so the title bar can be transparent):
   `PuppetView` draws a 32 px title bar with an opacity slider in the middle (synced with the Avatar menu slider: `puppet_set_opacity` tells the main window, which sends the options back; the bar stays shown while the slider is dragged), a speech-bubble button with the chat's voice picker in compact mode (the main window pushes the voice list as `avatar://voices`; a choice goes back through `puppet_set_voice` as `avatar://voice`; the bar stays shown while the list is open) and dock, pin (always on top: `puppet_set_on_top` sets it and saves `avatarOnTop`, backend-owned like the bounds; `puppet_on_top` reads it), minimise and close (drag via `startDragging`, Tauri keeps the edges
-  resizable, shadow only on opaque windows, minimum 160 x 120). On a transparent background below 100 % opacity the
+  resizable, shadow only on opaque windows, minimum 230 x 230, the width of the title bar symbols). On a transparent background below 100 % opacity the
   bar fades out and fades in while the pointer is over the window (out 0.6 s after it leaves, also shown while a bar
   button has focus); otherwise it is always shown above the figure. **Docking**: the dock button calls `puppet_dock`,
   which emits `avatar://dock` to the main window and closes the avatar window (bounds saved as on any close). The main
