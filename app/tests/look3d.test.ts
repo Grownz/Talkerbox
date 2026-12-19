@@ -35,6 +35,12 @@ test('expressions are detected from VRM 1.0, VRM 0.x, Oculus and ARKit-style nam
   assert.equal(arkit.aa, 'jawOpen')
   assert.equal(arkit.blink, null, 'no mix of left and right blinks')
   assert.equal(arkit.happy, null)
+  // MMD's standard morph names (Japanese), one to one; 困る stands for sad when there is no 悲しい.
+  const mmd = autoMap(['あ', 'い', 'う', 'え', 'お', 'まばたき', '笑い', '困る', '怒り', '驚き', 'ウィンク'])
+  assert.deepEqual([mmd.aa, mmd.ih, mmd.ou, mmd.ee, mmd.oh, mmd.blink, mmd.happy, mmd.sad, mmd.angry, mmd.surprised, mmd.lookUp], ['あ', 'い', 'う', 'え', 'お', 'まばたき', '笑い', '困る', '怒り', '驚き', null])
+  assert.equal(autoMap(['困る', '悲しい', 'びっくり']).sad, '悲しい')
+  assert.equal(autoMap(['びっくり']).surprised, 'びっくり')
+  assert.equal(autoMap(['smile']).happy, 'smile')
   // The exact preset wins over a case-insensitive match; unknown names map to nothing.
   assert.equal(autoMap(['A', 'aa']).aa, 'aa')
   assert.deepEqual(Object.values(autoMap(['Custom', 'Tongue'])), TARGETS.map(() => null))

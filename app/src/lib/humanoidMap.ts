@@ -1,5 +1,5 @@
-// Plain rigged glTF models (format `glb`) have no VRM data: which skeleton node is which humanoid bone is guessed from
-// the node names, and their morph targets become named expressions. Pure and without three.js, so it is unit-tested
+// Plain rigged glTF models (format `glb`, and MMD models converted to glTF at import) have no VRM data: which skeleton
+// node is which humanoid bone is guessed from the node names, and their morph targets become named expressions. Pure and without three.js, so it is unit-tested
 // in node (tests/humanoidMap.test.ts); vrmPuppet.ts builds the three-vrm humanoid and expressions from the result.
 
 /** Humanoid bones (VRM names) a skeleton is searched for: those the Pose binding moves, plus shoulders and legs. */
@@ -22,6 +22,15 @@ const LIMBS: Record<string, string> = {
   upperleg: 'UpperLeg', upleg: 'UpperLeg', thigh: 'UpperLeg',
   lowerleg: 'LowerLeg', leg: 'LowerLeg', calf: 'LowerLeg', shin: 'LowerLeg',
   foot: 'Foot',
+  // MMD's English names (arm_L, elbow_L, wrist_L; leg_L, knee_L, ankle_L: there `leg` is the thigh, see resolveHumanoid).
+  elbow: 'LowerArm', wrist: 'Hand', knee: 'LowerLeg', ankle: 'Foot',
+}
+/** MMD's standard Japanese bone names; `センター` (centre) stands for the hips, the parent of upper and lower body. */
+const MMD: Record<string, HumanBone> = {
+  センター: 'hips', 上半身: 'spine', 上半身2: 'chest', 上半身3: 'upperChest', 首: 'neck', 頭: 'head',
+  左肩: 'leftShoulder', 左腕: 'leftUpperArm', 左ひじ: 'leftLowerArm', 左手首: 'leftHand',
+  右肩: 'rightShoulder', 右腕: 'rightUpperArm', 右ひじ: 'rightLowerArm', 右手首: 'rightHand',
+  左足: 'leftUpperLeg', 左ひざ: 'leftLowerLeg', 左足首: 'leftFoot', 右足: 'rightUpperLeg', 右ひざ: 'rightLowerLeg', 右足首: 'rightFoot',
 }
 const CENTER: Record<string, HumanBone> = { hips: 'hips', hip: 'hips', pelvis: 'hips', chest: 'chest', upperchest: 'upperChest', head: 'head' }
 /** Rigify deform bones: `DEF-spine` is the hips, `.001` the spine ... `.004` the neck, `.006` the head. */
@@ -56,22 +65,33 @@ export function parseBoneName(name: string): { side: 'left' | 'right' | null; wo
  * Humanoid bone -> node name, guessed from the skeleton's node names (in hierarchy order: the first match wins).
  * Spine segments are taken in the order of their numbers: Mixamo `Spine, Spine1, Spine2` and Unreal `spine_01 ..
  * spine_03` both become spine, chest, upperChest unless the model names chest and upper chest itself (VRoid). Bones
- * with a number (twist segments, fingers) are not taken for a limb.
+ * with a number (twist segments, fingers) are not taken for a limb. MMD models: the Japanese standard names exactly
+ * (`MMD`; `左足D` or `左足ＩＫ` are other bones), or the English ones (`center` as the hips if there is no hips bone,
+ * `upper body`, `upper body2` as spine segments, `leg_L` as the thigh when the skeleton has a `knee_L`).
  */
 export function resolveHumanoid(names: readonly string[]): Partial<Record<HumanBone, string>> {
   const out: Partial<Record<HumanBone, string>> = {}
   const take = (b: HumanBone, n: string) => (out[b] ??= n)
   const spines: [number, string][] = []
   const necks: [number, string][] = []
-  for (const name of names) {
-    const { side, word, num, rigify } = parseBoneName(name)
+  const parsed = names.map(parseBoneName)
+  const mmdLegs = parsed.some((p) => p.side && p.word === 'knee')
+  let centre: string | undefined
+  for (const [i, name] of names.entries()) {
+    const mmd = MMD[name.trim()]
+    if (mmd) {
+      take(mmd, name)
+      continue
+    }
+    const { side, word, num, rigify } = parsed[i]
     if (rigify && !side && word === 'spine') {
       const b = RIGIFY_SPINE[num]
       if (b) take(b, name)
     } else if (side) {
-      const limb = LIMBS[word]
+      const limb = mmdLegs && word === 'leg' ? 'UpperLeg' : LIMBS[word]
       if (limb && num === 0) take(`${side}${limb}` as HumanBone, name)
-    } else if (word === 'spine') spines.push([num, name])
+    } else if (word === 'spine' || word === 'upperbody') spines.push([num, name])
+    else if (word === 'center' && num === 0) centre ??= name
     else if (word === 'neck') necks.push([num, name])
     else if (CENTER[word] && num === 0) take(CENTER[word], name)
   }
@@ -79,6 +99,7 @@ export function resolveHumanoid(names: readonly string[]): Partial<Record<HumanB
   const spineBones = (['spine', 'chest', 'upperChest'] as const).filter((b) => !out[b] || b === 'spine')
   spines.sort(order).forEach(([, n], i) => spineBones[i] && take(spineBones[i], n))
   if (necks.length) take('neck', necks.sort(order)[0][1])
+  if (centre) take('hips', centre)
   return out
 }
 

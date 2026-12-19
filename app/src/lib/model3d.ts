@@ -19,6 +19,8 @@ export interface ModelMeta {
   otherPermissionUrl?: string
   /** Plain glTF only: the tool that wrote the file. */
   generator?: string
+  /** MMD only: the model's comment, where MMD models state their terms of use as free text (plain text, never HTML). */
+  comment?: string
   avatarPermission: string
   commercialUsage: string
   creditNotation: string
@@ -32,22 +34,25 @@ export interface ModelMeta {
 
 export interface ModelManifest {
   version: number
-  /** `vrm`, or `glb` for a plain rigged glTF model. */
-  format: 'vrm' | 'glb'
-  /** `model.vrm` or `model.glb`. */
+  /** `vrm`, `glb` for a plain rigged glTF model, or `pmx` for an MMD model (converted to glTF at import). */
+  format: 'vrm' | 'glb' | 'pmx'
+  /** `model.vrm`, `model.glb` or `mmd.glb`. */
   file: string
   originalName: string
   bytes: number
-  /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`). */
+  /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`); MMD: its PMX version (`2.0` or `2.1`). */
   specVersion: string
   stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number; springChains: number | null }
   /** The character image is the model's own thumbnail (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
+  /** MMD only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */
+  missingTextures?: string[]
 }
 
-/** Short description of the model file for the character list: `VRM 1.0` or `GLB (glTF 2.0)`. */
-export const formatText = (m: Pick<ModelManifest, 'format' | 'specVersion'>) => (m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : `VRM ${m.specVersion}`)
+/** Short description of the model file for the character list: `VRM 1.0`, `GLB (glTF 2.0)` or `MMD (PMX 2.0)`. */
+export const formatText = (m: Pick<ModelManifest, 'format' | 'specVersion'>) =>
+  m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : m.format === 'pmx' ? `MMD (PMX ${m.specVersion})` : `VRM ${m.specVersion}`
 
 const NOT_STATED = 'Not stated'
 const WHO: Record<string, string> = {
@@ -92,7 +97,8 @@ const authorText = (m: ModelMeta) => (m.authors.length ? m.authors.join(', ') : 
 export function licenceWarnings(m: ModelMeta): string[] {
   const w: string[] = []
   if (!m.authors.length) w.push('No author is named.')
-  if (!m.licenseUrl && !m.otherLicenseUrl && !m.licenseName) w.push('No licence is given; ask the author before you use it in public.')
+  if (m.comment) w.push('The terms of use are only given as free text in the model comment; read them before you use or share the model.')
+  else if (!m.licenseUrl && !m.otherLicenseUrl && !m.licenseName) w.push('No licence is given; ask the author before you use it in public.')
   if (m.creditNotation === 'required') w.push(`Credit required: name ${authorText(m)} when you show this avatar.`)
   if (m.creditNotation === 'unknown') w.push('The model does not say whether credit is needed; naming the author is the safe choice.')
   if (needsRightsConfirm(m)) w.push(`Sharing the model file is ${m.allowRedistribution === 'no' ? 'not allowed' : 'not stated'} by its licence.`)
@@ -101,7 +107,7 @@ export function licenceWarnings(m: ModelMeta): string[] {
 
 /** The question asked before exporting a model whose licence does not clearly allow sharing it. */
 export function rightsQuestion(character: string, m: ModelMeta): string {
-  const licence = m.licenseUrl ?? m.otherLicenseUrl ?? m.licenseName ?? 'none given'
+  const licence = m.licenseUrl ?? m.otherLicenseUrl ?? m.licenseName ?? (m.comment ? 'see the terms of use in the model comment' : 'none given')
   return (
     `The licence of the 3D model in "${character}" ${m.allowRedistribution === 'no' ? 'does not allow' : 'does not say whether it allows'} ` +
     `sharing the model file. The .tbavatar file contains the full model.\n\nAuthor: ${authorText(m)}\nLicence: ${licence}\n\n` +

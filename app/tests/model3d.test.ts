@@ -51,4 +51,14 @@ test('warnings name missing authors, licences and credit duties', () => {
 test('the list names the model format', () => {
   assert.equal(formatText({ format: 'vrm', specVersion: '1.0' }), 'VRM 1.0')
   assert.equal(formatText({ format: 'glb', specVersion: '2.0' }), 'GLB (glTF 2.0)')
+  assert.equal(formatText({ format: 'pmx', specVersion: '2.1' }), 'MMD (PMX 2.1)')
+})
+
+test('an MMD model points to the terms in its comment instead of saying there is no licence', () => {
+  const mmd = meta({ authors: [], licenseUrl: undefined, creditNotation: 'unknown', allowRedistribution: 'unknown', comment: '利用規約: 再配布禁止' })
+  const w = licenceWarnings(mmd)
+  assert.ok(w.some((x) => /free text in the model comment/.test(x)))
+  assert.ok(!w.some((x) => /No licence/.test(x)))
+  assert.ok(needsRightsConfirm(mmd))
+  assert.match(rightsQuestion('Miku', mmd), /Licence: see the terms of use in the model comment/)
 })

@@ -55,6 +55,8 @@
   let names = $state<string[]>([])
   let lookAt = $state(true)
   let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [] })
+  /** MMD models: textures that are missing or could not be converted (from the manifest). */
+  let missingTextures = $state<string[]>([])
   let host: HTMLDivElement
   let dialog: HTMLDivElement
 
@@ -164,6 +166,7 @@
       try {
         const fresh = await api.avatarLoad(rig.id)
         base = fresh
+        api.avatarModelInfo(rig.id).then((m) => (missingTextures = m.missingTextures ?? []), () => {})
         draft = normLook3d(fresh.look3d)
         clean = key()
         const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
@@ -284,6 +287,12 @@
 
         <section aria-labelledby="m3-look">
           <h3 id="m3-look">Light and look</h3>
+          {#if missingTextures.length}
+            <p class="warn" role="status" title={missingTextures.join('\n')}>
+              <Icon name="alert" />{missingTextures.length === 1 ? 'One texture is' : `${missingTextures.length} textures are`} missing or could not be converted;
+              {missingTextures.length === 1 ? 'its parts show' : 'their parts show'} a flat colour (see Licence for the list).
+            </p>
+          {/if}
           <label class="field" title="Colour and brightness of the light">
             <span class="label">Light</span>
             <span class="select-wrap">

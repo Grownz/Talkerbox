@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
   picker, speed slider, a volume wheel next to the send button, extra voices and language packs (two German voices with one click), or the small German
   Kartoffel TinyVoca engine with 74 voices.
 - **Speech input**: dictate with the microphone, fully offline (German or English).
-- **Talking avatar**: a separate window with a figure cut out of your own image, or a VRM 3D model, that moves its lips, blinks, sways
+- **Talking avatar**: a separate window with a figure cut out of your own image, or a 3D model (VRM, glTF or MMD), that moves its lips, blinks, sways
   and gestures while it speaks, with hair, ears and more swinging along; on a normal, green-screen or transparent background, or docked into the sidebar.
 - **Editors for the avatar**: cut the figure out (with one-click "Smart select"), mark eyes, mouth, lips, arms,
   legs and soft parts, and preview the animation.
@@ -69,8 +69,8 @@ spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
   characters and choose which one is shown. Without one, a built-in demo figure is used.
-- **3D models (VRM, GLB)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0) or a rigged glTF
-  model (`.glb`) as a character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
+- **3D models (VRM, GLB, MMD)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0), a rigged glTF
+  model (`.glb`) or an MMD model (`.pmx`, see below) as a character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
   sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
@@ -89,21 +89,34 @@ spoken replies:
   still do. A `.glb` has no eye bones for looking up (thinking tilts the head), no spring bones (it stays stiff) and
   no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
   Creative Commons id such as CC-BY-4.0, as Sketchfab writes it); anything else is shown as not stated.
+  An MMD model is imported from its `.pmx` file (its textures are read from the folder the `.pmx` is in and its
+  subfolders, never from elsewhere) or from a `.zip` that holds it (the largest `.pmx` in the zip is used). It is
+  converted once, at import, into a rigged glTF model and then shown like a `.glb`: its standard Japanese (or
+  English) bone names and morph names (あ い う え お, まばたき, 笑い, 怒り, 悲しい/困る, びっくり/驚き) are recognised,
+  group morphs of vertex morphs work, and the arms are lowered from its A-pose. BMP, TGA, TIFF and GIF textures are
+  converted to PNG; a texture that is missing or cannot be used (for example DDS) is listed in the Licence panel and
+  in Edit model, and its part shows a flat colour. Not used: toon and sphere textures (the model gets the same plain
+  shading as a `.glb`, no outline), physics (hair and skirts stay stiff), IK, and bone, material and UV morphs. MMD
+  models state their terms of use as free text in the model comment; the Licence panel shows it, every permission
+  counts as not stated, and exporting always asks. The older `.pmd` format and `.vmd`/`.vpd` motion and pose files
+  are not supported. A zip made on Japanese Windows may store file names in a legacy encoding: textures with
+  Japanese names are then reported missing; unpack the zip and import the `.pmx` instead.
   3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
   whose licence does not clearly allow sharing the model, Talkerbox asks first. Limits of a 3D model:
 
   | Limit | Value |
   |---|---|
-  | File size | 200 MB |
+  | File size | 200 MB (MMD: the `.pmx` with its textures, and the `.zip`) |
   | Triangles | 1,000,000 |
   | Joints per skin | 1,024 |
   | Texture size | 8192 px per side; all textures together about 1 GB of graphics memory; PNG, JPEG, WebP and AVIF |
   | Nodes / meshes / materials, textures, images | 10,000 / 2,000 / 1,000 each |
   | Compression | Draco, Meshopt and KTX2/Basis models are refused (export without compression) |
   | External data | refused: the model must be one self-contained `.vrm` or `.glb` file (no `.gltf` with separate files) |
-  | Skeleton (`.glb`) | required |
-  | Not yet supported | FBX and MMD models (planned), leg movement |
+  | Skeleton (`.glb`, `.pmx`) | required |
+  | MMD (`.pmx`) | PMX 2.0 and 2.1; 1,000,000 vertices, 1,024 bones, 5,000 morphs; a `.zip` with at most 2,000 entries; each converted texture at most 256 MB while it is decoded |
+  | Not yet supported | FBX models (planned), leg movement, MMD physics and motions |
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.
@@ -155,8 +168,8 @@ spoken replies:
   its model is a one-time download of about 93 MB.
 - **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
   part settings and fill) and imported again as a new character, to back it up or move it to another computer.
-  A 3D character's package contains the whole model. Images (PNG, JPEG, WebP), `.vrm` and `.glb` models and `.tbavatar` files
-  can also be dropped on the Characters card of the Avatar page; that imports them like the Import buttons do.
+  A 3D character's package contains the whole model (for MMD the converted one). Images (PNG, JPEG, WebP), `.vrm`, `.glb` and
+  `.pmx` models, a `.zip` with a `.pmx` model and `.tbavatar` files can also be dropped on the Characters card of the Avatar page; that imports them like the Import buttons do.
 - **Voice menu in the avatar window**: a speech-bubble button in the title bar opens the list of voices (up to 8 rows,
   scrollable); it is kept in step with the voice picker in the chat. Changing the voice while a reply is being spoken
   fades the old voice out and continues the sentence in the new one (the position in the sentence is estimated, so a

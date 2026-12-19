@@ -195,10 +195,12 @@
   }
 
   async function importModel() {
-    const path = await open({ title: 'Choose a 3D model', filters: [{ name: '3D models (VRM, GLB)', extensions: ['vrm', 'glb'] }] })
+    const path = await open({ title: 'Choose a 3D model', filters: [{ name: '3D models (VRM, GLB, MMD as .pmx or .zip)', extensions: ['vrm', 'glb', 'pmx', 'zip'] }] })
     if (typeof path === 'string') await addFiles([{ path, kind: 'model' }])
   }
 
+  /** Badge text and tooltip by model format (VRM: '3D'). */
+  const BADGES: Partial<Record<string, [string, string]>> = { glb: ['GLB', '3D model (rigged glTF, GLB)'], pmx: ['MMD', '3D model (MMD, converted from PMX at import)'] }
   const PACKAGE = [{ name: 'Talkerbox character', extensions: ['tbavatar'] }]
   async function importPackage() {
     const path = await open({ title: 'Choose a character file', filters: PACKAGE })
@@ -218,7 +220,7 @@
         dropOver = false
         if (!overCard(p.position) || importing) return
         const { files, skipped } = sortDrop(p.paths)
-        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm or .glb models or .tbavatar files): ${skipped.join(', ')}`)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm, .glb or .pmx models, a .zip with a .pmx model, or .tbavatar files): ${skipped.join(', ')}`)
         if (files.length) void addFiles(files)
       }
     })
@@ -506,7 +508,7 @@
         icon="cube"
         label="Import 3D model…"
         short="3D…"
-        title="Add a character from a 3D model: VRM (.vrm, VRM 0.x or 1.0) or a rigged glTF model (.glb), max 200 MB; compressed models are not supported. The file is copied into the app data folder and its licence is shown."
+        title="Add a character from a 3D model: VRM (.vrm, VRM 0.x or 1.0), a rigged glTF model (.glb) or an MMD model (.pmx with its texture folder, or a .zip holding one), max 200 MB; compressed models are not supported. The model is copied into the app data folder (MMD models converted) and its licence is shown."
         disabled={importing}
         onclick={importModel}
       />
@@ -541,7 +543,7 @@
           />
           {#if c.engine === '3d'}
             <span class="s"
-              ><span class="badge" title={models[c.id]?.format === 'glb' ? '3D model (rigged glTF, GLB)' : '3D model (VRM)'}>{models[c.id]?.format === 'glb' ? 'GLB' : '3D'}</span>
+              ><span class="badge" title={BADGES[models[c.id]?.format]?.[1] ?? '3D model (VRM)'}>{BADGES[models[c.id]?.format]?.[0] ?? '3D'}</span>
               <span title={facts3d(models[c.id])}>{facts3d(models[c.id])}</span></span
             >
           {:else}
@@ -627,8 +629,10 @@
             {#if m.otherLicenseUrl}<dt>Other licence</dt><dd class="url">{m.otherLicenseUrl}</dd>{/if}
             {#if m.otherPermissionUrl}<dt>Other permissions</dt><dd class="url">{m.otherPermissionUrl}</dd>{/if}
             {#if m.generator}<dt>Made with</dt><dd>{m.generator}</dd>{/if}
+            {#if m.comment}<dt>Terms of use (model comment)</dt><dd class="text">{m.comment}</dd>{/if}
             {#each licenceRows(m) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
             <dt>File</dt><dd>{models[c.id].originalName}</dd>
+            {#if models[c.id].missingTextures?.length}<dt>Missing textures</dt><dd class="text">{models[c.id].missingTextures!.join('\n')}</dd>{/if}
           </dl>
           {#each licenceWarnings(m) as w (w)}<p class="warn"><Icon name="alert" />{w}</p>{/each}
           <p class="help">Links are shown as text; copy one into your browser to read the licence.</p>
@@ -639,9 +643,9 @@
   <p class="help">
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
-    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm or .glb models or
-    .tbavatar files on this card to add them as characters. 3D models (VRM, or rigged glTF as .glb) are stored with
-    their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
+    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm, .glb or .pmx models
+    (or a .zip with a .pmx model) or .tbavatar files on this card to add them as characters. 3D models (VRM, rigged glTF
+    as .glb, or MMD, converted at import) are stored with their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
     above). Edit model chooses which of the model's expressions show the mouth shapes, blink and moods, and sets light,
     outline, shadow, camera and collision size.
   </p>
@@ -778,6 +782,13 @@
     overflow-wrap: anywhere;
   }
   .lic .url {
+    user-select: text;
+  }
+  /* Free text from the model (an MMD comment, missing texture paths): line breaks kept, long texts scroll. */
+  .lic .text {
+    white-space: pre-wrap;
+    max-height: 12em;
+    overflow: auto;
     user-select: text;
   }
   .lic .warn {

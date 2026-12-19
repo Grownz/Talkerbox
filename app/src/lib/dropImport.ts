@@ -3,8 +3,11 @@
 export type DropKind = 'image' | 'package' | 'model'
 
 const IMAGES = ['png', 'jpg', 'jpeg', 'webp']
-/** 3D models; a .gltf is passed on too, so the backend can say why it is refused (only self-contained .glb files). */
-export const MODELS = ['vrm', 'glb', 'gltf']
+/**
+ * 3D models: VRM, glTF and MMD (a .pmx, or a .zip holding one). A .gltf and the older MMD files (.pmd, motions .vmd,
+ * poses .vpd) are passed on too, so the backend can say why they are refused.
+ */
+export const MODELS = ['vrm', 'glb', 'gltf', 'pmx', 'zip', 'pmd', 'vmd', 'vpd']
 
 /** What a dropped file is, judged by its extension (the backend checks the content again); null = not importable. */
 export function dropKind(path: string): DropKind | null {

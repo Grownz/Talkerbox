@@ -12,13 +12,16 @@ test('images and character files are told apart by extension, in any case and wi
   assert.equal(dropKind('C:\\models\\Robo.glb'), 'model')
   // Passed on so the backend can explain that only self-contained .glb files work.
   assert.equal(dropKind('robo.GLTF'), 'model')
+  // MMD: a .pmx or a .zip (the backend looks for the .pmx inside); older MMD files go on so the backend says why not.
+  for (const f of ['D:\\mmd\\Miku.PMX', 'figure.zip', 'old.pmd', 'dance.vmd', 'pose.vpd']) assert.equal(dropKind(f), 'model', f)
 })
 
 test('anything else, and files without a real extension, are not importable', () => {
   assert.equal(dropKind('notes.txt'), null)
   assert.equal(dropKind('C:\\dir.png\\file'), null)
   assert.equal(dropKind('.png'), null) // a hidden file called ".png", not an image
-  assert.equal(dropKind('archive.tbavatar.zip'), null)
+  // Any .zip is tried as an MMD model; a zipped character file gets the backend's hint to keep its .tbavatar name.
+  assert.equal(dropKind('archive.tbavatar.zip'), 'model')
   assert.equal(dropKind(''), null)
 })
 

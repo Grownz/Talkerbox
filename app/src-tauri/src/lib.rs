@@ -12,6 +12,7 @@ mod model3d;
 mod names;
 mod ollama;
 mod packs;
+mod pmx;
 mod rig;
 mod sam;
 mod stt;

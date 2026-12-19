@@ -30,6 +30,8 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # Smart select (MobileSAM): onnxruntime.dll is downloaded on demand and loaded at runtime, nothing is linked.
 # Pinned: ort 2.0 is still a release candidate and its API changes between candidates.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+# MMD (PMX) import: BMP, TGA, TIFF and GIF textures are decoded under size limits and stored as PNG (pmx.rs).
+image = { version = "0.25.10", default-features = false, features = ["bmp", "tga", "tiff", "gif", "png"] }
 
 # Smallest release binary (measured: default 12.3 MB, opt-level "s" 8.0 MB, "z" 6.8 MB).
 # panic stays "unwind": it would save another ~3 MB, but tokio (failed command tasks) and tao (Win32

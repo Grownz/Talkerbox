@@ -35,6 +35,8 @@ pub const MAX_TEXTURE_GPU_BYTES: u64 = 1024 * 1024 * 1024;
 pub const MAX_ALLOCATED_ACCESSOR_BYTES: u64 = 512 * 1024 * 1024;
 /// Licence texts and names are cut to this many characters, lists to `MAX_LIST` entries.
 const MAX_TEXT_CHARS: usize = 2_000;
+/// An MMD model's comment (its terms of use) is cut to this many characters.
+const MAX_COMMENT_CHARS: usize = 8_000;
 const MAX_LIST: usize = 32;
 /// The stored original file name (display only) is cut to this many characters.
 const MAX_ORIGINAL_NAME_CHARS: usize = 255;
@@ -55,16 +57,18 @@ pub const PLACEHOLDER_PNG: [u8; 68] = [
     0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-/// Model file format: VRM, or a plain rigged glTF model (`glb`). FBX and MMD are planned as further values.
+/// Model file format: VRM, a plain rigged glTF model (`glb`), or an MMD model (`pmx`), which is converted into a plain
+/// glTF model at import (pmx.rs) and told by the `pmx::MARKER` in its `asset.extras`. FBX is planned as a further value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Vrm,
     Glb,
+    Pmx,
 }
 
 /// Every model file name a character folder or package can hold (`Format::file`).
-pub const MODEL_FILES: [&str; 2] = ["model.vrm", "model.glb"];
+pub const MODEL_FILES: [&str; 3] = ["model.vrm", "model.glb", "mmd.glb"];
 
 impl Format {
     /// The model file in the character folder.
@@ -72,6 +76,7 @@ impl Format {
         match self {
             Format::Vrm => MODEL_FILES[0],
             Format::Glb => MODEL_FILES[1],
+            Format::Pmx => MODEL_FILES[2],
         }
     }
 }
@@ -116,6 +121,9 @@ pub struct Meta {
     /// Plain glTF only: the tool that wrote the file (`asset.generator`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<String>,
+    /// MMD only: the model's comment (Japanese, then English), where MMD models state their terms of use as free text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
     /// `onlyAuthor`, `onlySeparatelyLicensedPerson`, `everyone` or `unknown`.
     pub avatar_permission: String,
     /// `personalNonProfit`, `personalProfit`, `corporation` or `unknown`.
@@ -167,6 +175,9 @@ pub struct Manifest {
     /// The character image is the model's own thumbnail (else a placeholder).
     pub thumbnail: bool,
     pub meta: Meta,
+    /// MMD only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_textures: Vec<String>,
 }
 
 /// Animation targets a model expression can be chosen for (`TARGETS` in src/lib/look3d.ts).
@@ -386,7 +397,7 @@ fn check_accessors(g: &Value, views: &[(usize, usize, u64)]) -> Result<(), Strin
 
 /// Width and height of an AVIF image from its header (ISO-BMFF): the `ftyp` brand must be `avif` or `avis`, the size
 /// comes from the `ispe` properties in `meta/iprp/ipco` (the largest one: a grid or an alpha plane has its own).
-fn avif_size(b: &[u8]) -> Result<(u32, u32), String> {
+pub(crate) fn avif_size(b: &[u8]) -> Result<(u32, u32), String> {
     let damaged = || "The AVIF image is damaged (no readable size)".to_string();
     let be32 = |s: &[u8], i: usize| s.get(i..i + 4).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]));
     let top = bmff_boxes(b).ok_or_else(damaged)?;
@@ -466,12 +477,15 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         let m = v.get("meta").unwrap_or(&Value::Null);
         let image = index(m, "texture").and_then(|t| arr(&g, "textures").get(t)).and_then(|t| index(t, "source"));
         (Format::Vrm, "0.x".to_string(), meta_v0(m), image)
+    } else if let Some(p) = g["asset"].get("extras").and_then(|e| e.get(crate::pmx::MARKER)).filter(|p| p.is_object()) {
+        let version = p.get("version").and_then(Value::as_str).filter(|v| ["2.0", "2.1"].contains(v)).unwrap_or("2.0");
+        (Format::Pmx, version.to_string(), meta_pmx(p), None)
     } else {
         // shortcut: a plain glTF model has no thumbnail (the placeholder is shown); render one if the list needs it.
         let version = g["asset"]["version"].as_str().unwrap_or("2.0").chars().take(16).collect();
         (Format::Glb, version, meta_glb(&g), None)
     };
-    if format == Format::Glb {
+    if format != Format::Vrm {
         // Only a skeleton can be animated: at least one skin whose joints are nodes, used by a mesh node.
         let nodes = arr(&g, "nodes");
         let skinned = arr(&g, "skins").iter().any(|s| {
@@ -586,6 +600,10 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         stats,
         thumbnail: thumbnail.is_some(),
         meta,
+        missing_textures: match format {
+            Format::Pmx => list(&g["asset"]["extras"][crate::pmx::MARKER], "missingTextures").into_iter().map(|t| t.chars().filter(|c| !c.is_control()).collect()).collect(),
+            _ => Vec::new(),
+        },
     };
     Ok(Parsed { manifest, thumbnail })
 }
@@ -638,6 +656,7 @@ fn meta_v1(m: &Value) -> Meta {
         license_name: None,
         other_permission_url: None,
         generator: None,
+        comment: None,
         avatar_permission: pick(m, "avatarPermission", &["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"]),
         commercial_usage: pick(m, "commercialUsage", &["personalNonProfit", "personalProfit", "corporation"]),
         credit_notation: pick(m, "creditNotation", &["required", "unnecessary"]),
@@ -674,6 +693,7 @@ fn meta_v0(m: &Value) -> Meta {
         license_name: field(m, "licenseName"),
         other_permission_url: field(m, "otherPermissionUrl"),
         generator: None,
+        comment: None,
         avatar_permission: match s("allowedUserName") {
             Some("OnlyAuthor") => "onlyAuthor".into(),
             Some("ExplicitlyLicensedPerson") => "onlySeparatelyLicensedPerson".into(),
@@ -732,6 +752,7 @@ fn meta_glb(g: &Value) -> Meta {
         license_name: licence.clone(),
         other_permission_url: None,
         generator: field(asset, "generator"),
+        comment: None,
         avatar_permission: unknown(),
         commercial_usage: unknown(),
         credit_notation: unknown(),
@@ -764,6 +785,46 @@ fn meta_glb(g: &Value) -> Meta {
     m
 }
 
+/// An MMD model's names and comments from the converter's marker (pmx.rs). MMD models state their terms of use only as
+/// free text in the comment, so every permission stays unknown and exporting always asks.
+fn meta_pmx(p: &Value) -> Meta {
+    // One line without control characters; the comment keeps its line breaks and tabs.
+    let line = |k: &str| field(p, k).map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|s| !s.trim().is_empty());
+    let block = |k: &str| {
+        let s = p.get(k).and_then(Value::as_str).unwrap_or_default().replace("\r\n", "\n").replace('\r', "\n");
+        let s: String = s.chars().filter(|&c| !c.is_control() || c == '\n' || c == '\t').collect();
+        Some(s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let comment = match (block("comment"), block("commentEn")) {
+        (Some(a), Some(b)) if a != b => Some(format!("{a}\n\n{b}")),
+        (a, b) => a.or(b),
+    };
+    let unknown = || "unknown".to_string();
+    Meta {
+        name: line("name").or_else(|| line("nameEn")),
+        version: None,
+        authors: Vec::new(),
+        copyright_information: None,
+        contact_information: None,
+        references: Vec::new(),
+        license_url: None,
+        other_license_url: None,
+        license_name: None,
+        other_permission_url: None,
+        generator: None,
+        comment: comment.map(|c| c.chars().take(MAX_COMMENT_CHARS).collect()),
+        avatar_permission: unknown(),
+        commercial_usage: unknown(),
+        credit_notation: unknown(),
+        modification: unknown(),
+        allow_redistribution: Allow::Unknown,
+        allow_excessively_violent_usage: Allow::Unknown,
+        allow_excessively_sexual_usage: Allow::Unknown,
+        allow_antisocial_or_hate_usage: Allow::Unknown,
+        allow_political_or_religious_usage: Allow::Unknown,
+    }
+}
+
 /// A Creative Commons licence recognised from an SPDX-like id at the start of the text (`CC0`, `CC0-1.0`, `CC-BY-4.0`,
 /// `CC-BY-NC-SA-4.0`, optionally followed by a link): CC0, or CC BY with its NC/ND flags. Anything else is None.
 struct Cc {
@@ -794,6 +855,32 @@ fn cc_licence(s: &str) -> Option<Cc> {
     Some(cc)
 }
 
+/// A binary glTF file from its JSON (padded with spaces) and its BIN chunk (padded with zeros; none if empty).
+pub fn write_glb(gltf: &Value, bin: &[u8]) -> Vec<u8> {
+    let mut j = serde_json::to_vec(gltf).unwrap_or_default();
+    while !j.len().is_multiple_of(4) {
+        j.push(b' ');
+    }
+    let pad = (4 - bin.len() % 4) % 4;
+    let total = 12 + 8 + j.len() + if bin.is_empty() { 0 } else { 8 + bin.len() + pad };
+    // A length over 4 GiB cannot be written; the file then fails its own length check when it is read.
+    let u32_of = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
+    let mut b = Vec::with_capacity(total);
+    b.extend(b"glTF");
+    b.extend(2u32.to_le_bytes());
+    b.extend(u32_of(total));
+    b.extend(u32_of(j.len()));
+    b.extend(b"JSON");
+    b.extend(j);
+    if !bin.is_empty() {
+        b.extend(u32_of(bin.len() + pad));
+        b.extend(b"BIN\0");
+        b.extend(bin);
+        b.extend(std::iter::repeat_n(0, pad));
+    }
+    b
+}
+
 /// The manifest of a 3D character folder.
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let f = dir.join(MANIFEST_FILE);
@@ -816,27 +903,7 @@ pub(crate) mod tests {
 
     /// A minimal GLB: `gltf` as the JSON chunk (padded with spaces) and `bin` as the BIN chunk.
     pub fn glb(gltf: &Value, bin: &[u8]) -> Vec<u8> {
-        let mut j = serde_json::to_vec(gltf).unwrap();
-        while !j.len().is_multiple_of(4) {
-            j.push(b' ');
-        }
-        let mut bin = bin.to_vec();
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        let total = 12 + 8 + j.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
-        let mut b = b"glTF".to_vec();
-        b.extend(2u32.to_le_bytes());
-        b.extend(u32::try_from(total).unwrap().to_le_bytes());
-        b.extend(u32::try_from(j.len()).unwrap().to_le_bytes());
-        b.extend(b"JSON");
-        b.extend(j);
-        if !bin.is_empty() {
-            b.extend(u32::try_from(bin.len()).unwrap().to_le_bytes());
-            b.extend(b"BIN\0");
-            b.extend(bin);
-        }
-        b
+        write_glb(gltf, bin)
     }
 
     pub fn png(w: u32, h: u32) -> Vec<u8> {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
@@ -256,4 +257,49 @@ test('a skeleton with unknown names loads; the essential bones are listed and no
   assert.equal(vrm.humanoid.getNormalizedBoneNode('head'), null)
   assert.ok(vrm.humanoid.getNormalizedBoneNode('hips'), 'xxxxxxxxx:Hips still has a known base name')
   vrm.update(0) // no throw without the bones
+})
+
+test('MMD standard bone names, Japanese and English', () => {
+  const jp = ['全ての親', 'センター', 'グルーブ', '上半身', '上半身2', '首', '頭', '左肩', '左腕', '左腕捩', '左ひじ', '左手首', '右肩', '右腕', '右ひじ', '右手首', '下半身', '左足', '左ひざ', '左足首', '左足D', '左足ＩＫ', '右足', '右ひざ', '右足首']
+  const r = resolveHumanoid(jp)
+  assert.deepEqual(
+    [r.hips, r.spine, r.chest, r.neck, r.head, r.leftShoulder, r.leftUpperArm, r.leftLowerArm, r.leftHand, r.rightLowerArm, r.leftUpperLeg, r.leftLowerLeg, r.leftFoot, r.rightFoot],
+    ['センター', '上半身', '上半身2', '首', '頭', '左肩', '左腕', '左ひじ', '左手首', '右ひじ', '左足', '左ひざ', '左足首', '右足首'],
+  )
+  assert.equal(r.upperChest, undefined)
+  const en = ['center', 'upper body', 'upper body2', 'neck', 'head', 'shoulder_L', 'arm_L', 'elbow_L', 'wrist_L', 'arm_R', 'elbow_R', 'lower body', 'leg_L', 'knee_L', 'ankle_L']
+  const e = resolveHumanoid(en)
+  assert.deepEqual(
+    [e.hips, e.spine, e.chest, e.neck, e.head, e.leftShoulder, e.leftUpperArm, e.leftLowerArm, e.leftHand, e.rightLowerArm, e.leftUpperLeg, e.leftLowerLeg, e.leftFoot],
+    ['center', 'upper body', 'upper body2', 'neck', 'head', 'shoulder_L', 'arm_L', 'elbow_L', 'wrist_L', 'elbow_R', 'leg_L', 'knee_L', 'ankle_L'],
+  )
+  // A skeleton with real hips keeps them; without knees `leg` stays the lower leg (Mixamo).
+  assert.equal(resolveHumanoid(['Center', 'Hips']).hips, 'Hips')
+  assert.equal(resolveHumanoid(['LeftUpLeg', 'LeftLeg']).leftLowerLeg, 'LeftLeg')
+})
+
+test('the converted MMD test figure (src-tauri pmx.rs) binds its bones and morphs and faces the camera', async () => {
+  // Written by the Rust test pmx::tests::ts_fixture_is_current, which also checks it is current.
+  const bytes = readFileSync(new URL('./fixtures/mmd-figure.glb', import.meta.url))
+  const gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '')
+  const { vrm, missing } = glbVrm(gltf)
+  assert.deepEqual(missing, [])
+  const raw = (b: Parameters<typeof vrm.humanoid.getRawBoneNode>[0]) => vrm.humanoid.getRawBoneNode(b)!
+  assert.equal(raw('hips').name, 'センター')
+  assert.equal(raw('leftLowerArm').name, '左ひじ')
+  // Morphs become expressions, one per name over every mesh that has it; autoMap finds the standard names.
+  const names = Object.keys(vrm.expressionManager!.expressionMap)
+  const auto = autoMap(names)
+  assert.deepEqual([auto.aa, auto.ih, auto.ou, auto.ee, auto.oh, auto.blink, auto.happy, auto.angry], ['あ', 'い', 'う', 'え', 'お', 'まばたき', '笑い', '怒り'])
+  assert.equal(vrm.expressionManager!.getExpression('怒り')!.binds.length, 2, 'head and eyes')
+  // Left arm at +x, toes towards +z (the camera); A-pose arms (45 degrees down) are measured from the bones.
+  vrm.scene.updateMatrixWorld(true)
+  const at = (b: Parameters<typeof raw>[0]) => raw(b).getWorldPosition(new THREE.Vector3())
+  assert.ok(at('leftUpperArm').x > 0.1 && at('rightUpperArm').x < -0.1)
+  const toe = gltf.scene.getObjectByName('左つま先')!.getWorldPosition(new THREE.Vector3())
+  assert.ok(toe.z > 0.1 && toe.z > at('leftFoot').z, `toes at z ${toe.z}`)
+  const [a, b] = [at('leftUpperArm'), at('leftLowerArm')]
+  near(armRestDown(b.x - a.x, b.y - a.y, -1), ARM_DOWN - Math.PI / 4, 1e-6)
+  // Metres: the head bone at 16 MMD units of 8 cm.
+  near(at('head').y, 1.28, 1e-5)
 })

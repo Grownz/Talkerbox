@@ -223,7 +223,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
-- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm` or `.glb`,
+- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`, `.glb`, `.pmx` or `.zip`,
   `avatar_import_model`) reads the file in Rust by path (the content decides, never the extension; the size is checked
   before anything is allocated and the read stops after the limit) and checks it before anything is stored: GLB
   header (`glTF`, version 2, declared length = file length), every chunk inside the file, the JSON chunk first,
@@ -239,10 +239,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   arithmetic on lengths is checked; a fuzz test flips random bytes of a model and truncates it at every byte). Nothing
   in the model is decoded or run. The stored `originalName` is the bare file name without control characters, at
   most 255 characters. The character folder then holds `model.vrm` or `model.glb` (the original bytes), `model3d.json`
-  (manifest `version: 1`: `format` (`vrm` or `glb`; FBX and MMD are planned as further values), `file` (must be
+  (manifest `version: 1`: `format` (`vrm`, `glb` or `pmx`; FBX is planned as a further value), `file` (must be
   the name of its format, else the manifest is refused), `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`; `glb`:
-  the glTF version), `stats` (the counts above plus `imageBytes`), `thumbnail`,
-  `meta`) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
+  the glTF version; `pmx`: `2.0`/`2.1`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
+  `meta`, and for MMD `missingTextures`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
   the image checks) or a 1 x 1 placeholder PNG. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
   2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
   texts (`name`, `version`, `authors`, `copyrightInformation`, `contactInformation`, `references`, `licenseUrl`,
@@ -272,6 +272,11 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
   | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 64 |
   | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
+  | `MAX_COMMENT_CHARS` | 8,000 | MMD comment (terms of use) in `meta.comment` |
+  | `pmx::MAX_VERTICES` / `MAX_MORPHS` / `MAX_MORPH_OFFSETS` | 1,000,000 / 5,000 / 4,000,000 | PMX vertices, morphs, vertex morph offsets (bones: `MAX_JOINTS`, faces: `MAX_TRIANGLES`, materials and textures: `MAX_MATERIALS`/`MAX_TEXTURES`) |
+  | `pmx::MAX_TEXT_BYTES` | 256 KB | one PMX text field |
+  | `pmx::MAX_ZIP_ENTRIES` | 2,000 | entries of an MMD `.zip` (the zip and all bytes read from it: `MAX_MODEL_BYTES`) |
+  | `pmx::MAX_DECODE_BYTES` | 256 MB | decoder memory for one BMP/TGA/TIFF/GIF texture (`image` crate limits; sides at most `rig::MAX_SIDE`) |
 
   **Plain glTF models (`glb`)** must have a skin whose joints are nodes and a mesh node using a skin ("The model has
   no skeleton (skin); only rigged models can be used"); every other check and limit is the same as for VRM. They have
@@ -284,6 +289,41 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   any `-NC` or `-ND` (redistribution no; ND: modification prohibited; NC: non-commercial). So exporting such a model
   asks unless the licence is CC0 or CC BY. `.tbavatar` packages carry `model.glb`; on import the model is stored under
   the name its content calls for.
+
+  **MMD models (`pmx`, `src-tauri/src/pmx.rs`)**: three.js 0.187 no longer ships an MMD loader, so the `.pmx` is
+  converted once, at import, into a binary glTF and stored as `mmd.glb`; from then on it is checked, stored, exported
+  and rendered exactly like a plain glTF model (no new command or permission; the original `.pmx` is not kept).
+  `model_source` (`rig.rs`) decides by content: `PK\x03\x04` is a zip, `PMX ` a model whose textures come from its
+  folder; `Pmd`, `Vocaloid Motion Data` and `Vocaloid Pose Data` are refused with the reason. The parser reads PMX
+  2.0/2.1 (UTF-16LE or UTF-8 texts, index sizes 1/2/4) with checked reads only: every count is checked against the
+  bytes left and the caps above before anything is allocated, non-finite floats become 0, bone parent cycles are cut;
+  a fuzz test truncates the fixture at every byte and flips random bytes. Conversion: 1 MMD unit = 0.08 m, z negated
+  and triangle winding reversed so the model faces +z with its left at +x (as VRM 1.0); one mesh per material with
+  only the vertices it uses, all sharing one skin of all bones (inverse bind matrices are translations, bones have no
+  rotation); BDEF1/2/4 weights, SDEF as BDEF2, QDEF as BDEF4; vertex morphs as sparse morph targets on the meshes they
+  touch, group morphs of vertex morphs expanded, bone, UV, material, flip and impulse morphs dropped; materials are
+  PBR (metallic 0, roughness 1, the diffuse colour and alpha, `BLEND` when the colour or texture has alpha, double
+  sided when the material says so) in the PMX draw order; toon, sphere and edge settings are ignored. Texture paths
+  (`rel_path`) must be relative and stay inside the model's folder: absolute, UNC, drive or stream (`:`) paths, `..`,
+  NUL and control characters, device names (`CON`, `COM1` …) and names ending in a dot or space are refused; a folder
+  path is canonicalized and must still start with the canonical model folder (no symlink escapes). A `.zip` is never
+  extracted to disk: at most `MAX_ZIP_ENTRIES` entries, the zip and the sum of all bytes read at most
+  `MAX_MODEL_BYTES`, each read stops at the declared size, which must match; the largest `.pmx` in it is used and
+  textures are looked up by their path with `\` as `/`, ignoring case (names in a legacy code page are compared as
+  bytes, so Japanese names from such zips are reported missing with a hint to unpack). PNG, JPEG, WebP and AVIF are
+  embedded as they are (AVIF with `EXT_texture_avif`); BMP, TGA, TIFF and GIF are decoded with the `image` crate
+  (only these decoders and the PNG encoder; `Limits` with `rig::MAX_SIDE` per side and `MAX_DECODE_BYTES`) and stored
+  as PNG (alpha dropped when it is all opaque or all clear); DDS and anything else, a texture over the size limits or
+  over the remaining `MAX_TEXTURE_GPU_BYTES` budget is left out and listed. The converted file carries
+  `asset.extras.talkerboxPmx` (`version`, `name`, `nameEn`, `comment`, `commentEn`, `missingTextures`); `parse`
+  recognises it, so the format survives a `.tbavatar` round trip. `meta.name` is the model name, `meta.comment` the
+  Japanese and English comments (MMD terms of use are free text), every permission `unknown`, so exporting always
+  asks; `missingTextures` (path and reason) is shown in the Licence panel and as a warning in Edit model.
+  The renderer treats it as a `glb`: `resolveHumanoid` knows the standard Japanese bone names (センター as hips,
+  上半身/上半身2, 首, 頭, 左右 肩/腕/ひじ/手首/足/ひざ/足首) and the English ones (`center`, `upper body`, `arm_L`,
+  `elbow_L`, `wrist_L`, `leg_L`, `knee_L`, `ankle_L`), and `autoMap` the standard morph names (あ い う え お, まばたき,
+  笑い, 悲しい/困る, 怒り, びっくり/驚き). `tests/fixtures/mmd-figure.glb` is the converted test figure, written and kept
+  current by `pmx::tests::ts_fixture_is_current` (`TALKERBOX_WRITE_FIXTURES=1`) and loaded by `tests/humanoidMap.test.ts`.
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
@@ -931,6 +971,7 @@ src-tauri/src/
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
   rig.rs             avatar characters: rig.json model, validation, image and 3D model import and read, .tbavatar (unit-tested)
   model3d.rs         VRM and GLB import checks (GLB structure, caps, AVIF headers), licence data, model3d.json (unit-tested)
+  pmx.rs             MMD import: PMX parser, folder and zip texture lookup, texture conversion, PMX to GLB (unit-tested)
   sam.rs             smart select: pinned downloads, ONNX Runtime + MobileSAM encoder/decoder (unit-tested)
   inpaint.rs         AI fill under moved parts: LaMa download and one-shot inference (unit-tested)
   config.rs          settings.json

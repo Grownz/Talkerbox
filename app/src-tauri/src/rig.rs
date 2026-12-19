@@ -32,7 +32,7 @@ pub enum Kind {
     Fullbody,
 }
 
-/// How a character is drawn: `2d` from its image and parts, `3d` from `model.vrm` or `model.glb` (the image is then the model's
+/// How a character is drawn: `2d` from its image and parts, `3d` from `model.vrm`, `model.glb` or `mmd.glb` (the image is then the model's
 /// thumbnail or a placeholder, and there are no mask, parts, mouth or fill). Absent in files written before 3D.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Engine {
@@ -616,14 +616,14 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
 }
 
 /// Copies a VRM or plain glTF model into a new 3D character (`model.vrm` or `model.glb`, `model3d.json`, the thumbnail
-/// or a placeholder as the image). The model is checked by `model3d::parse` first; its name is the model's own name,
-/// else the file name.
+/// or a placeholder as the image); an MMD model (a `.pmx` file with its textures, or a `.zip` holding one) is converted
+/// into a glTF model first (pmx.rs) and stored as `mmd.glb`. The model is checked by `model3d::parse`; its name is the
+/// model's own name, else the file name.
 pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
     use crate::model3d;
-    let bytes = read_model(src)?;
-    let file_name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (bytes, file_name) = model_source(src)?;
     let parsed = model3d::parse(&bytes, &file_name)?;
-    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let name = [parsed.manifest.meta.name.clone().unwrap_or_default(), stem]
         .iter()
         .find_map(|n| clean_name(&n.chars().take(MAX_NAME_CHARS).collect::<String>()).ok())
@@ -634,6 +634,27 @@ pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
     let manifest = serde_json::to_vec_pretty(&parsed.manifest).map_err(|e| e.to_string())?;
     store_new(root, &rig, &[(&rig.image.file, &image), (model3d::MANIFEST_FILE, &manifest), (&parsed.manifest.file, &bytes)])?;
     Ok(rig)
+}
+
+/// The glTF bytes of the model at `src` and the file name to show: told by the content, a zip holds an MMD model, a
+/// PMX file is converted with its textures from its folder, the older MMD formats get a clear refusal, and anything
+/// else is read as it is (a VRM or glTF model, or refused by `model3d::parse`).
+fn model_source(src: &Path) -> Result<(Vec<u8>, String), String> {
+    use std::io::Read;
+    let file_name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut head = Vec::new();
+    std::fs::File::open(src).and_then(|f| f.take(32).read_to_end(&mut head)).map_err(|e| format!("Cannot read the model: {e}"))?;
+    if head.starts_with(b"PK\x03\x04") {
+        return crate::pmx::from_zip(src);
+    }
+    if let Some(why) = crate::pmx::not_pmx(&head) {
+        return Err(why.into());
+    }
+    let bytes = read_model(src)?;
+    if head.starts_with(b"PMX ") {
+        return Ok((crate::pmx::from_folder(&bytes, src)?, file_name));
+    }
+    Ok((bytes, file_name))
 }
 
 /// Licence data and statistics of a 3D character.
@@ -702,8 +723,8 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The model file of a 3D character, for the 3D view: the file its manifest names (`model.vrm` or `model.glb`, nothing
-/// else), only for a character with the 3D engine, at most `MAX_MODEL_BYTES` (checked at import; checked again, as the
+/// The model file of a 3D character, for the 3D view: the file its manifest names (`model.vrm`, `model.glb` or
+/// `mmd.glb`, nothing else), only for a character with the 3D engine, at most `MAX_MODEL_BYTES` (checked at import; checked again, as the
 /// folder can be edited by hand).
 pub fn model(root: &Path, id: &str) -> Result<Vec<u8>, String> {
     let dir = root.join(id);
@@ -738,7 +759,7 @@ pub fn image(root: &Path, id: &str) -> Result<Vec<u8>, String> {
 // ---------- export and import of a whole character ----------
 
 /// An exported character (`.tbavatar`) is a zip with `rig.json`, the image and, with an AI fill, `fill.png`; a 3D
-/// character has `model3d.json` and `model.vrm` or `model.glb` instead of the fill. Larger packages are refused before they are
+/// character has `model3d.json` and `model.vrm`, `model.glb` or `mmd.glb` instead of the fill. Larger packages are refused before they are
 /// opened: two images, the rig and a little zip overhead, or for 3D the model, its manifest, the image and the rig.
 const MAX_PACKAGE_BYTES: u64 = 2 * MAX_IMAGE_BYTES + MAX_RIG_BYTES + 64 * 1024;
 const MAX_PACKAGE_3D_BYTES: u64 = crate::model3d::MAX_MODEL_BYTES + crate::model3d::MAX_MANIFEST_BYTES + MAX_IMAGE_BYTES + MAX_RIG_BYTES + 64 * 1024;
@@ -956,7 +977,7 @@ pub async fn avatar_fill(app: AppHandle, id: String) -> Result<Response, String>
     tauri::async_runtime::spawn_blocking(move || fill(&root, &id)).await.map_err(|e| e.to_string())?.map(Response::new)
 }
 
-/// Raw bytes of a 3D character's model (`model.vrm` or `model.glb`, up to 200 MB) for the 3D view; no JSON encoding.
+/// Raw bytes of a 3D character's model (`model.vrm`, `model.glb` or `mmd.glb`, up to 200 MB) for the 3D view; no JSON encoding.
 #[tauri::command]
 pub async fn avatar_model(app: AppHandle, id: String) -> Result<Response, String> {
     let root = root(&app)?;
@@ -1506,6 +1527,46 @@ mod tests {
         g["skins"] = serde_json::json!([]);
         std::fs::write(&src, crate::model3d::tests::glb(&g, &[0; 8])).unwrap();
         assert!(import_model(&avatars, &src).unwrap_err().contains("no skeleton"));
+        assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), before);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pmx_import_export_roundtrip() {
+        use crate::model3d::{Allow, Format};
+        let root = tmp_root("pmx");
+        let avatars = root.join("avatars");
+        let src = crate::pmx::tests::folder(&root);
+        let rig = import_model(&avatars, &src).unwrap();
+        assert_eq!((rig.name.as_str(), rig.engine, rig.image.width), ("テスト人形", Engine::Model, 1));
+        let info = model_info(&avatars, &rig.id).unwrap();
+        assert_eq!((info.format, info.file.as_str(), info.original_name.as_str()), (Format::Pmx, "mmd.glb", "model.pmx"));
+        assert_eq!((info.meta.allow_redistribution, info.missing_textures.len(), info.stats.images), (Allow::Unknown, 2, 2));
+        assert!(info.meta.comment.as_deref().is_some_and(|c| c.starts_with("利用規約")));
+        // The 3D view gets the converted model, the only model file in the folder.
+        assert!(model(&avatars, &rig.id).unwrap().starts_with(b"glTF"));
+        assert!(avatars.join(&rig.id).join("mmd.glb").is_file() && !avatars.join(&rig.id).join("model.pmx").exists());
+        // Its terms are free text: export asks first; the package brings back the format, comment and missing textures.
+        assert_eq!(export_bytes(&avatars, &rig.id, false).unwrap_err(), RIGHTS_NOT_CONFIRMED);
+        let file = root.join("figure.tbavatar");
+        export_file(&avatars, &rig.id, true, &file).unwrap();
+        let back = import_package(&avatars, &file).unwrap();
+        assert_eq!(model_info(&avatars, &back.id).unwrap(), info);
+        // From a zip: the .pmx file's name is shown.
+        let zip = root.join("figure.zip");
+        std::fs::write(&zip, crate::pmx::tests::zipped("Figure/", &[])).unwrap();
+        let z = import_model(&avatars, &zip).unwrap();
+        let zi = model_info(&avatars, &z.id).unwrap();
+        assert_eq!((zi.format, zi.original_name.as_str(), zi.stats.images), (Format::Pmx, "Figure.pmx", 2));
+        // Older MMD formats and motion files are refused by their content, whatever the name; nothing is left behind.
+        let before = std::fs::read_dir(&avatars).unwrap().count();
+        for (bytes, why) in [(&b"Pmd\0\0\x80\x3f"[..], "PMD"), (b"Vocaloid Motion Data 0002\0\0\0\0\0", "motion"), (b"Vocaloid Pose Data file\r\n", "pose")] {
+            let f = root.join("thing.pmx");
+            std::fs::write(&f, bytes).unwrap();
+            assert!(import_model(&avatars, &f).unwrap_err().contains(why), "{why}");
+        }
+        std::fs::write(&zip, package(&[("readme.txt", b"hi".to_vec())])).unwrap();
+        assert!(import_model(&avatars, &zip).unwrap_err().contains("no .pmx model"));
         assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), before);
         let _ = std::fs::remove_dir_all(root);
     }

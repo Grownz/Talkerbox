@@ -92,21 +92,22 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
 /**
  * Names that stand for each target in other conventions, tried in this order after the exact VRM 1.0 preset: VRM 0.x
  * blend shapes (A I U E O, Joy, Sorrow, Angry, Blink), Oculus visemes, ARKit-style names where one name means the same
- * thing, and VRoid morph targets (`Fcl_*`, as plain glTF models exported from VRoid have them). Matching ignores case;
+ * thing, VRoid morph targets (`Fcl_*`, as plain glTF models exported from VRoid have them) and MMD's standard morph
+ * names (あ い う え お, まばたき, 笑い, 悲しい/困る, 怒り, びっくり/驚き, and `smile` of English names). Matching ignores case;
  * a name with a mesh prefix (`Face.Fcl_MTH_A`, as morph targets of exported models are often called) counts last.
  * No mixes: a target with no 1:1 counterpart stays unmapped (ARKit's eyeBlinkLeft/Right are two separate choices).
  */
 const CANDIDATES: Record<Target, string[]> = {
-  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen', 'Fcl_MTH_A'],
-  ih: ['ih', 'i', 'viseme_I', 'Fcl_MTH_I'],
-  ee: ['ee', 'e', 'viseme_E', 'Fcl_MTH_E'],
-  oh: ['oh', 'o', 'viseme_O', 'mouthFunnel', 'Fcl_MTH_O'],
-  ou: ['ou', 'u', 'viseme_U', 'mouthPucker', 'Fcl_MTH_U'],
-  blink: ['blink', 'eyeBlink', 'eyesClosed', 'Fcl_EYE_Close'],
-  happy: ['happy', 'joy', 'mouthSmile', 'Fcl_ALL_Joy'],
-  sad: ['sad', 'sorrow', 'Fcl_ALL_Sorrow'],
-  angry: ['angry', 'Fcl_ALL_Angry'],
-  surprised: ['surprised', 'surprise', 'Fcl_ALL_Surprised'],
+  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen', 'Fcl_MTH_A', 'あ'],
+  ih: ['ih', 'i', 'viseme_I', 'Fcl_MTH_I', 'い'],
+  ee: ['ee', 'e', 'viseme_E', 'Fcl_MTH_E', 'え'],
+  oh: ['oh', 'o', 'viseme_O', 'mouthFunnel', 'Fcl_MTH_O', 'お'],
+  ou: ['ou', 'u', 'viseme_U', 'mouthPucker', 'Fcl_MTH_U', 'う'],
+  blink: ['blink', 'eyeBlink', 'eyesClosed', 'Fcl_EYE_Close', 'まばたき'],
+  happy: ['happy', 'joy', 'mouthSmile', 'Fcl_ALL_Joy', '笑い', 'smile'],
+  sad: ['sad', 'sorrow', 'Fcl_ALL_Sorrow', '悲しい', '困る'],
+  angry: ['angry', 'Fcl_ALL_Angry', '怒り'],
+  surprised: ['surprised', 'surprise', 'Fcl_ALL_Surprised', 'びっくり', '驚き'],
   lookUp: ['lookUp'],
 }
 
