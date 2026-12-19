@@ -16,15 +16,18 @@
     "@tauri-apps/cli": "^2.12.4",
     "@tsconfig/svelte": "^5.0.8",
     "@types/node": "^24.19.2",
+    "@types/three": "0.187.0",
     "svelte": "^5.57.3",
     "svelte-check": "^4.7.7",
     "typescript": "~6.0.3",
     "vite": "^8.3.6"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
     "@tauri-apps/api": "^2.12.4",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "flag-icons": "^7.6.0",
-    "markdown-it": "15.0.3"
+    "markdown-it": "15.0.3",
+    "three": "0.187.0"
   }
 }

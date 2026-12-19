@@ -7,5 +7,6 @@ export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
   server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
-  build: { rollupOptions: { input: { main: 'index.html', puppet: 'puppet.html' } } },
+  // The 3D view's chunk (three.js, three-vrm: ~770 kB, ~190 kB gzip) is loaded only when a 3D character is shown.
+  build: { rollupOptions: { input: { main: 'index.html', puppet: 'puppet.html' } }, chunkSizeWarningLimit: 800 },
 })

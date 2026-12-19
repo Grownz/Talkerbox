@@ -1476,6 +1476,7 @@ pub fn run() {
             rig::avatar_delete,
             rig::avatar_image,
             rig::avatar_fill,
+            rig::avatar_model,
             rig::avatar_save_fill,
             rig::avatar_export,
             rig::avatar_import_package,

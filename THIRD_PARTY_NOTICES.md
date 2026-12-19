@@ -21,6 +21,8 @@ against a primary source.
 | @tauri-apps/api, @tauri-apps/plugin-dialog | 2.12.4, 2.8.4 | Apache-2.0 OR MIT | Copyright (c) 2017 - Present Tauri Apps Contributors; The Tauri Programme in the Commons Conservancy | bundled (in the frontend) |
 | flag-icons | 7.6.0 | MIT | Copyright (c) 2013 Panayiotis Lipiridis | bundled (in the frontend) |
 | markdown-it (renders chat replies) with mdurl, linkify-it, uc.micro, punycode.js | 15.0.3; mdurl 2.1.0, linkify-it 6.1.0, uc.micro 3.0.0, punycode.js 2.3.1 | MIT | Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin (markdown-it, mdurl); Copyright (c) 2015 Vitaly Puzrin (linkify-it); Copyright Mathias Bynens (uc.micro, punycode.js) | bundled (in the frontend) |
+| three.js (3D view of 3D characters, including the GLTFLoader add-on) | 0.187.0 | MIT | Copyright © 2010-2026 three.js authors | bundled (in the frontend, a separate chunk loaded only for 3D characters) |
+| @pixiv/three-vrm with three-vrm-core, three-vrm-materials-mtoon, three-vrm-materials-v0compat, three-vrm-materials-hdr-emissive-multiplier, three-vrm-node-constraint, three-vrm-springbone | 3.6.1 (each) | MIT | Copyright (c) 2019-2026 pixiv Inc. | bundled (in the same chunk) |
 | entities (HTML entity tables, used by markdown-it) | 8.1.0 | BSD-2-Clause (section 6.4) | Copyright (c) Felix Böhm | bundled (in the frontend) |
 
 No GPL or LGPL crate is part of the Windows dependency tree. A per-crate listing can be produced with

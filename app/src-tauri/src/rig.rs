@@ -687,6 +687,21 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// The model file of a 3D character, for the 3D view. Only `model.vrm` of a character with the 3D engine, at most
+/// `MAX_MODEL_BYTES` (checked at import; checked again, as the folder can be edited by hand).
+pub fn model(root: &Path, id: &str) -> Result<Vec<u8>, String> {
+    use crate::model3d::{MAX_MODEL_BYTES, MODEL_FILE};
+    if load(root, id)?.engine != Engine::Model {
+        return Err("This character has no 3D model".into());
+    }
+    let f = root.join(id).join(MODEL_FILE);
+    let len = std::fs::metadata(&f).map_err(|e| format!("Cannot read the model: {e}"))?.len();
+    if len > MAX_MODEL_BYTES {
+        return Err(format!("The model is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
+    }
+    std::fs::read(&f).map_err(|e| format!("Cannot read the model: {e}"))
+}
+
 pub fn image(root: &Path, id: &str) -> Result<Vec<u8>, String> {
     let rig = load(root, id)?;
     std::fs::read(root.join(id).join(&rig.image.file)).map_err(|e| format!("Cannot read the character image: {e}"))
@@ -882,6 +897,13 @@ pub async fn avatar_image(app: AppHandle, id: String) -> Result<Response, String
 pub async fn avatar_fill(app: AppHandle, id: String) -> Result<Response, String> {
     let root = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || fill(&root, &id)).await.map_err(|e| e.to_string())?.map(Response::new)
+}
+
+/// Raw bytes of a 3D character's model (`model.vrm`, up to 200 MB) for the 3D view; no JSON encoding.
+#[tauri::command]
+pub async fn avatar_model(app: AppHandle, id: String) -> Result<Response, String> {
+    let root = root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || model(&root, &id)).await.map_err(|e| e.to_string())?.map(Response::new)
 }
 
 /// Stores the AI fill (raw body: PNG bytes; header `x-id`). The editor calls it right before saving the rig.
@@ -1364,6 +1386,14 @@ mod tests {
         std::fs::File::create(&bad).unwrap().set_len(crate::model3d::MAX_MODEL_BYTES + 1).unwrap();
         assert!(import_model(&avatars, &bad).unwrap_err().contains("larger"));
         assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), 3, "no temporary folder is left");
+        // The 3D view gets the model file of a 3D character only: no 2D character, no bad id, no oversized file.
+        assert_eq!(model(&avatars, &rig.id).unwrap(), std::fs::read(dir.join(MODEL_FILE)).unwrap());
+        assert!(model(&avatars, &flat.id).unwrap_err().contains("no 3D model"));
+        for bad_id in ["", "../tiny", "Tiny", "tiny/..", "-tiny", "missing"] {
+            assert!(model(&avatars, bad_id).is_err(), "{bad_id}");
+        }
+        std::fs::File::options().write(true).open(dir.join(MODEL_FILE)).unwrap().set_len(crate::model3d::MAX_MODEL_BYTES + 1).unwrap();
+        assert!(model(&avatars, &rig.id).unwrap_err().contains("larger"));
         delete(&avatars, &rig.id).unwrap();
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(root);

@@ -13,6 +13,7 @@
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
+  import { notice3d, paused } from './view3d'
   import VoicePicker from './VoicePicker.svelte'
 
   type Listen = <T>(event: string, cb: (e: { payload: T }) => void) => Promise<() => void>
@@ -24,8 +25,8 @@
 
   let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, character: null, rev: 0 })
   let host: HTMLDivElement
-  // shortcut: a 3D character shows the demo figure with a notice until the 3D renderer exists (roadmap Phase 2).
-  let no3d = $state(false)
+  // Why a 3D character is shown as the demo figure (no WebGL, software rendering, broken model); '' otherwise.
+  let notice = $state('')
 
   // Transparent mode: the window itself is transparent, so html/body must not paint the theme background.
   $effect(() => {
@@ -86,21 +87,30 @@
       let next: Puppet | null = null
       let url = ''
       let fill: ImageBitmap | null = null
-      let is3d = false
+      let why = ''
       if (id) {
+        let is3d = false
         try {
           const rig = await api.avatarLoad(id)
           is3d = rig.engine === '3d'
-          if (is3d) throw null
-          url = URL.createObjectURL(await api.avatarImage(rig))
-          const img = new Image()
-          img.src = url
-          await img.decode()
-          // The AI fill under moved parts; without it (or if it cannot be read) the classic fill is used.
-          fill = rig.fill?.mode === 'ai' && rig.fill.image ? await api.avatarFill(id).then(createImageBitmap, () => null) : null
-          if (token === loading) next = new RigPuppet(host, rig, img, fill)
+          if (is3d) {
+            // A separate chunk (three.js, three-vrm), loaded only now.
+            const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
+            const v = await loadVrm(() => api.avatarModel(id))
+            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name)
+            else release(v.renderer, v.scene)
+          } else {
+            url = URL.createObjectURL(await api.avatarImage(rig))
+            const img = new Image()
+            img.src = url
+            await img.decode()
+            // The AI fill under moved parts; without it (or if it cannot be read) the classic fill is used.
+            fill = rig.fill?.mode === 'ai' && rig.fill.image ? await api.avatarFill(id).then(createImageBitmap, () => null) : null
+            if (token === loading) next = new RigPuppet(host, rig, img, fill)
+          }
         } catch (e) {
-          if (!is3d) console.warn(`Avatar character '${id}' could not be shown; using the demo figure`, e)
+          if (is3d) why = notice3d(e)
+          console.warn(`Avatar character '${id}' could not be shown; using the demo figure`, e)
         }
       }
       // Superseded (a newer call, or unmounted) or failed: free the image (up to 20 MB) and the fill now.
@@ -109,7 +119,7 @@
         fill?.close()
         if (token !== loading) return
       }
-      no3d = is3d
+      notice = why
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
       URL.revokeObjectURL(imageUrl)
@@ -139,7 +149,7 @@
     let minimized = false
     const run = () => {
       cancelAnimationFrame(raf)
-      raf = document.hidden || minimized || host.clientWidth < 4 || host.clientHeight < 4 ? 0 : requestAnimationFrame(frame)
+      raf = paused(document.hidden, minimized, host.clientWidth, host.clientHeight) ? 0 : requestAnimationFrame(frame)
     }
     document.addEventListener('visibilitychange', run)
     const ro = new ResizeObserver(run)
@@ -266,7 +276,7 @@
       </div>
     </header>
   {/if}
-  {#if no3d}<p class="no3d">3D rendering is not available yet</p>{/if}
+  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   <div class="figure" bind:this={host} style:opacity={docked || opts.bg === 'transparent' ? 1 : opts.opacity / 100}></div>
 </div>
 
@@ -286,7 +296,7 @@
   .figure {
     height: 100%;
   }
-  .no3d {
+  .notice {
     position: absolute;
     inset: auto 8px 8px;
     z-index: 1;

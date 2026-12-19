@@ -245,8 +245,31 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `Other` leaves them unknown). `avatar_model_info` returns the manifest; the Characters card shows a 3D badge and a
   Licence panel (links as plain text, `open_link` only opens allow-listed hosts) with warnings (no author, no licence,
   credit required, sharing not allowed or not stated). The mask, part and fill editors are not offered for 3D
-  characters, and until the renderer exists the avatar window and the docked view show the demo figure with the
-  notice "3D rendering is not available yet".
+  characters.
+- **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts`): PuppetView loads `vrmPuppet.ts` with a
+  dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 770 kB,
+  190 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
+  renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
+  raw `model.vrm` (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
+  `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). `loadVrm` first creates the WebGL renderer
+  (`alpha`, `antialias`, `premultipliedAlpha`, `failIfMajorPerformanceCaveat`) and refuses a software renderer
+  (`WEBGL_debug_renderer_info` names SwiftShader, WARP, llvmpipe or the Basic Render Driver), then fetches and parses
+  the model with `GLTFLoader` + `VRMLoaderPlugin`; textures are decoded through `TextureLoader` (`<img>`), because
+  the default `ImageBitmapLoader` uses `fetch(blob:)`, which the CSP's `connect-src` blocks. On any failure everything
+  is disposed and a `View3dError` (`webgl`, `software`, `load`) becomes the notice over the demo figure. VRM 0.x models
+  are turned with `VRMUtils.rotateVRM0` (not yet tried with a real 0.x model). The arms are lowered from the T-pose
+  (upper arms about 70 degrees); the rest-pose bounds (skinned, `Box3.setFromObject(…, true)`) and the head height
+  frame a 25 degree camera: full body when the view is at least 1.2 times taller than wide, else head and chest.
+  Three directional lights and an ambient light are fixed; the shadow is a radial-gradient canvas texture on a plane
+  (no shadow maps, fine on a transparent window). Of the pose only `blink` (VRM `blink` expression) and `sway` (spine)
+  are used, plus breathing from the time; mouth, emotions and gestures follow later. `nudge` (window drag, see
+  `moveImpulse.ts`) shifts the model root by up to 10 cm, easing back with a 0.12 s time constant, so spring bones lag;
+  chains with a `center` node move with the root and do not react. Frames are capped at 60 fps by a frame budget
+  (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
+  nothing is drawn while the view is paused (same rule as the 2D figure). A resize renders at once (no flicker).
+  `destroy` disposes geometries, materials, textures and skeletons (`VRMUtils.deepDispose`), the renderer and forces
+  a context loss; a superseded load is disposed the same way. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
+  (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame.
 - **Mask editor** ("Edit mask" on a character, `src/lib/MaskEditor.svelte`, geometry in `src/lib/maskGeometry.ts`):
   outline the figure so the avatar window shows a cut-out (it renders the image clipped to the outline, which makes
   green-screen and transparent mode useful). Tools: **Polygon** (click to add points; click the first point,
@@ -744,7 +767,8 @@ them.
 - `capabilities/default.json`, window `main`: `main-window` (every app command), `core:default`,
   `dialog:allow-open`, `dialog:allow-ask`.
 - `capabilities/puppet.json`, window `puppet`: only what `puppet.html` and its imports call: `allow-avatar-load`,
-  `allow-avatar-image`, `allow-avatar-fill` (show the selected character and its stored AI fill),
+  `allow-avatar-image`, `allow-avatar-fill` (show the selected character and its stored AI fill), `allow-avatar-model`
+  (the `model.vrm` of a 3D character, read-only, id checked, at most 200 MB),
   `allow-puppet-ready` (tells the main window it is ready; the backend emits `avatar://ready`, so the page needs no
   emit permission), `core:event:allow-listen` / `allow-unlisten` for the `avatar://` events, and for its own title
   bar `allow-puppet-dock` and `allow-puppet-close` (both only act on the avatar window), `allow-puppet-set-on-top` / `allow-puppet-on-top` (the saved pin flag) and `allow-puppet-set-opacity` (only emits the value to the main window) and `allow-puppet-set-voice` (accepts only a plain voice id, `[A-Za-z0-9_-]`, 1-64 characters, and only emits it to the main window, which applies it only if the chat's current voice list contains it) plus
@@ -761,7 +785,8 @@ to `puppet.json`.
 ```
 src/                 Svelte UI (App shell, Chat, Models/Speech, Avatar page, path dialog, theme, fit toolbars, speaker queue,
                      typed API wrappers); avatar: MaskEditor/PartEditor, rig*.ts, mouthWarp, viseme, poseGen,
-                     smartSelect/smartSession (shared smart select), puppet window (puppet.html, PuppetView)
+                     smartSelect/smartSession (shared smart select), puppet window (puppet.html, PuppetView),
+                     3D view (vrmPuppet, view3d)
 tests/               node --test unit tests for the pure modules
 src-tauri/src/
   lib.rs             Tauri commands, app state, process handling
@@ -776,7 +801,7 @@ src-tauri/src/
   tinyvoca.rs        Kartoffel TinyVoca files: pinned URLs, sizes, SHA-256, sidecar arguments (unit-tested)
   stt.rs             speech input: mic capture, resampling, Vosk, idle timer, model zip install (unit-tested)
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
-  rig.rs             avatar characters: rig.json model, validation, image and 3D model import, .tbavatar (unit-tested)
+  rig.rs             avatar characters: rig.json model, validation, image and 3D model import and read, .tbavatar (unit-tested)
   model3d.rs         VRM import checks (GLB structure, caps), licence data, model3d.json (unit-tested)
   sam.rs             smart select: pinned downloads, ONNX Runtime + MobileSAM encoder/decoder (unit-tested)
   inpaint.rs         AI fill under moved parts: LaMa download and one-shot inference (unit-tested)

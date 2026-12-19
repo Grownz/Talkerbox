@@ -69,11 +69,14 @@ spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
   characters and choose which one is shown. Without one, a built-in demo figure is used.
-- **3D models (in preparation)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0, up to 200 MB) as a
+- **3D models (in progress)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0, up to 200 MB) as a
   character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
   sharing). Models with Draco, Meshopt or KTX2/Basis compression and models that load external files are refused.
-  3D rendering is not available yet: until it is, the avatar window shows the demo figure with a notice. When you
-  export a 3D character whose licence does not clearly allow sharing the model, Talkerbox asks first.
+  The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
+  clothes that swing when you drag the window); it breathes, blinks and sways and looks at you. Lip-sync and facial
+  expressions for 3D models are not done yet. 3D needs graphics hardware acceleration (WebGL): without it, or if the
+  model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
+  whose licence does not clearly allow sharing the model, Talkerbox asks first.
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.

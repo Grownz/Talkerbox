@@ -508,7 +508,7 @@
           />
           {#if c.engine === '3d'}
             <span class="s"
-              ><span class="badge" title="3D model (VRM). 3D rendering is not available yet: the avatar window shows the demo figure.">3D</span>
+              ><span class="badge" title="3D model (VRM)">3D</span>
               <span title={facts3d(models[c.id])}>{facts3d(models[c.id])}</span></span
             >
           {:else}
