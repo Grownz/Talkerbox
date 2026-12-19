@@ -91,20 +91,22 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
 
 /**
  * Names that stand for each target in other conventions, tried in this order after the exact VRM 1.0 preset: VRM 0.x
- * blend shapes (A I U E O, Joy, Sorrow, Angry, Blink), Oculus visemes and ARKit-style names where one name means the
- * same thing. Matching ignores case. No mixes: a target with no 1:1 counterpart stays unmapped.
+ * blend shapes (A I U E O, Joy, Sorrow, Angry, Blink), Oculus visemes, ARKit-style names where one name means the same
+ * thing, and VRoid morph targets (`Fcl_*`, as plain glTF models exported from VRoid have them). Matching ignores case;
+ * a name with a mesh prefix (`Face.Fcl_MTH_A`, as morph targets of exported models are often called) counts last.
+ * No mixes: a target with no 1:1 counterpart stays unmapped (ARKit's eyeBlinkLeft/Right are two separate choices).
  */
 const CANDIDATES: Record<Target, string[]> = {
-  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen'],
-  ih: ['ih', 'i', 'viseme_I'],
-  ee: ['ee', 'e', 'viseme_E'],
-  oh: ['oh', 'o', 'viseme_O'],
-  ou: ['ou', 'u', 'viseme_U'],
-  blink: ['blink', 'eyeBlink', 'eyesClosed'],
-  happy: ['happy', 'joy', 'mouthSmile'],
-  sad: ['sad', 'sorrow'],
-  angry: ['angry'],
-  surprised: ['surprised', 'surprise'],
+  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen', 'Fcl_MTH_A'],
+  ih: ['ih', 'i', 'viseme_I', 'Fcl_MTH_I'],
+  ee: ['ee', 'e', 'viseme_E', 'Fcl_MTH_E'],
+  oh: ['oh', 'o', 'viseme_O', 'mouthFunnel', 'Fcl_MTH_O'],
+  ou: ['ou', 'u', 'viseme_U', 'mouthPucker', 'Fcl_MTH_U'],
+  blink: ['blink', 'eyeBlink', 'eyesClosed', 'Fcl_EYE_Close'],
+  happy: ['happy', 'joy', 'mouthSmile', 'Fcl_ALL_Joy'],
+  sad: ['sad', 'sorrow', 'Fcl_ALL_Sorrow'],
+  angry: ['angry', 'Fcl_ALL_Angry'],
+  surprised: ['surprised', 'surprise', 'Fcl_ALL_Surprised'],
   lookUp: ['lookUp'],
 }
 
@@ -114,7 +116,8 @@ export function autoMap(names: readonly string[]): Record<Target, string | null>
   for (const t of TARGETS) {
     out[t] = null
     for (const c of CANDIDATES[t]) {
-      const hit = names.find((n) => n === c) ?? names.find((n) => n.toLowerCase() === c.toLowerCase())
+      const lc = c.toLowerCase()
+      const hit = names.find((n) => n === c) ?? names.find((n) => n.toLowerCase() === lc) ?? names.find((n) => n.slice(n.lastIndexOf('.') + 1).toLowerCase() === lc)
       if (hit) {
         out[t] = hit
         break

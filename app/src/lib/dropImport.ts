@@ -3,13 +3,15 @@
 export type DropKind = 'image' | 'package' | 'model'
 
 const IMAGES = ['png', 'jpg', 'jpeg', 'webp']
+/** 3D models; a .gltf is passed on too, so the backend can say why it is refused (only self-contained .glb files). */
+export const MODELS = ['vrm', 'glb', 'gltf']
 
 /** What a dropped file is, judged by its extension (the backend checks the content again); null = not importable. */
 export function dropKind(path: string): DropKind | null {
   const name = path.split(/[\\/]/).pop() ?? ''
   const dot = name.lastIndexOf('.')
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
-  return ext === 'tbavatar' ? 'package' : ext === 'vrm' ? 'model' : IMAGES.includes(ext) ? 'image' : null
+  return ext === 'tbavatar' ? 'package' : MODELS.includes(ext) ? 'model' : IMAGES.includes(ext) ? 'image' : null
 }
 
 /** Splits a drop into the importable files (in drop order) and the names of the rest. */

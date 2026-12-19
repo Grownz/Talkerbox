@@ -1,0 +1,100 @@
+// Plain rigged glTF models (format `glb`) have no VRM data: which skeleton node is which humanoid bone is guessed from
+// the node names, and their morph targets become named expressions. Pure and without three.js, so it is unit-tested
+// in node (tests/humanoidMap.test.ts); vrmPuppet.ts builds the three-vrm humanoid and expressions from the result.
+
+/** Humanoid bones (VRM names) a skeleton is searched for: those the Pose binding moves, plus shoulders and legs. */
+export const HUMAN_BONES = [
+  'hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
+  'leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightShoulder', 'rightUpperArm', 'rightLowerArm', 'rightHand',
+  'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot',
+] as const
+export type HumanBone = (typeof HUMAN_BONES)[number]
+
+/** Bones without which a visible part does not move: listed as a warning in the model editor. */
+export const ESSENTIAL_BONES: readonly HumanBone[] = ['head', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm']
+
+/** Limb names (lower case, no separators) of Mixamo/Ready Player Me, Unreal, Rigify, VRoid and 3ds Max biped skeletons. */
+const LIMBS: Record<string, string> = {
+  shoulder: 'Shoulder', clavicle: 'Shoulder',
+  upperarm: 'UpperArm', arm: 'UpperArm',
+  lowerarm: 'LowerArm', forearm: 'LowerArm',
+  hand: 'Hand',
+  upperleg: 'UpperLeg', upleg: 'UpperLeg', thigh: 'UpperLeg',
+  lowerleg: 'LowerLeg', leg: 'LowerLeg', calf: 'LowerLeg', shin: 'LowerLeg',
+  foot: 'Foot',
+}
+const CENTER: Record<string, HumanBone> = { hips: 'hips', hip: 'hips', pelvis: 'hips', chest: 'chest', upperchest: 'upperChest', head: 'head' }
+/** Rigify deform bones: `DEF-spine` is the hips, `.001` the spine ... `.004` the neck, `.006` the head. */
+const RIGIFY_SPINE: (HumanBone | undefined)[] = ['hips', 'spine', 'chest', 'upperChest', 'neck', undefined, 'head']
+
+/**
+ * A node name split into side, base word and trailing number: namespaces (`mixamorig:`, `Armature|`) and the prefixes
+ * `mixamorig1`, `J_Bip_`, `Bip01 ` and `DEF-` are dropped; the side comes from a `Left`/`Right` or `L`/`R` prefix or
+ * suffix (`LeftArm`, `L_Arm`, `upperarm_l`, `upper_arm.L`, `ArmLeft`); case and separators are ignored.
+ */
+export function parseBoneName(name: string): { side: 'left' | 'right' | null; word: string; num: number; rigify: boolean } {
+  let n = name.replace(/^.*[:|]/, '').trim()
+  n = n.replace(/^mixamorig\d*[_]?/i, '').replace(/^bip0?1[\s_]/i, '').replace(/^J_Bip_/i, '')
+  const rigify = /^DEF[-_]/i.test(n)
+  if (rigify) n = n.slice(4)
+  let side: 'left' | 'right' | null = null
+  const set = (s: string) => (side = /^l/i.test(s) ? 'left' : 'right')
+  let m: RegExpMatchArray | null
+  if ((m = n.match(/^(left|right)[\s_.-]?(.+)$/i)) || (m = n.match(/^([lr])[\s_.-](.+)$/i))) {
+    set(m[1])
+    n = m[2]
+  } else if ((m = n.match(/^(.+?)[\s_.-]([lr]|left|right)(?=$|[\s_.-]\d+$)(.*)$/i)) || (m = n.match(/^(.+?)(left|right)()$/i))) {
+    set(m[2])
+    n = m[1] + m[3]
+  } else if ((m = n.match(/^c[_\s](.+)$/i))) n = m[1] // VRoid centre bones: J_Bip_C_Hips
+  const base = n.toLowerCase().replace(/[\s_.-]/g, '')
+  const d = base.match(/^(.*?)(\d*)$/)!
+  return { side, word: d[1], num: d[2] ? Number(d[2]) : 0, rigify }
+}
+
+/**
+ * Humanoid bone -> node name, guessed from the skeleton's node names (in hierarchy order: the first match wins).
+ * Spine segments are taken in the order of their numbers: Mixamo `Spine, Spine1, Spine2` and Unreal `spine_01 ..
+ * spine_03` both become spine, chest, upperChest unless the model names chest and upper chest itself (VRoid). Bones
+ * with a number (twist segments, fingers) are not taken for a limb.
+ */
+export function resolveHumanoid(names: readonly string[]): Partial<Record<HumanBone, string>> {
+  const out: Partial<Record<HumanBone, string>> = {}
+  const take = (b: HumanBone, n: string) => (out[b] ??= n)
+  const spines: [number, string][] = []
+  const necks: [number, string][] = []
+  for (const name of names) {
+    const { side, word, num, rigify } = parseBoneName(name)
+    if (rigify && !side && word === 'spine') {
+      const b = RIGIFY_SPINE[num]
+      if (b) take(b, name)
+    } else if (side) {
+      const limb = LIMBS[word]
+      if (limb && num === 0) take(`${side}${limb}` as HumanBone, name)
+    } else if (word === 'spine') spines.push([num, name])
+    else if (word === 'neck') necks.push([num, name])
+    else if (CENTER[word] && num === 0) take(CENTER[word], name)
+  }
+  const order = (a: [number, string], b: [number, string]) => a[0] - b[0]
+  const spineBones = (['spine', 'chest', 'upperChest'] as const).filter((b) => !out[b] || b === 'spine')
+  spines.sort(order).forEach(([, n], i) => spineBones[i] && take(spineBones[i], n))
+  if (necks.length) take('neck', necks.sort(order)[0][1])
+  return out
+}
+
+/**
+ * Morph targets grouped by name across meshes: a model's head, teeth and eyes often each have a `jawOpen` or
+ * `Fcl_MTH_A`, which must move together. `dicts[i]` is mesh i's morphTargetDictionary (name -> index); the result keeps
+ * the order in which names first appear.
+ */
+export function groupMorphs(dicts: readonly (Record<string, number> | undefined)[]): Map<string, { mesh: number; index: number }[]> {
+  const out = new Map<string, { mesh: number; index: number }[]>()
+  dicts.forEach((d, mesh) => {
+    for (const [name, index] of Object.entries(d ?? {})) {
+      const list = out.get(name) ?? []
+      list.push({ mesh, index })
+      out.set(name, list)
+    }
+  })
+  return out
+}

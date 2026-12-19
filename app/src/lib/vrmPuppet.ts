@@ -1,21 +1,38 @@
-// Renderer for a 3D (VRM) character in the avatar window and the docked view: three.js + three-vrm on a transparent
-// WebGL canvas. PuppetView and the model editor import this module dynamically, so both libraries are a separate chunk
+// Renderer for a 3D (VRM or plain rigged glTF) character in the avatar window and the docked view: three.js + three-vrm
+// on a transparent WebGL canvas. A plain glTF model is wrapped in a three-vrm VRM (glbVrm): a humanoid guessed from its
+// bone names and an expression per morph target, so the animation below drives both alike. PuppetView and the model editor import this module dynamically, so both libraries are a separate chunk
 // that is loaded only when a 3D character is shown. MToon materials with their outlines, three lights, a soft blob
 // shadow under the feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync,
 // moods, blinking, thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera. The character's
 // look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`.
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { VRMExpression, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils, type VRM, type VRMExpressionManager, type VRMSpringBoneJoint } from '@pixiv/three-vrm'
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import {
+  VRM,
+  VRMExpression,
+  VRMExpressionManager,
+  VRMExpressionMorphTargetBind,
+  VRMHumanoid,
+  VRMLoaderPlugin,
+  VRMUtils,
+  type VRMHumanBones,
+  type VRMSpringBoneJoint,
+} from '@pixiv/three-vrm'
+import { ESSENTIAL_BONES, groupMorphs, resolveHumanoid, type HumanBone } from './humanoidMap.ts'
 import type { Puppet } from './demoPuppet'
 import type { Pose } from './rigRender'
 import { adjustCamera, colliderRadius, defaultLook3d, framingFull, lighting, resolveMap, type Look3d, type Target } from './look3d.ts'
-import { MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
+import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { BodyShift, FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps } from './view3d.ts'
 
-/** Upper arms down from the T-pose the models are made in, radians (about 70 degrees); elbows slightly bent. */
-const ARM_DOWN = 1.22
+/** Elbows slightly bent, radians. */
 const ELBOW = 0.15
+/** Strength of the generated room light (image-based light) that plain glTF (PBR) materials need, metals above all. */
+const ENV_INTENSITY = 0.5
+/** A plain glTF model outside this height (metres) is scaled to GLB_HEIGHT: the bust framing works in metres. */
+const GLB_HEIGHTS = [0.5, 3]
+const GLB_HEIGHT = 1.6
 
 /** three-vrm keeps a joint's Verlet tail positions in its `center` space (private fields of the pinned 3.6.1). */
 type Tails = { _currentTail: THREE.Vector3; _prevTail: THREE.Vector3 }
@@ -49,6 +66,10 @@ export interface Vrm3d {
   headY: number
   /** -1 for VRM 0.x: its normalized bones face -z, so rotations about x and z turn the other way (three-vrm docs). */
   xz: number
+  /** Left and right upper arm turn from the rest pose to hang (ARM_DOWN for VRM's T-pose; measured for plain glTF). */
+  armDown: [number, number]
+  /** Plain glTF: essential humanoid bones not found by name (they do not move); empty for VRM. */
+  missingBones: HumanBone[]
   /** The model's expression names at load (presets and custom ones), for the expression choices. */
   names: string[]
   /** Spring-bone joints with the model's own stiffness and drag, which the global sliders scale; empty: a stiff model. */
@@ -119,12 +140,46 @@ export function unsplit(em: VRMExpressionManager, s: Split) {
   }
 }
 
-/** Frees the GPU side of a model (geometries, materials, textures, skeletons) and the WebGL context. */
+/** Frees the GPU side of a model (geometries, materials, textures, skeletons, room light) and the WebGL context. */
 export function release(renderer: Pick<THREE.WebGLRenderer, 'dispose' | 'forceContextLoss' | 'domElement'>, scene?: THREE.Object3D) {
   if (scene) VRMUtils.deepDispose(scene)
+  ;(scene as Partial<THREE.Scene> | undefined)?.environment?.dispose()
   renderer.dispose()
   renderer.forceContextLoss()
   renderer.domElement.remove()
+}
+
+/**
+ * A three-vrm VRM for a plain rigged glTF model: the humanoid from the skeleton's node names (humanoidMap.ts; bones not
+ * found do not move, `missing` lists the essential ones) and one expression per morph target name, bound to every mesh
+ * that has it. No lookAt, spring bones or MToon. The model keeps its rest pose: VRMHumanoid measures it as it is.
+ */
+export function glbVrm(gltf: GLTF): { vrm: VRM; missing: HumanBone[] } {
+  const scene = gltf.scene
+  const nodes = (gltf.parser.json as { nodes?: { name?: unknown }[] }).nodes ?? []
+  // The original names: GLTFLoader drops ':' and '.' from object names (mixamorig:Hips becomes mixamorigHips).
+  const bones: [THREE.Object3D, string][] = []
+  scene.traverse((o) => {
+    const name = nodes[gltf.parser.associations.get(o)?.nodes ?? -1]?.name
+    if ((o as THREE.Bone).isBone && typeof name === 'string') bones.push([o, name])
+  })
+  const map = resolveHumanoid(bones.map(([, n]) => n))
+  const human: Partial<VRMHumanBones> = {}
+  for (const [bone, name] of Object.entries(map)) human[bone as HumanBone] = { node: bones.find(([, n]) => n === name)![0] }
+  scene.updateMatrixWorld(true)
+  const humanoid = new VRMHumanoid(human as VRMHumanBones)
+  // As VRMHumanoidLoaderPlugin does: the normalized bones move with the scene.
+  scene.add(humanoid.normalizedHumanBonesRoot)
+  const meshes: THREE.Mesh[] = []
+  scene.traverse((o) => void ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).morphTargetDictionary && meshes.push(o as THREE.Mesh)))
+  const expressionManager = new VRMExpressionManager()
+  for (const [name, binds] of groupMorphs(meshes.map((m) => m.morphTargetDictionary))) {
+    const e = new VRMExpression(name)
+    for (const { mesh, index } of binds) e.addBind(new VRMExpressionMorphTargetBind({ primitives: [meshes[mesh]], index, weight: 1 }))
+    expressionManager.registerExpression(e)
+  }
+  const vrm = new VRM({ scene, humanoid, expressionManager, meta: { metaVersion: '1', name: '', authors: [], licenseUrl: '' } })
+  return { vrm, missing: ESSENTIAL_BONES.filter((b) => !map[b]) }
 }
 
 /**
@@ -155,11 +210,9 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
       return new VRMLoaderPlugin(parser)
     })
     const gltf = await loader.parseAsync(await bytes(), '')
-    const vrm = gltf.userData.vrm as VRM | undefined
-    if (!vrm) {
-      VRMUtils.deepDispose(gltf.scene)
-      throw new Error('no VRM data')
-    }
+    // No VRM data: a plain glTF model (the import has checked it has a skeleton).
+    const glb = gltf.userData.vrm ? null : glbVrm(gltf)
+    const vrm = glb?.vrm ?? (gltf.userData.vrm as VRM)
     scene = new THREE.Scene()
     scene.add(vrm.scene)
     VRMUtils.removeUnnecessaryVertices(vrm.scene)
@@ -176,10 +229,15 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     })
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
     const xz = vrm.meta.metaVersion === '0' ? -1 : 1
-    for (const [side, s] of [['left', -1], ['right', 1]] as const) {
+    const armDown: [number, number] = [ARM_DOWN, ARM_DOWN]
+    for (const [i, side, s] of [[0, 'left', -1], [1, 'right', 1]] as const) {
       const upper = bone(`${side}UpperArm`)
       const lower = bone(`${side}LowerArm`)
-      if (upper) upper.rotation.z = xz * s * ARM_DOWN
+      // A plain glTF model may rest in a T-pose, an A-pose or with its arms down: measured from shoulder to elbow (or hand).
+      const raw = (n: HumanBone) => vrm.humanoid.getRawBoneNode(n)?.getWorldPosition(new THREE.Vector3())
+      const [a, b] = [raw(`${side}UpperArm`), raw(`${side}LowerArm`) ?? raw(`${side}Hand`)]
+      if (glb && a && b) armDown[i] = armRestDown(b.x - a.x, b.y - a.y, s)
+      if (upper) upper.rotation.z = xz * s * armDown[i]
       if (lower) lower.rotation.z = xz * s * ELBOW
     }
     const sb = vrm.springBoneManager
@@ -199,8 +257,24 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     vrm.update(0)
     vrm.scene.updateMatrixWorld(true)
     // Precise: the skinned vertices with the arms down, not the T-pose bounds of the geometry.
-    const box = new THREE.Box3().setFromObject(vrm.scene, true)
+    let box = new THREE.Box3().setFromObject(vrm.scene, true)
+    const height = box.max.y - box.min.y
+    if (glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1])) {
+      // Made in centimetres or at another scale: brought to human size (a plain glTF model has no spring bones to upset).
+      vrm.scene.scale.setScalar(GLB_HEIGHT / height)
+      vrm.scene.updateMatrixWorld(true)
+      box = new THREE.Box3().setFromObject(vrm.scene, true)
+    }
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
+    if (glb) {
+      // PBR materials reflect their surroundings; without any, metals turn black. A generated room, no HDR file.
+      const pmrem = new THREE.PMREMGenerator(renderer)
+      const room = new RoomEnvironment()
+      scene.environment = pmrem.fromScene(room, 0.04).texture
+      scene.environmentIntensity = ENV_INTENSITY
+      room.dispose()
+      pmrem.dispose()
+    }
 
     // Three-point light (key from the front right, fill from the left, rim from behind), set by setLook (look3d.lighting).
     const lights = { ambient: new THREE.AmbientLight(), key: new THREE.DirectionalLight(), fill: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight() }
@@ -209,7 +283,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY, xz, names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, box, headY, xz, armDown, missingBones: glb?.missing ?? [], names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -339,9 +413,9 @@ export class VrmPuppet implements Puppet {
   }
 
   /** One arm (`s` -1 left, 1 right); Euler XYZ turns about z first: down (further: towards the body), then forward about x. */
-  private arm(s: number, upper: THREE.Object3D | null, lower: THREE.Object3D | null, inward: number, fwd: number, elbow: number) {
-    const { xz } = this.v
-    upper?.rotation.set(-xz * fwd, 0, xz * s * (ARM_DOWN + inward))
+  private arm(s: -1 | 1, upper: THREE.Object3D | null, lower: THREE.Object3D | null, inward: number, fwd: number, elbow: number) {
+    const { xz, armDown } = this.v
+    upper?.rotation.set(-xz * fwd, 0, xz * s * (armDown[s < 0 ? 0 : 1] + inward))
     lower?.rotation.set(0, s * elbow, xz * s * ELBOW)
   }
 
@@ -387,6 +461,11 @@ export class VrmPuppet implements Puppet {
   /** The model's expression names (for the editor's choices) and whether it turns its eyes with lookAt. */
   get expressions() {
     return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
+  }
+
+  /** For the editor: outlines exist (MToon) and spring bones, and which essential bones a plain glTF model lacks. */
+  get traits() {
+    return { outline: this.v.outlines.length > 0, springs: this.v.springs.length > 0, missingBones: this.v.missingBones }
   }
 
   /** The global spring sliders (percent, 100 = the model's own); applied live, always from the model's values. */

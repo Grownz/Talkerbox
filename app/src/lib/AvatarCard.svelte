@@ -28,7 +28,7 @@
   import JobStatus from './JobStatus.svelte'
   import MaskEditor from './MaskEditor.svelte'
   import Model3dEditor from './Model3dEditor.svelte'
-  import { licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
+  import { formatText, licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
   import { MAX_SPRING_PCT, MIN_DAMPING_PCT } from './view3d'
@@ -56,7 +56,7 @@
   const noSprings = $derived(!!active3d && models[active3d.id]?.stats.springChains === 0)
 
   const facts3d = (m: ModelManifest | undefined) =>
-    m ? `VRM ${m.specVersion} · ${formatBytes(m.bytes)} · ${m.stats.triangles.toLocaleString('en')} triangles` : 'VRM model'
+    m ? `${formatText(m)} · ${formatBytes(m.bytes)} · ${m.stats.triangles.toLocaleString('en')} triangles` : '3D model'
 
   const facts = (c: Rig) =>
     `${c.image.width} x ${c.image.height} px · ${maskOutline(c) ? 'Cut out' : 'No mask'} · ${
@@ -195,7 +195,7 @@
   }
 
   async function importModel() {
-    const path = await open({ title: 'Choose a 3D model', filters: [{ name: 'VRM models', extensions: ['vrm'] }] })
+    const path = await open({ title: 'Choose a 3D model', filters: [{ name: '3D models (VRM, GLB)', extensions: ['vrm', 'glb'] }] })
     if (typeof path === 'string') await addFiles([{ path, kind: 'model' }])
   }
 
@@ -218,7 +218,7 @@
         dropOver = false
         if (!overCard(p.position) || importing) return
         const { files, skipped } = sortDrop(p.paths)
-        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm models or .tbavatar files): ${skipped.join(', ')}`)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm or .glb models or .tbavatar files): ${skipped.join(', ')}`)
         if (files.length) void addFiles(files)
       }
     })
@@ -506,7 +506,7 @@
         icon="cube"
         label="Import 3D model…"
         short="3D…"
-        title="Add a character from a VRM model (.vrm, VRM 0.x or 1.0, max 200 MB; compressed models are not supported). The file is copied into the app data folder and its licence is shown."
+        title="Add a character from a 3D model: VRM (.vrm, VRM 0.x or 1.0) or a rigged glTF model (.glb), max 200 MB; compressed models are not supported. The file is copied into the app data folder and its licence is shown."
         disabled={importing}
         onclick={importModel}
       />
@@ -541,7 +541,7 @@
           />
           {#if c.engine === '3d'}
             <span class="s"
-              ><span class="badge" title="3D model (VRM)">3D</span>
+              ><span class="badge" title={models[c.id]?.format === 'glb' ? '3D model (rigged glTF, GLB)' : '3D model (VRM)'}>{models[c.id]?.format === 'glb' ? 'GLB' : '3D'}</span>
               <span title={facts3d(models[c.id])}>{facts3d(models[c.id])}</span></span
             >
           {:else}
@@ -626,6 +626,7 @@
             {#if m.licenseUrl}<dt>Licence link</dt><dd class="url">{m.licenseUrl}</dd>{/if}
             {#if m.otherLicenseUrl}<dt>Other licence</dt><dd class="url">{m.otherLicenseUrl}</dd>{/if}
             {#if m.otherPermissionUrl}<dt>Other permissions</dt><dd class="url">{m.otherPermissionUrl}</dd>{/if}
+            {#if m.generator}<dt>Made with</dt><dd>{m.generator}</dd>{/if}
             {#each licenceRows(m) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
             <dt>File</dt><dd>{models[c.id].originalName}</dd>
           </dl>
@@ -638,11 +639,11 @@
   <p class="help">
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
-    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm models or .tbavatar
-    files on this card to add them as characters. 3D models (VRM) are stored with their licence; their hair and
-    clothes swing with the model's spring bones (stiffness and damping in the Avatar card above). Edit model chooses
-    which of the model's expressions show the mouth shapes, blink and moods, and sets light, outline, shadow, camera
-    and collision size.
+    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm or .glb models or
+    .tbavatar files on this card to add them as characters. 3D models (VRM, or rigged glTF as .glb) are stored with
+    their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
+    above). Edit model chooses which of the model's expressions show the mouth shapes, blink and moods, and sets light,
+    outline, shadow, camera and collision size.
   </p>
 </div>
 

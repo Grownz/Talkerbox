@@ -1,14 +1,14 @@
-//! 3D characters: import checks for VRM models (a `.vrm` is a binary glTF, GLB), their licence data and the
-//! `model3d.json` manifest stored next to `model.vrm` in the character folder. Nothing in the model is decoded or run
-//! here: only the GLB header, its chunk table and the JSON chunk are read; an embedded image is at most sliced out
-//! as the thumbnail and checked by its header bytes like any character image.
+//! 3D characters: import checks for VRM models and plain rigged glTF models (both binary glTF, GLB), their licence
+//! data and the `model3d.json` manifest stored next to `model.vrm` or `model.glb` in the character folder. The format
+//! is told by the content: a GLB with the VRM extension is a VRM, any other GLB a plain glTF model. Nothing in the
+//! model is decoded or run here: only the GLB header, its chunk table and the JSON chunk are read; embedded images are
+//! checked by their header bytes, and one is at most sliced out as the thumbnail.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
 pub const MANIFEST_FILE: &str = "model3d.json";
-pub const MODEL_FILE: &str = "model.vrm";
 pub const MANIFEST_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// Largest model file (the user's choice for v1).
@@ -20,7 +20,7 @@ pub const MAX_MESHES: usize = 2_000;
 pub const MAX_MATERIALS: usize = 1_000;
 pub const MAX_TEXTURES: usize = 1_000;
 pub const MAX_IMAGES: usize = 1_000;
-/// Largest single embedded image (bytes as stored, PNG/JPEG compressed).
+/// Largest single embedded image (bytes as stored, PNG/JPEG/WebP/AVIF compressed).
 pub const MAX_EMBEDDED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Sum over all primitives (index count / 3 for triangle lists).
 pub const MAX_TRIANGLES: u64 = 1_000_000;
@@ -55,11 +55,25 @@ pub const PLACEHOLDER_PNG: [u8; 68] = [
     0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-/// Model file format. Only VRM is imported so far; GLB, FBX and MMD are planned as further values.
+/// Model file format: VRM, or a plain rigged glTF model (`glb`). FBX and MMD are planned as further values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Vrm,
+    Glb,
+}
+
+/// Every model file name a character folder or package can hold (`Format::file`).
+pub const MODEL_FILES: [&str; 2] = ["model.vrm", "model.glb"];
+
+impl Format {
+    /// The model file in the character folder.
+    pub fn file(self) -> &'static str {
+        match self {
+            Format::Vrm => MODEL_FILES[0],
+            Format::Glb => MODEL_FILES[1],
+        }
+    }
 }
 
 /// A yes/no licence flag; `unknown` when the model does not say.
@@ -72,8 +86,8 @@ pub enum Allow {
     Unknown,
 }
 
-/// Licence and author data, normalised to the VRM 1.0 terms (VRM 0.x values are mapped). Missing texts are absent;
-/// missing or unrecognised permissions are `unknown`.
+/// Licence and author data, normalised to the VRM 1.0 terms (VRM 0.x and plain glTF values are mapped). Missing
+/// texts are absent; missing or unrecognised permissions are `unknown`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Meta {
@@ -93,12 +107,15 @@ pub struct Meta {
     pub license_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_license_url: Option<String>,
-    /// VRM 0.x only.
+    /// VRM 0.x and plain glTF only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_name: Option<String>,
     /// VRM 0.x only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_permission_url: Option<String>,
+    /// Plain glTF only: the tool that wrote the file (`asset.generator`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<String>,
     /// `onlyAuthor`, `onlySeparatelyLicensedPerson`, `everyone` or `unknown`.
     pub avatar_permission: String,
     /// `personalNonProfit`, `personalProfit`, `corporation` or `unknown`.
@@ -139,12 +156,12 @@ pub struct Stats {
 pub struct Manifest {
     pub version: u32,
     pub format: Format,
-    /// The model file in the character folder (`model.vrm`).
+    /// The model file in the character folder (`Format::file`: `model.vrm` or `model.glb`).
     pub file: String,
     /// File name the model was imported from (display only).
     pub original_name: String,
     pub bytes: u64,
-    /// `1.0` (VRMC_vrm) or `0.x` (legacy VRM extension).
+    /// `1.0` (VRMC_vrm) or `0.x` (legacy VRM extension); a plain glTF model: its `asset.version` (`2.0`).
     pub spec_version: String,
     pub stats: Stats,
     /// The character image is the model's own thumbnail (else a placeholder).
@@ -236,6 +253,7 @@ impl Look3d {
 }
 
 /// A parsed model: its manifest and the embedded thumbnail (a PNG, JPEG or WebP within the image limits), if any.
+/// Plain glTF models have no thumbnail.
 #[derive(Debug)]
 pub struct Parsed<'a> {
     pub manifest: Manifest,
@@ -254,7 +272,12 @@ fn glb_chunks(b: &[u8]) -> Result<(&[u8], &[u8]), String> {
         return Err(format!("The model is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
     }
     if !b.starts_with(b"glTF") {
-        return Err("Not a VRM model (the file is not a binary glTF)".into());
+        // A .gltf file is JSON with its data in further files (or inline data URIs): content-sniffed, whatever its name.
+        let text = b.strip_prefix("\u{feff}".as_bytes()).unwrap_or(b);
+        if text.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'{') {
+            return Err("Only self-contained .glb files are supported, not .gltf files with separate data files".into());
+        }
+        return Err("Not a 3D model (the file is not a binary glTF: .vrm or .glb)".into());
     }
     if u32_at(b, 4) != Some(2) {
         return Err("Only glTF 2.0 models are supported".into());
@@ -361,7 +384,69 @@ fn check_accessors(g: &Value, views: &[(usize, usize, u64)]) -> Result<(), Strin
     Ok(())
 }
 
-/// Checks a VRM file and reads its manifest. `original_name` is only stored for display.
+/// Width and height of an AVIF image from its header (ISO-BMFF): the `ftyp` brand must be `avif` or `avis`, the size
+/// comes from the `ispe` properties in `meta/iprp/ipco` (the largest one: a grid or an alpha plane has its own).
+fn avif_size(b: &[u8]) -> Result<(u32, u32), String> {
+    let damaged = || "The AVIF image is damaged (no readable size)".to_string();
+    let be32 = |s: &[u8], i: usize| s.get(i..i + 4).map(|v| u32::from_be_bytes([v[0], v[1], v[2], v[3]]));
+    let top = bmff_boxes(b).ok_or_else(damaged)?;
+    let brands = match top.first() {
+        Some((t, p)) if t == b"ftyp" => p,
+        _ => return Err("Only PNG, JPEG, WebP and AVIF images are supported".into()),
+    };
+    // Major brand, minor version, then compatible brands.
+    let compatible = brands.get(8..).unwrap_or_default().as_chunks::<4>().0;
+    if !brands.get(..4).into_iter().chain(compatible.iter().map(|c| &c[..])).any(|n| n == b"avif" || n == b"avis") {
+        return Err("Only PNG, JPEG, WebP and AVIF images are supported".into());
+    }
+    // `meta` is a full box: 4 bytes of version and flags before its children.
+    let ipco = bmff_child(b, b"meta")
+        .and_then(|m| m.get(4..))
+        .and_then(|m| bmff_child(m, b"iprp"))
+        .and_then(|p| bmff_child(p, b"ipco"))
+        .ok_or_else(damaged)?;
+    let (mut w, mut h) = (0, 0);
+    for (_, p) in bmff_boxes(ipco).ok_or_else(damaged)?.into_iter().filter(|(t, _)| *t == b"ispe") {
+        // Full box again, then width and height (big-endian u32).
+        let (pw, ph) = be32(p, 4).zip(be32(p, 8)).ok_or_else(damaged)?;
+        (w, h) = (w.max(pw), h.max(ph));
+    }
+    if (w, h) == (0, 0) {
+        return Err(damaged());
+    }
+    if w == 0 || h == 0 || w > crate::rig::MAX_SIDE || h > crate::rig::MAX_SIDE {
+        return Err(format!("The image is {w} x {h} px; at most {} px per side is supported", crate::rig::MAX_SIDE));
+    }
+    Ok((w, h))
+}
+
+/// The payload of the first box of `kind` in an ISO-BMFF range.
+fn bmff_child<'a>(b: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
+    bmff_boxes(b)?.into_iter().find(|(t, _)| *t == kind).map(|(_, p)| p)
+}
+
+/// The boxes of an ISO-BMFF range as (type, payload); None if a size does not fit (32-bit, 64-bit or 0 = to the end).
+fn bmff_boxes(mut b: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let size = u64::from(u32::from_be_bytes(b.get(..4)?.try_into().ok()?));
+        let (head, size) = match size {
+            0 => (8, b.len() as u64),
+            1 => (16, u64::from_be_bytes(b.get(8..16)?.try_into().ok()?)),
+            s => (8, s),
+        };
+        if size < head || size > b.len() as u64 {
+            return None;
+        }
+        let (this, rest) = b.split_at(size as usize);
+        out.push((this.get(4..8)?, &this[head as usize..]));
+        b = rest;
+    }
+    Some(out)
+}
+
+/// Checks a model file (VRM or plain rigged glTF, told apart by the content) and reads its manifest. `original_name`
+/// is only stored for display.
 pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String> {
     let (json, bin) = glb_chunks(b)?;
     let g: Value = serde_json::from_slice(json).map_err(|e| format!("{DAMAGED} (invalid JSON: {e})"))?;
@@ -374,21 +459,36 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         }
     }
     let ext = g.get("extensions");
-    let (spec_version, meta, thumb_image) = if let Some(v) = ext.and_then(|e| e.get("VRMC_vrm")) {
+    let (format, spec_version, meta, thumb_image) = if let Some(v) = ext.and_then(|e| e.get("VRMC_vrm")) {
         let m = v.get("meta").unwrap_or(&Value::Null);
-        ("1.0".to_string(), meta_v1(m), index(m, "thumbnailImage"))
+        (Format::Vrm, "1.0".to_string(), meta_v1(m), index(m, "thumbnailImage"))
     } else if let Some(v) = ext.and_then(|e| e.get("VRM")) {
         let m = v.get("meta").unwrap_or(&Value::Null);
         let image = index(m, "texture").and_then(|t| arr(&g, "textures").get(t)).and_then(|t| index(t, "source"));
-        ("0.x".to_string(), meta_v0(m), image)
+        (Format::Vrm, "0.x".to_string(), meta_v0(m), image)
     } else {
-        return Err("Not a VRM model (no VRM extension); other 3D formats are not supported yet".into());
+        // shortcut: a plain glTF model has no thumbnail (the placeholder is shown); render one if the list needs it.
+        let version = g["asset"]["version"].as_str().unwrap_or("2.0").chars().take(16).collect();
+        (Format::Glb, version, meta_glb(&g), None)
     };
+    if format == Format::Glb {
+        // Only a skeleton can be animated: at least one skin whose joints are nodes, used by a mesh node.
+        let nodes = arr(&g, "nodes");
+        let skinned = arr(&g, "skins").iter().any(|s| {
+            let joints = arr(s, "joints");
+            !joints.is_empty() && joints.iter().all(|j| j.as_u64().is_some_and(|j| (j as usize) < nodes.len()))
+        });
+        if !skinned || !nodes.iter().any(|n| n.get("skin").is_some() && n.get("mesh").is_some()) {
+            return Err("The model has no skeleton (skin); only rigged models can be used".into());
+        }
+    }
+    // AVIF textures need the extension that declares them (EXT_texture_avif); the WebView decodes them itself.
+    let avif = arr(&g, "extensionsUsed").iter().any(|e| e.as_str() == Some("EXT_texture_avif"));
 
     // Only the GLB's own binary chunk may hold data: no external files, no data URIs.
     let buffers = arr(&g, "buffers");
     if buffers.len() > 1 || buffers.iter().any(|x| x.get("uri").is_some()) {
-        return Err("The model refers to external or inline data files; only self-contained VRM files are supported".into());
+        return Err("The model refers to external or inline data files; only self-contained .vrm and .glb files are supported".into());
     }
     let buf_len = match buffers.first() {
         Some(x) => x.get("byteLength").and_then(Value::as_u64).filter(|&l| l <= bin.len() as u64).ok_or(DAMAGED)?,
@@ -411,14 +511,20 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
     let mut image_views = Vec::with_capacity(images.len());
     for img in images {
         if img.get("uri").is_some() {
-            return Err("The model refers to external or inline image files; only self-contained VRM files are supported".into());
+            return Err("The model refers to external or inline image files; only self-contained .vrm and .glb files are supported".into());
         }
         let &(off, len, _) = index(img, "bufferView").and_then(|i| views.get(i)).ok_or_else(|| format!("{DAMAGED} (an image has no data)"))?;
         if len as u64 > MAX_EMBEDDED_IMAGE_BYTES {
             return Err(format!("An image in the model is larger than {} MB", MAX_EMBEDDED_IMAGE_BYTES / 1024 / 1024));
         }
         // The size from the image header, so a small file that decodes to a huge texture is caught before the GPU sees it.
-        let (_, w, h) = crate::rig::sniff_image(&bin[off..off + len]).map_err(|e| format!("An image in the model cannot be used: {e}"))?;
+        let data = &bin[off..off + len];
+        let (w, h) = match crate::rig::sniff_image(data) {
+            Ok((_, w, h)) => Ok((w, h)),
+            Err(_) if avif && data.get(4..8) == Some(b"ftyp") => avif_size(data),
+            Err(e) => Err(e),
+        }
+        .map_err(|e| format!("An image in the model cannot be used: {e}"))?;
         gpu_bytes += u64::from(w) * u64::from(h) * 16 / 3;
         if gpu_bytes > MAX_TEXTURE_GPU_BYTES {
             return Err(format!(
@@ -472,8 +578,8 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         .filter(|s| s.len() as u64 <= crate::rig::MAX_IMAGE_BYTES && crate::rig::sniff_image(s).is_ok());
     let manifest = Manifest {
         version: MANIFEST_VERSION,
-        format: Format::Vrm,
-        file: MODEL_FILE.into(),
+        format,
+        file: format.file().into(),
         original_name: clean_original_name(original_name),
         bytes: b.len() as u64,
         spec_version,
@@ -494,7 +600,7 @@ fn text(v: &Value) -> Option<String> {
 fn clean_original_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let s: String = base.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_ORIGINAL_NAME_CHARS).collect();
-    if s.is_empty() { MODEL_FILE.into() } else { s }
+    if s.is_empty() { "model".into() } else { s }
 }
 
 fn field(m: &Value, key: &str) -> Option<String> {
@@ -531,6 +637,7 @@ fn meta_v1(m: &Value) -> Meta {
         other_license_url: field(m, "otherLicenseUrl"),
         license_name: None,
         other_permission_url: None,
+        generator: None,
         avatar_permission: pick(m, "avatarPermission", &["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"]),
         commercial_usage: pick(m, "commercialUsage", &["personalNonProfit", "personalProfit", "corporation"]),
         credit_notation: pick(m, "creditNotation", &["required", "unnecessary"]),
@@ -566,6 +673,7 @@ fn meta_v0(m: &Value) -> Meta {
         other_license_url: field(m, "otherLicenseUrl"),
         license_name: field(m, "licenseName"),
         other_permission_url: field(m, "otherPermissionUrl"),
+        generator: None,
         avatar_permission: match s("allowedUserName") {
             Some("OnlyAuthor") => "onlyAuthor".into(),
             Some("ExplicitlyLicensedPerson") => "onlySeparatelyLicensedPerson".into(),
@@ -599,6 +707,93 @@ fn meta_v0(m: &Value) -> Meta {
     }
 }
 
+/// A plain glTF model's name, author and licence from the usual places: `asset.copyright` and `asset.generator`, and
+/// `title`, `author`, `license`, `licenseUrl` and `source` in `asset.extras` (as Sketchfab writes them), the scene's
+/// `extras` (Blender custom properties) or the top-level `extras`, in that order. Permissions come only from an
+/// unambiguous Creative Commons licence id (`cc_licence`); everything else stays unknown.
+fn meta_glb(g: &Value) -> Meta {
+    let asset = g.get("asset").unwrap_or(&Value::Null);
+    let scene = arr(g, "scenes").get(index(g, "scene").unwrap_or(0));
+    let extras: Vec<&Value> = [asset.get("extras"), scene.and_then(|s| s.get("extras")), g.get("extras")].into_iter().flatten().collect();
+    let find = |keys: &[&str]| extras.iter().find_map(|e| keys.iter().find_map(|k| field(e, k)));
+    // Exporters name every scene the same; such a name says nothing about the model.
+    let scene_name = scene.and_then(|s| field(s, "name")).filter(|n| !["Scene", "Root Scene", "AuxScene"].contains(&n.as_str()));
+    let licence = find(&["license", "licence"]);
+    let unknown = || "unknown".to_string();
+    let mut m = Meta {
+        name: find(&["title"]).or(scene_name),
+        version: None,
+        authors: find(&["author", "artist", "creator"]).into_iter().collect(),
+        copyright_information: field(asset, "copyright"),
+        contact_information: None,
+        references: find(&["source"]).into_iter().collect(),
+        license_url: find(&["licenseUrl", "licenceUrl", "license_url"]),
+        other_license_url: None,
+        license_name: licence.clone(),
+        other_permission_url: None,
+        generator: field(asset, "generator"),
+        avatar_permission: unknown(),
+        commercial_usage: unknown(),
+        credit_notation: unknown(),
+        modification: unknown(),
+        allow_redistribution: Allow::Unknown,
+        allow_excessively_violent_usage: Allow::Unknown,
+        allow_excessively_sexual_usage: Allow::Unknown,
+        allow_antisocial_or_hate_usage: Allow::Unknown,
+        allow_political_or_religious_usage: Allow::Unknown,
+    };
+    match licence.as_deref().and_then(cc_licence) {
+        Some(Cc { zero: true, .. }) => {
+            (m.allow_redistribution, m.credit_notation, m.modification) = (Allow::Yes, "unnecessary".into(), "allowModificationRedistribution".into());
+            m.commercial_usage = "corporation".into();
+        }
+        Some(Cc { nc: false, nd: false, .. }) => {
+            (m.allow_redistribution, m.credit_notation, m.modification) = (Allow::Yes, "required".into(), "allowModificationRedistribution".into());
+            m.commercial_usage = "corporation".into();
+        }
+        Some(Cc { nc, nd, .. }) => {
+            // Non-commercial or no-derivatives: sharing the file in a package is treated as not allowed.
+            (m.allow_redistribution, m.credit_notation) = (Allow::No, "required".into());
+            if nd {
+                m.modification = "prohibited".into();
+            }
+            m.commercial_usage = if nc { "personalNonProfit".into() } else { "corporation".into() };
+        }
+        None => {}
+    }
+    m
+}
+
+/// A Creative Commons licence recognised from an SPDX-like id at the start of the text (`CC0`, `CC0-1.0`, `CC-BY-4.0`,
+/// `CC-BY-NC-SA-4.0`, optionally followed by a link): CC0, or CC BY with its NC/ND flags. Anything else is None.
+struct Cc {
+    zero: bool,
+    nc: bool,
+    nd: bool,
+}
+
+fn cc_licence(s: &str) -> Option<Cc> {
+    let id = s.split(|c: char| c.is_whitespace() || c == '(').next()?.to_ascii_uppercase();
+    if id == "CC0" || id == "CC0-1.0" {
+        return Some(Cc { zero: true, nc: false, nd: false });
+    }
+    let rest = id.strip_prefix("CC-BY")?;
+    if !(rest.is_empty() || rest.starts_with('-')) {
+        return None;
+    }
+    let mut cc = Cc { zero: false, nc: false, nd: false };
+    for part in rest.split('-').skip(1) {
+        match part {
+            "NC" => cc.nc = true,
+            "ND" => cc.nd = true,
+            "SA" => {}
+            v if v.split('.').all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) => {}
+            _ => return None,
+        }
+    }
+    Some(cc)
+}
+
 /// The manifest of a 3D character folder.
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let f = dir.join(MANIFEST_FILE);
@@ -608,7 +803,7 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     }
     let m: Manifest = serde_json::from_slice(&std::fs::read(&f).map_err(|e| format!("Cannot read {MANIFEST_FILE}: {e}"))?)
         .map_err(|e| format!("{MANIFEST_FILE} is invalid: {e}"))?;
-    if m.version != MANIFEST_VERSION || m.file != MODEL_FILE {
+    if m.version != MANIFEST_VERSION || m.file != m.format.file() {
         return Err(format!("Unsupported {MANIFEST_FILE} (version {})", m.version));
     }
     Ok(m)
@@ -676,6 +871,54 @@ pub(crate) mod tests {
         let mut bin = vec![0u8; 64];
         bin.extend(&thumb);
         glb(&gltf, &bin)
+    }
+
+    /// A plain rigged glTF model with Mixamo names: a skinned mesh (one triangle, one morph target `jawOpen`) and a
+    /// three-joint skeleton; `asset` is merged into the asset object.
+    pub fn rigged_glb(asset: Value) -> Vec<u8> {
+        let mut a = json!({ "version": "2.0", "generator": "Tiny exporter" });
+        a.as_object_mut().unwrap().extend(asset.as_object().unwrap().clone());
+        let gltf = json!({
+            "asset": a,
+            "scene": 0,
+            "scenes": [{ "name": "Scene", "nodes": [0, 1] }],
+            "buffers": [{ "byteLength": 8 }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 6 }],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR" },
+                { "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "componentType": 5121, "count": 3, "type": "VEC4" },
+                { "componentType": 5126, "count": 3, "type": "VEC4" },
+            ],
+            "meshes": [{
+                "primitives": [{ "attributes": { "POSITION": 1, "JOINTS_0": 2, "WEIGHTS_0": 3 }, "indices": 0, "targets": [{ "POSITION": 1 }] }],
+                "extras": { "targetNames": ["jawOpen"] },
+            }],
+            "nodes": [
+                { "name": "Body", "mesh": 0, "skin": 0 },
+                { "name": "mixamorig:Hips", "children": [2] },
+                { "name": "mixamorig:Spine", "children": [3] },
+                { "name": "mixamorig:Head" },
+            ],
+            "skins": [{ "joints": [1, 2, 3] }],
+        });
+        glb(&gltf, &[0; 8])
+    }
+
+    /// A minimal AVIF header (no image data): `ftyp` with `brand`, then `meta` > `iprp` > `ipco` > one `ispe` per size.
+    pub fn avif(brand: &[u8; 4], sizes: &[(u32, u32)]) -> Vec<u8> {
+        let bx = |kind: &[u8], body: &[u8]| {
+            let mut b = u32::try_from(8 + body.len()).unwrap().to_be_bytes().to_vec();
+            b.extend(kind);
+            b.extend(body);
+            b
+        };
+        let mut ipco = Vec::new();
+        for &(w, h) in sizes {
+            ipco.extend(bx(b"ispe", &[&[0u8; 4][..], &w.to_be_bytes(), &h.to_be_bytes()].concat()));
+        }
+        let meta = [&[0u8; 4][..], &bx(b"hdlr", &[0; 24]), &bx(b"iprp", &bx(b"ipco", &ipco))].concat();
+        [bx(b"ftyp", &[&brand[..], &[0; 4], b"mif1", b"miaf"].concat()), bx(b"meta", &meta), bx(b"mdat", &[0; 16])].concat()
     }
 
     /// Edits the JSON chunk of a GLB and rebuilds it.
@@ -757,7 +1000,8 @@ pub(crate) mod tests {
     fn rejects_what_is_not_a_plain_vrm() {
         let base = vrm1(json!({}));
         let err = |b: Vec<u8>| parse(&b, "x.vrm").err().unwrap_or_default();
-        assert!(err(edit(&base, |g| g["extensions"] = json!({}))).contains("Not a VRM"));
+        // Without the VRM extension it is a plain glTF model, which needs a skinned mesh (this one has none).
+        assert!(err(edit(&base, |g| g["extensions"] = json!({}))).contains("no skeleton"));
         for (e, what) in [("KHR_draco_mesh_compression", "Draco"), ("EXT_meshopt_compression", "Meshopt"), ("KHR_texture_basisu", "KTX2")] {
             assert!(err(edit(&base, |g| g["extensionsRequired"] = json!([e]))).contains(what), "{e}");
         }
@@ -890,8 +1134,8 @@ pub(crate) mod tests {
         assert_eq!(name("C:\\Users\\x\\Downloads\\Tiny.vrm"), "Tiny.vrm");
         assert_eq!(name("../a/b.vrm"), "b.vrm");
         assert_eq!(name(" bad\u{0}\u{1b}[31m\nname.vrm "), "bad[31mname.vrm");
-        assert_eq!(name("\u{7}"), MODEL_FILE);
-        assert_eq!(name(""), MODEL_FILE);
+        assert_eq!(name("\u{7}"), "model");
+        assert_eq!(name(""), "model");
         assert_eq!(name(&"ü".repeat(1000)).chars().count(), MAX_ORIGINAL_NAME_CHARS);
     }
 
@@ -997,7 +1241,7 @@ pub(crate) mod tests {
         let base = vrm1(json!({}));
         assert!(parse(b"", "x").is_err());
         assert!(parse(b"glTF", "x").is_err());
-        assert!(parse(b"PK\x03\x04 a zip", "x").unwrap_err().contains("Not a VRM"));
+        assert!(parse(b"PK\x03\x04 a zip", "x").unwrap_err().contains("Not a 3D model"));
         // Every truncation of a good file fails cleanly (the header length no longer matches).
         for n in 0..base.len() {
             assert!(parse(&base[..n], "x").is_err(), "truncated at {n}");
@@ -1072,6 +1316,202 @@ pub(crate) mod tests {
     #[test]
     fn placeholder_is_a_valid_png() {
         assert_eq!(crate::rig::sniff_image(&PLACEHOLDER_PNG).unwrap(), ("png", 1, 1));
+    }
+
+    #[test]
+    fn reads_a_plain_rigged_glb() {
+        let b = rigged_glb(json!({ "copyright": "2026 Ann", "extras": {
+            "title": "Robo", "author": "Ann (https://example.com/ann)", "license": "CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+            "source": "https://example.com/robo" } }));
+        let p = parse(&b, "robo.glb").unwrap();
+        let m = &p.manifest;
+        assert_eq!((m.format, m.file.as_str(), m.spec_version.as_str(), m.thumbnail), (Format::Glb, "model.glb", "2.0", false));
+        assert!(p.thumbnail.is_none());
+        assert_eq!((m.stats.joints, m.stats.spring_chains, m.stats.triangles), (3, Some(0), 1), "no spring bones: a stiff model");
+        let meta = &m.meta;
+        assert_eq!((meta.name.as_deref(), meta.authors.as_slice()), (Some("Robo"), &["Ann (https://example.com/ann)".to_string()][..]));
+        assert_eq!((meta.copyright_information.as_deref(), meta.generator.as_deref()), (Some("2026 Ann"), Some("Tiny exporter")));
+        assert_eq!((meta.references.as_slice(), meta.license_name.as_deref()), (&["https://example.com/robo".to_string()][..], Some("CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)")));
+        assert_eq!((meta.allow_redistribution, meta.credit_notation.as_str(), meta.commercial_usage.as_str()), (Allow::Yes, "required", "corporation"));
+        assert_eq!((meta.avatar_permission.as_str(), meta.allow_excessively_violent_usage), ("unknown", Allow::Unknown));
+        // A file named .vrm without the VRM extension is still a plain glTF model: the content decides.
+        assert_eq!(parse(&b, "robo.vrm").unwrap().manifest.format, Format::Glb);
+        // A VRM named .glb stays a VRM.
+        assert_eq!(parse(&vrm1(json!({})), "x.glb").unwrap().manifest.format, Format::Vrm);
+        // Without any data: no name (the file name is used), unknown licence, the generic scene name ignored.
+        let m = parse(&edit(&b, |g| g["asset"] = json!({ "version": "2.0" })), "a.glb").unwrap().manifest.meta;
+        assert_eq!((m.name, m.authors.len(), m.allow_redistribution, m.credit_notation.as_str()), (None, 0, Allow::Unknown, "unknown"));
+        // Blender: custom properties on the scene; the top-level extras come last; a real scene name is a name.
+        let m = parse(&edit(&b, |g| {
+            g["asset"] = json!({ "version": "2.0" });
+            g["scenes"][0] = json!({ "name": "Robo scene", "nodes": [0, 1], "extras": { "author": "Bob", "license": "CC0" } });
+            g["extras"] = json!({ "author": "Not used", "licenseUrl": "https://example.com/l" });
+        }), "a.glb").unwrap().manifest.meta;
+        assert_eq!((m.name.as_deref(), m.authors.as_slice(), m.license_url.as_deref()), (Some("Robo scene"), &["Bob".to_string()][..], Some("https://example.com/l")));
+        assert_eq!((m.allow_redistribution, m.credit_notation.as_str()), (Allow::Yes, "unnecessary"));
+    }
+
+    #[test]
+    fn creative_commons_ids_decide_redistribution() {
+        let meta = |l: &str| parse(&rigged_glb(json!({ "extras": { "license": l } })), "a.glb").unwrap().manifest.meta;
+        for (l, allow, modification) in [
+            ("CC0", Allow::Yes, "allowModificationRedistribution"),
+            ("CC0-1.0", Allow::Yes, "allowModificationRedistribution"),
+            ("cc-by-sa-4.0", Allow::Yes, "allowModificationRedistribution"),
+            ("CC-BY", Allow::Yes, "allowModificationRedistribution"),
+            ("CC-BY-NC-4.0", Allow::No, "unknown"),
+            ("CC-BY-NC-SA-4.0 (http://creativecommons.org/licenses/by-nc-sa/4.0/)", Allow::No, "unknown"),
+            ("CC-BY-ND-4.0", Allow::No, "prohibited"),
+            ("CC-BY-NC-ND-3.0", Allow::No, "prohibited"),
+            // Not an unambiguous id: unknown.
+            ("CC Attribution", Allow::Unknown, "unknown"),
+            ("CC-BYX-4.0", Allow::Unknown, "unknown"),
+            ("CC-BY-4.0-custom", Allow::Unknown, "unknown"),
+            ("CC-BY-4.", Allow::Unknown, "unknown"),
+            ("Standard", Allow::Unknown, "unknown"),
+            ("MIT", Allow::Unknown, "unknown"),
+        ] {
+            let m = meta(l);
+            assert_eq!((m.allow_redistribution, m.modification.as_str()), (allow, modification), "{l}");
+        }
+        assert_eq!(meta("CC-BY-NC-4.0").commercial_usage, "personalNonProfit");
+        assert_eq!(meta("CC-BY-ND-4.0").commercial_usage, "corporation");
+    }
+
+    #[test]
+    fn a_plain_glb_needs_a_skeleton() {
+        let base = rigged_glb(json!({}));
+        let err = |f: &dyn Fn(&mut Value)| parse(&edit(&base, f), "x.glb").err().unwrap_or_default();
+        assert!(err(&|g| g["skins"] = json!([])).contains("no skeleton (skin)"));
+        assert!(err(&|g| g["skins"] = json!([{ "joints": [] }])).contains("no skeleton"));
+        assert!(err(&|g| g["skins"] = json!([{ "joints": [1, 9] }])).contains("no skeleton"), "a joint that is no node");
+        assert!(err(&|g| g["skins"] = json!([{ "joints": [1, -1] }])).contains("no skeleton"));
+        assert!(err(&|g| g["nodes"][0].as_object_mut().unwrap().remove("skin").map_or((), drop)).contains("no skeleton"), "no mesh uses the skin");
+        // Every Phase 6 check applies to plain glTF models too.
+        assert!(err(&|g| g["extensionsUsed"] = json!(["KHR_draco_mesh_compression"])).contains("Draco"));
+        assert!(err(&|g| g["accessors"][0]["count"] = json!(4)).contains("accessor"));
+        assert!(err(&|g| g["buffers"][0]["uri"] = json!("robo.bin")).contains("self-contained .vrm and .glb"));
+        assert!(err(&|g| g["nodes"] = json!(vec![json!({ "mesh": 0, "skin": 0 }); MAX_NODES + 1])).contains("nodes"));
+        assert!(err(&|g| g["skins"] = json!([{ "joints": vec![1; MAX_JOINTS + 1] }])).contains("joints"));
+    }
+
+    #[test]
+    fn gltf_json_files_are_refused_with_a_hint() {
+        for b in [&b"{\"asset\":{\"version\":\"2.0\"}}"[..], b"  \r\n{ }", b"\xEF\xBB\xBF{\"asset\":{}}"] {
+            assert!(parse(b, "robo.gltf").unwrap_err().contains("self-contained .glb"), "{b:?}");
+        }
+        // Not JSON and not a GLB: the generic message.
+        assert!(parse(b"[1, 2]", "x.glb").unwrap_err().contains("Not a 3D model"));
+    }
+
+    /// `rigged_glb` with `image` as its only image.
+    fn glb_with_image(image: &[u8], avif: bool) -> Vec<u8> {
+        let base = rigged_glb(json!({}));
+        let mut g: Value = serde_json::from_slice(glb_chunks(&base).unwrap().0).unwrap();
+        let mut bin = vec![0u8; 8];
+        bin.extend(image);
+        g["buffers"][0]["byteLength"] = json!(bin.len());
+        g["bufferViews"].as_array_mut().unwrap().push(json!({ "buffer": 0, "byteOffset": 8, "byteLength": image.len() }));
+        g["images"] = json!([{ "bufferView": 1, "mimeType": "image/avif" }]);
+        g["textures"] = json!([{ "extensions": { "EXT_texture_avif": { "source": 0 } } }]);
+        if avif {
+            g["extensionsUsed"] = json!(["EXT_texture_avif"]);
+        }
+        glb(&g, &bin)
+    }
+
+    #[test]
+    fn avif_textures_need_their_extension_and_a_readable_size() {
+        let ok = avif(b"avif", &[(2048, 1024)]);
+        assert_eq!(avif_size(&ok), Ok((2048, 1024)));
+        assert_eq!(avif_size(&avif(b"avis", &[(64, 64)])), Ok((64, 64)), "AVIF image sequence");
+        // A grid or an alpha plane has its own size: the largest counts.
+        assert_eq!(avif_size(&avif(b"avif", &[(512, 512), (4096, 2048), (16, 16)])), Ok((4096, 2048)));
+        assert!(parse(&glb_with_image(&ok, true), "x.glb").is_ok());
+        // In a VRM too.
+        let vrm = edit(&with_images(std::slice::from_ref(&ok)), |g| g["extensionsUsed"] = json!(["VRMC_vrm", "EXT_texture_avif"]));
+        assert!(parse(&vrm, "x.vrm").is_ok());
+        assert!(parse(&with_images(std::slice::from_ref(&ok)), "x.vrm").unwrap_err().contains("PNG, JPEG and WebP"), "undeclared AVIF");
+        assert!(parse(&glb_with_image(&ok, false), "x.glb").unwrap_err().contains("cannot be used"));
+        // Too large, sized 0, another brand (HEIF), no size at all.
+        assert!(parse(&glb_with_image(&avif(b"avif", &[(8193, 16)]), true), "x.glb").unwrap_err().contains("8192"));
+        assert!(avif_size(&avif(b"avif", &[(0, 16)])).unwrap_err().contains("0 x 16"));
+        assert!(avif_size(&avif(b"heic", &[(64, 64)])).unwrap_err().contains("AVIF images are supported"));
+        assert!(avif_size(&avif(b"avif", &[])).unwrap_err().contains("damaged"));
+        // The graphics memory estimate counts AVIF like any texture: 4 x 8192 x 8192 is over 1 GiB.
+        let mut big = with_images(&vec![avif(b"avif", &[(8192, 8192)]); 4]);
+        big = edit(&big, |g| g["extensionsUsed"] = json!(["VRMC_vrm", "EXT_texture_avif"]));
+        assert!(parse(&big, "x.vrm").unwrap_err().contains("graphics memory"));
+        // Every truncation and garbage in the boxes fails cleanly (never a panic, never a size).
+        for n in 0..ok.len() {
+            let _ = avif_size(&ok[..n]);
+        }
+        assert!(avif_size(&ok[..40]).is_err());
+        let mut lie = ok.clone();
+        lie[0..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(avif_size(&lie).is_err());
+        let mut small = ok.clone();
+        small[0..4].copy_from_slice(&4u32.to_be_bytes());
+        assert!(avif_size(&small).is_err(), "a box smaller than its header");
+        // A 64-bit size and a last box that runs to the end are valid.
+        let mut wide = vec![0, 0, 0, 1];
+        wide.extend(b"ftyp");
+        wide.extend(u64::try_from(16 + 12).unwrap().to_be_bytes());
+        wide.extend(b"avif\0\0\0\0mif1");
+        let mut to_end = ok[ok.len() - 24..].to_vec(); // the mdat box
+        to_end[0..4].copy_from_slice(&0u32.to_be_bytes());
+        let meta_start = u32::from_be_bytes(ok[0..4].try_into().unwrap()) as usize;
+        let meta_end = ok.len() - 24;
+        let rebuilt = [wide, ok[meta_start..meta_end].to_vec(), to_end].concat();
+        assert_eq!(avif_size(&rebuilt), Ok((2048, 1024)));
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        for _ in 0..5_000 {
+            let mut b = ok.clone();
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let i = (seed % b.len() as u64) as usize;
+            b[i] = (seed >> 32) as u8;
+            let _ = avif_size(&b);
+        }
+    }
+
+    #[test]
+    fn random_damage_to_a_plain_glb_never_panics() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = glb_with_image(&avif(b"avif", &[(256, 256)]), true);
+        assert!(parse(&base, "x.glb").is_ok());
+        for _ in 0..20_000 {
+            let mut b = base.clone();
+            for _ in 0..1 + next() % 4 {
+                let i = (next() % b.len() as u64) as usize;
+                b[i] = next() as u8;
+            }
+            let _ = parse(&b, "x.glb");
+        }
+        for n in 0..base.len() {
+            assert!(parse(&base[..n], "x").is_err(), "truncated at {n}");
+        }
+    }
+
+    #[test]
+    fn manifest_file_must_match_its_format() {
+        let dir = std::env::temp_dir().join(format!("talkerbox-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = parse(&rigged_glb(json!({})), "a.glb").unwrap().manifest;
+        std::fs::write(dir.join(MANIFEST_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(read_manifest(&dir).unwrap().file, "model.glb");
+        std::fs::write(dir.join(MANIFEST_FILE), serde_json::to_vec(&Manifest { file: "model.vrm".into(), ..m.clone() }).unwrap()).unwrap();
+        assert!(read_manifest(&dir).is_err());
+        std::fs::write(dir.join(MANIFEST_FILE), serde_json::to_vec(&Manifest { file: "../x.glb".into(), ..m }).unwrap()).unwrap();
+        assert!(read_manifest(&dir).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The real sample model (not in git): `TALKERBOX_VRM_SAMPLE=<path to a .vrm> cargo test -- --ignored --nocapture`.

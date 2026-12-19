@@ -35,6 +35,13 @@
   const MOOD_LABELS: Record<Mood, string> = { joy: 'Joy', sadness: 'Sadness', anger: 'Anger', surprise: 'Surprise', thinking: 'Thinking' }
   const PRESET_LABELS = { neutral: 'Neutral', warm: 'Warm', cool: 'Cool', dim: 'Dim' }
   const FRAMING_LABELS = { auto: 'Auto (by window shape)', bust: 'Head and chest', full: 'Whole figure' }
+  const BONE_LABELS: Record<string, string> = {
+    head: 'head',
+    leftUpperArm: 'left upper arm',
+    rightUpperArm: 'right upper arm',
+    leftLowerArm: 'left forearm',
+    rightLowerArm: 'right forearm',
+  }
 
   // svelte-ignore state_referenced_locally (the editor works on its own copy; the card reopens it for another character)
   let base = $state<Rig>(rig)
@@ -47,6 +54,7 @@
   let puppet = $state.raw<VrmPuppet | null>(null)
   let names = $state<string[]>([])
   let lookAt = $state(true)
+  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [] })
   let host: HTMLDivElement
   let dialog: HTMLDivElement
 
@@ -164,6 +172,7 @@
         const p = new VrmPuppet(host, v, false, `Preview of ${fresh.name}`, $state.snapshot(draft) as Look3d)
         names = p.expressions.names
         lookAt = p.expressions.lookAt
+        traits = p.traits
         puppet = p
         loaded = true
         raf = requestAnimationFrame(frame)
@@ -265,6 +274,12 @@
           {#if missing.length}
             <p class="warn" role="status"><Icon name="alert" />No expression for {missing.map((t) => LABELS[t as Target]).join(', ')}: {missing.length === 1 ? 'this part does' : 'these parts do'} not move.</p>
           {/if}
+          {#if traits.missingBones.length}
+            <p class="warn" role="status">
+              <Icon name="alert" />No bone found for the {traits.missingBones.map((b) => BONE_LABELS[b] ?? b).join(', ')} (the skeleton's bone names are not
+              recognised): {traits.missingBones.length === 1 ? 'this part does' : 'these parts do'} not move.
+            </p>
+          {/if}
         </section>
 
         <section aria-labelledby="m3-look">
@@ -282,7 +297,9 @@
           {@render slider('lightIntensity', 'Light strength', '%', 'Brightness of the lights', 5)}
           {@render slider('ambient', 'Ambient light', '%', 'Light from all sides: higher values soften the shading', 5)}
           <div class="checks">
-            <label title="The model's outlines (toon style)"><input type="checkbox" bind:checked={draft.outline} disabled={!loaded} />Outline</label>
+            <label title={traits.outline ? "The model's outlines (toon style)" : 'The outline needs a MToon (VRM) model; this model has none'}
+              ><input type="checkbox" bind:checked={draft.outline} disabled={!loaded || !traits.outline} />Outline</label
+            >
             <label title="A soft shadow under the feet"><input type="checkbox" bind:checked={draft.shadow} disabled={!loaded} />Shadow</label>
           </div>
           {#if draft.shadow}{@render slider('shadowStrength', 'Shadow strength', '%', 'How dark the shadow under the feet is', 5)}{/if}
@@ -305,11 +322,15 @@
 
         <section aria-labelledby="m3-phys">
           <h3 id="m3-phys">Hair and clothes</h3>
-          {@render slider('colliderRadius', 'Collision size', '%', "Size of the model's collision shapes that keep hair and clothes out of the body; 100 % is the model's own size", 5)}
-          <p class="help">
-            Use sparingly: larger values lift hair and clothes off the body, which helps where they cut into it but looks
-            puffed up quickly. Stiffness and damping apply to all 3D characters and are set in the Avatar card.
-          </p>
+          {#if traits.springs}
+            {@render slider('colliderRadius', 'Collision size', '%', "Size of the model's collision shapes that keep hair and clothes out of the body; 100 % is the model's own size", 5)}
+            <p class="help">
+              Use sparingly: larger values lift hair and clothes off the body, which helps where they cut into it but looks
+              puffed up quickly. Stiffness and damping apply to all 3D characters and are set in the Avatar card.
+            </p>
+          {:else}
+            <p class="help">This model has no spring bones: its hair and clothes do not move.</p>
+          {/if}
         </section>
       </div>
     </div>

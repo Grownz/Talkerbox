@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelMeta } from '../src/lib/model3d.ts'
+import { formatText, licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelMeta } from '../src/lib/model3d.ts'
 
 const meta = (m: Partial<ModelMeta> = {}): ModelMeta => ({
   authors: ['Ann'],
@@ -46,4 +46,9 @@ test('warnings name missing authors, licences and credit duties', () => {
   assert.match(w[3], /not stated/)
   assert.match(licenceWarnings(meta({ creditNotation: 'required' }))[0], /name Ann/)
   assert.match(licenceWarnings(meta({ creditNotation: 'unknown' }))[0], /credit/)
+})
+
+test('the list names the model format', () => {
+  assert.equal(formatText({ format: 'vrm', specVersion: '1.0' }), 'VRM 1.0')
+  assert.equal(formatText({ format: 'glb', specVersion: '2.0' }), 'GLB (glTF 2.0)')
 })

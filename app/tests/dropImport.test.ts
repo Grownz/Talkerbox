@@ -9,6 +9,9 @@ test('images and character files are told apart by extension, in any case and wi
   assert.equal(dropKind('D:\\Anna.tbavatar'), 'package')
   assert.equal(dropKind('Anna.TbAvatar'), 'package')
   assert.equal(dropKind('C:\\models\\Tiny.VRM'), 'model')
+  assert.equal(dropKind('C:\\models\\Robo.glb'), 'model')
+  // Passed on so the backend can explain that only self-contained .glb files work.
+  assert.equal(dropKind('robo.GLTF'), 'model')
 })
 
 test('anything else, and files without a real extension, are not importable', () => {
@@ -20,13 +23,14 @@ test('anything else, and files without a real extension, are not importable', ()
 })
 
 test('a mixed drop keeps the importable files in order and names the rest', () => {
-  const r = sortDrop(['C:\\a.png', 'C:\\doc.pdf', 'C:\\b.tbavatar', 'C:\\dir\\', 'C:\\c.vrm', 'C:\\d.glb'])
+  const r = sortDrop(['C:\\a.png', 'C:\\doc.pdf', 'C:\\b.tbavatar', 'C:\\dir\\', 'C:\\c.vrm', 'C:\\d.glb', 'C:\\e.fbx'])
   assert.deepEqual(r.files, [
     { path: 'C:\\a.png', kind: 'image' },
     { path: 'C:\\b.tbavatar', kind: 'package' },
     { path: 'C:\\c.vrm', kind: 'model' },
+    { path: 'C:\\d.glb', kind: 'model' },
   ])
-  assert.deepEqual(r.skipped, ['doc.pdf', 'C:\\dir\\', 'd.glb'])
+  assert.deepEqual(r.skipped, ['doc.pdf', 'C:\\dir\\', 'e.fbx'])
 })
 
 test('the drop position is physical px, the card rectangle CSS px', () => {

@@ -3,7 +3,7 @@
 /** A yes/no licence flag; `unknown` when the model does not say. */
 export type Allow = 'yes' | 'no' | 'unknown'
 
-/** Licence and author data in the VRM 1.0 terms (VRM 0.x values are mapped by the backend). */
+/** Licence and author data in the VRM 1.0 terms (VRM 0.x and plain glTF values are mapped by the backend). */
 export interface ModelMeta {
   name?: string
   version?: string
@@ -13,10 +13,12 @@ export interface ModelMeta {
   references: string[]
   licenseUrl?: string
   otherLicenseUrl?: string
-  /** VRM 0.x only. */
+  /** VRM 0.x and plain glTF only. */
   licenseName?: string
   /** VRM 0.x only. */
   otherPermissionUrl?: string
+  /** Plain glTF only: the tool that wrote the file. */
+  generator?: string
   avatarPermission: string
   commercialUsage: string
   creditNotation: string
@@ -30,17 +32,22 @@ export interface ModelMeta {
 
 export interface ModelManifest {
   version: number
-  format: 'vrm'
+  /** `vrm`, or `glb` for a plain rigged glTF model. */
+  format: 'vrm' | 'glb'
+  /** `model.vrm` or `model.glb`. */
   file: string
   originalName: string
   bytes: number
-  /** `1.0` or `0.x`. */
+  /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`). */
   specVersion: string
   stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number; springChains: number | null }
   /** The character image is the model's own thumbnail (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
 }
+
+/** Short description of the model file for the character list: `VRM 1.0` or `GLB (glTF 2.0)`. */
+export const formatText = (m: Pick<ModelManifest, 'format' | 'specVersion'>) => (m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : `VRM ${m.specVersion}`)
 
 const NOT_STATED = 'Not stated'
 const WHO: Record<string, string> = {

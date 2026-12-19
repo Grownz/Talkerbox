@@ -106,6 +106,21 @@ export function mouthWeights(open: number, wide: number, out: Pose3d) {
 export const armIn = (deg: number) => clamp(deg, -ARM_OUT_MAX, ARM_IN_MAX) * RAD
 export const armFwd = (deg: number) => clamp(deg - ARM_IN_MAX, 0, ARM_FWD_MAX) * RAD
 
+/** Upper arms down from the T-pose, radians (about 70 degrees): the relaxed rest pose the arm gestures start from. */
+export const ARM_DOWN = 1.22
+
+/**
+ * How far (radians, about the front axis, + = down) an upper arm must turn to hang ARM_DOWN below the horizontal, from
+ * its rest direction (dx, dy) in the front view (shoulder to elbow, metres; x to the figure's left for `side` -1 and to
+ * its right for 1, as a glTF model facing +z is seen from the front). A T-pose needs ARM_DOWN, an A-pose less, arms
+ * that already hang a little lift; without a direction (zero length) it is ARM_DOWN, as for a T-pose.
+ */
+export function armRestDown(dx: number, dy: number, side: -1 | 1): number {
+  const out = -side * dx
+  if (!Number.isFinite(out) || !Number.isFinite(dy) || (out === 0 && dy === 0)) return ARM_DOWN
+  return ARM_DOWN - Math.atan2(-dy, out)
+}
+
 /** Speech envelope state, kept by the caller between frames. */
 export interface SpeechEnv {
   level: number

@@ -223,21 +223,25 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
-- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`,
+- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm` or `.glb`,
   `avatar_import_model`) reads the file in Rust by path (the content decides, never the extension; the size is checked
   before anything is allocated and the read stops after the limit) and checks it before anything is stored: GLB
   header (`glTF`, version 2, declared length = file length), every chunk inside the file, the JSON chunk first,
-  `asset.version` 2.x, the `VRMC_vrm` (1.0) or legacy `VRM` (0.x) extension, no Draco, Meshopt or KTX2/Basis
+  `asset.version` 2.x, the format (the `VRMC_vrm` (1.0) or legacy `VRM` (0.x) extension makes it `vrm`, else it is a
+  plain glTF model, `glb`, see below; a `.gltf` JSON file is refused with a hint to use a self-contained `.glb`), no Draco, Meshopt or KTX2/Basis
   extension in `extensionsRequired` or `extensionsUsed` (they need a WebAssembly decoder, which the CSP does not
   allow; WebP is fine), one buffer and no `uri` on buffers or images (only the GLB's own BIN chunk; no external files,
   no `data:` URIs), every buffer view inside the buffer, every accessor (offset, stride, element size, sparse indices
-  and values) inside its buffer view, every embedded image a PNG, JPEG or WebP whose header size is checked (so a
+  and values) inside its buffer view, every embedded image a PNG, JPEG or WebP, or an AVIF when `extensionsUsed` declares `EXT_texture_avif`
+  (ISO-BMFF `ftyp` brand `avif`/`avis`, size from the largest `ispe` in `meta/iprp/ipco`, every box length checked),
+  whose header size is checked (so a
   small file that decodes to a huge texture is refused before the GPU sees it), and the limits below (all
   arithmetic on lengths is checked; a fuzz test flips random bytes of a model and truncates it at every byte). Nothing
   in the model is decoded or run. The stored `originalName` is the bare file name without control characters, at
-  most 255 characters. The character folder then holds `model.vrm` (the original bytes), `model3d.json`
-  (manifest `version: 1`: `format` (`vrm`; GLB, FBX and MMD are planned as further values), `file`,
-  `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
+  most 255 characters. The character folder then holds `model.vrm` or `model.glb` (the original bytes), `model3d.json`
+  (manifest `version: 1`: `format` (`vrm` or `glb`; FBX and MMD are planned as further values), `file` (must be
+  the name of its format, else the manifest is refused), `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`; `glb`:
+  the glTF version), `stats` (the counts above plus `imageBytes`), `thumbnail`,
   `meta`) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
   the image checks) or a 1 x 1 placeholder PNG. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
   2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
@@ -269,13 +273,24 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 64 |
   | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
 
+  **Plain glTF models (`glb`)** must have a skin whose joints are nodes and a mesh node using a skin ("The model has
+  no skeleton (skin); only rigged models can be used"); every other check and limit is the same as for VRM. They have
+  no thumbnail (the placeholder is shown) and no spring bones (`springChains: 0`). Their `meta` comes from
+  `asset.copyright`, `asset.generator` (`meta.generator`, "Made with" in the Licence panel) and `title`, `author`
+  (`artist`, `creator`), `license`, `licenseUrl` and `source` in `asset.extras` (Sketchfab), the scene's `extras`
+  (Blender custom properties) or the top-level `extras`, in that order; the name falls back to the scene name (not the
+  generic `Scene`) and then the file name. Permissions stay `unknown` unless `license` starts with an SPDX-like
+  Creative Commons id: `CC0`/`CC0-1.0` (redistribution yes, no credit), `CC-BY[-SA][-x.y]` (yes, credit required),
+  any `-NC` or `-ND` (redistribution no; ND: modification prohibited; NC: non-commercial). So exporting such a model
+  asks unless the licence is CC0 or CC BY. `.tbavatar` packages carry `model.glb`; on import the model is stored under
+  the name its content calls for.
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
-  dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 770 kB,
-  190 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
+  dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 780 kB,
+  195 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
   renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
-  raw `model.vrm` (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
+  raw model file named by the manifest (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
   `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). Peak memory while a model loads is about
   three to four times its size, briefly (the Rust buffer until the IPC response is sent, the JS `ArrayBuffer`, the
   copy of the BIN chunk `GLTFLoader` makes, and the embedded images as blobs); the file buffer is not kept after
@@ -284,7 +299,28 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   (`WEBGL_debug_renderer_info` names SwiftShader, WARP, llvmpipe or the Basic Render Driver), then fetches and parses
   the model with `GLTFLoader` + `VRMLoaderPlugin`; textures are decoded through `TextureLoader` (`<img>`), because
   the default `ImageBitmapLoader` uses `fetch(blob:)`, which the CSP's `connect-src` blocks. On any failure everything
-  is disposed and a `View3dError` (`webgl`, `software`, `load`) becomes the notice over the demo figure. VRM 0.x models
+  is disposed and a `View3dError` (`webgl`, `software`, `load`) becomes the notice over the demo figure. AVIF
+  textures (`EXT_texture_avif`) go the same way; WebView2 decodes AVIF itself (checked in Chromium with an AVIF made
+  with ffmpeg; not yet on WebView2 itself). A plain glTF model (no VRM data after loading) is wrapped by `glbVrm` into
+  a three-vrm `VRM`, so everything below drives both alike: `resolveHumanoid` (`src/lib/humanoidMap.ts`, pure, tested)
+  maps the skeleton's original node names (from the glTF JSON: `GLTFLoader` drops `:` and `.` from object names) to
+  VRM humanoid bones (namespaces such as `mixamorig:`/`mixamorig1`/`Armature|` and the prefixes `J_Bip_`, `Bip01 `,
+  `DEF-` are dropped; sides from `Left`/`Right` or `L`/`R` prefixes and suffixes with any separator; limbs `arm`/
+  `upperarm`/`upper_arm`, `forearm`/`lowerarm`, `hand`, `shoulder`/`clavicle`, `upleg`/`thigh`/`upperleg`,
+  `leg`/`calf`/`shin`/`lowerleg`, `foot`; numbered spine segments in order spine, chest, upper chest unless chest and
+  upper chest are named; Rigify `DEF-spine` … `.006` by number; numbered limb bones such as twist segments and fingers
+  are ignored), and `VRMHumanoid` builds the normalized rig from the model's own rest pose. Missing head, upper or
+  lower arms are listed in the editor (`ESSENTIAL_BONES`); those parts do not move. Each morph target name becomes one
+  `VRMExpression` bound to every mesh that has it (`groupMorphs`), so the mapping, `autoMap`, the mood splits and
+  `missingExpressionPresets` work unchanged. There is no lookAt (thinking tilts the head; the editor lists Look up),
+  no spring bones and no MToon (the outline checkbox is disabled with a hint; the editor's collision slider is
+  replaced by the no-spring-bones note). The arms are lowered by `armRestDown` (`pose3d.ts`): the shoulder-to-elbow
+  direction in the front view decides how far, so T-pose, A-pose and hanging arms all end at the VRM rest angle
+  (`ARM_DOWN`, about 70 degrees below horizontal) and the arm gestures keep their limits relative to it. A model
+  outside 0.5-3 m tall is scaled to 1.6 m (the bust framing works in metres). Its PBR materials get a generated
+  `RoomEnvironment` (PMREM, `environmentIntensity` 0.5; no HDR file) on top of the three lights; the model faces +z
+  (glTF convention), there is no orientation detection. Helper bones that the source tool drives by constraints (for
+  example sleeve or twist bones) are not exported to glTF and stay in their rest pose. VRM 0.x models
   are turned with `VRMUtils.rotateVRM0` (not yet tried with a real 0.x model). The arms are lowered from the T-pose
   (upper arms about 70 degrees); the rest-pose bounds (skinned, `Box3.setFromObject(…, true)`) and the head height
   frame a 25 degree camera: full body when the view is at least 1.2 times taller than wide, else head and chest.
@@ -348,7 +384,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the view height, default 0) and `colliderRadius` (100..125 %, default 100). Auto detection (`autoMap`) tries the
   VRM 1.0 preset, then VRM 0.x names (A, I, U, E, O, Blink, Joy, Sorrow, Angry), Oculus visemes (`viseme_aa`,
   `viseme_I`, `viseme_E`, `viseme_O`, `viseme_U`) and single ARKit-style names with a clear 1:1 meaning (`jawOpen`,
-  `mouthOpen`, `eyeBlink`, `eyesClosed`, `mouthSmile`), ignoring case; there are no mixes (left/right ARKit blinks stay
+  `mouthOpen`, `mouthFunnel` for oh, `mouthPucker` for ou, `eyeBlink`, `eyesClosed`, `mouthSmile`) and VRoid morph
+  targets (`Fcl_MTH_A` … `Fcl_MTH_O`, `Fcl_EYE_Close`, `Fcl_ALL_Joy`/`Sorrow`/`Angry`/`Surprised`), ignoring case and,
+  last, a mesh prefix before the last dot (`Face.Fcl_MTH_A`); there are no mixes (left/right ARKit blinks stay
   unmapped). A stored name the model lacks falls back to detection. Targets that resolve to nothing get a warning
   icon and a summary line (`missingExpressionPresets`). The collider slider scales sphere and capsule collider radii
   from the values captured at load (never compounding); it is capped at 125 % because larger values lift the hair off
@@ -892,7 +930,7 @@ src-tauri/src/
   stt.rs             speech input: mic capture, resampling, Vosk, idle timer, model zip install (unit-tested)
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
   rig.rs             avatar characters: rig.json model, validation, image and 3D model import and read, .tbavatar (unit-tested)
-  model3d.rs         VRM import checks (GLB structure, caps), licence data, model3d.json (unit-tested)
+  model3d.rs         VRM and GLB import checks (GLB structure, caps, AVIF headers), licence data, model3d.json (unit-tested)
   sam.rs             smart select: pinned downloads, ONNX Runtime + MobileSAM encoder/decoder (unit-tested)
   inpaint.rs         AI fill under moved parts: LaMa download and one-shot inference (unit-tested)
   config.rs          settings.json

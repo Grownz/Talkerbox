@@ -344,7 +344,7 @@ export const api = {
   },
   /** The stored AI fill of a character (`fill.png`) as a Blob. */
   avatarFill: async (id: string) => new Blob([await invoke<ArrayBuffer>('avatar_fill', { id })], { type: 'image/png' }),
-  /** The raw model file (`model.vrm`) of a 3D character, for the 3D view. */
+  /** The raw model file (`model.vrm` or `model.glb`) of a 3D character, for the 3D view. */
   avatarModel: (id: string) => invoke<ArrayBuffer>('avatar_model', { id }),
   /** Stores the AI fill PNG of a character; call right before `avatarSave` with a rig that references it. */
   avatarSaveFill: async (id: string, png: Blob) =>

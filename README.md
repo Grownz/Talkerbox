@@ -69,8 +69,8 @@ spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
   characters and choose which one is shown. Without one, a built-in demo figure is used.
-- **3D models (VRM)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0) as a
-  character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
+- **3D models (VRM, GLB)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0) or a rigged glTF
+  model (`.glb`) as a character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
   sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
@@ -79,9 +79,16 @@ spoken replies:
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later. A model
   without spring bones stays stiff. "Edit model" on a 3D character opens an editor with a live preview: choose which
   of the model's expressions show each mouth shape, the blink and each mood (detected automatically for VRM 0.x and
-  1.0 names and common viseme names; parts without an expression are flagged), set the light (presets, direction,
+  1.0 names, common viseme names and VRoid morph names; parts without an expression are flagged), set the light (presets, direction,
   strength), outline, shadow, camera framing, zoom and height, and the collision size that keeps hair and clothes out
   of the body. The settings are saved with the character and exported with it.
+  A `.glb` model needs a skeleton (a skinned mesh); unrigged models are refused. Its bones are recognised by their
+  names (Mixamo, Ready Player Me/Avaturn, VRoid, Unreal, Blender Rigify and generic Left/Right or .L/.R names); bones
+  that are not recognised do not move, and Edit model lists the missing ones. Its morph targets serve as expressions
+  (ARKit, Oculus viseme and VRoid names are detected); without morph targets the face does not move, head and arms
+  still do. A `.glb` has no eye bones for looking up (thinking tilts the head), no spring bones (it stays stiff) and
+  no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
+  Creative Commons id such as CC-BY-4.0, as Sketchfab writes it); anything else is shown as not stated.
   3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
   whose licence does not clearly allow sharing the model, Talkerbox asks first. Limits of a 3D model:
@@ -91,11 +98,12 @@ spoken replies:
   | File size | 200 MB |
   | Triangles | 1,000,000 |
   | Joints per skin | 1,024 |
-  | Texture size | 8192 px per side; all textures together about 1 GB of graphics memory |
+  | Texture size | 8192 px per side; all textures together about 1 GB of graphics memory; PNG, JPEG, WebP and AVIF |
   | Nodes / meshes / materials, textures, images | 10,000 / 2,000 / 1,000 each |
   | Compression | Draco, Meshopt and KTX2/Basis models are refused (export without compression) |
-  | External data | refused: the model must be one self-contained `.vrm` file |
-  | Not yet supported | GLB, FBX and MMD models (planned), leg movement |
+  | External data | refused: the model must be one self-contained `.vrm` or `.glb` file (no `.gltf` with separate files) |
+  | Skeleton (`.glb`) | required |
+  | Not yet supported | FBX and MMD models (planned), leg movement |
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.
@@ -147,7 +155,7 @@ spoken replies:
   its model is a one-time download of about 93 MB.
 - **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
   part settings and fill) and imported again as a new character, to back it up or move it to another computer.
-  A 3D character's package contains the whole model. Images (PNG, JPEG, WebP), `.vrm` models and `.tbavatar` files
+  A 3D character's package contains the whole model. Images (PNG, JPEG, WebP), `.vrm` and `.glb` models and `.tbavatar` files
   can also be dropped on the Characters card of the Avatar page; that imports them like the Import buttons do.
 - **Voice menu in the avatar window**: a speech-bubble button in the title bar opens the list of voices (up to 8 rows,
   scrollable); it is kept in step with the voice picker in the chat. Changing the voice while a reply is being spoken
