@@ -73,8 +73,10 @@ spoken replies:
   character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
   sharing). Models with Draco, Meshopt or KTX2/Basis compression and models that load external files are refused.
   The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
-  clothes that swing when you drag the window); it breathes, blinks and sways and looks at you. Lip-sync and facial
-  expressions for 3D models are not done yet. 3D needs graphics hardware acceleration (WebGL): without it, or if the
+  clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
+  speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
+  and looks up while thinking, and gestures with its arms. A model without one of these expressions simply does not
+  show it; the legs stay still. 3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
   whose licence does not clearly allow sharing the model, Talkerbox asks first.
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide

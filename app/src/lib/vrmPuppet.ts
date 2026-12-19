@@ -1,12 +1,14 @@
 // Renderer for a 3D (VRM) character in the avatar window and the docked view: three.js + three-vrm on a transparent
 // WebGL canvas. PuppetView imports this module dynamically, so both libraries are a separate chunk that is loaded only
 // when a 3D character is shown. MToon materials with their outlines, three fixed lights, a soft blob shadow under the
-// feet, spring bones (hair, clothes) and a little procedural life: breathing, blinking, sway, eyes on the camera.
+// feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync, moods, blinking,
+// thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera.
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
+import { VRMExpression, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils, type VRM, type VRMExpressionManager } from '@pixiv/three-vrm'
 import type { Puppet } from './demoPuppet'
 import type { Pose } from './rigRender'
+import { MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, fullBody, isSoftwareRenderer, pixelRatio } from './view3d.ts'
 
 /** Upper arms down from the T-pose the models are made in, radians (about 70 degrees); elbows slightly bent. */
@@ -27,6 +29,41 @@ export interface Vrm3d {
   /** Rest-pose bounds (arms down) and head height, metres: the camera framing. */
   box: THREE.Box3
   headY: number
+  /** -1 for VRM 0.x: its normalized bones face -z, so rotations about x and z turn the other way (three-vrm docs). */
+  xz: number
+  /** Mood expressions split into an eye and a mouth part (splitMoods); the others duck as a whole while speaking. */
+  moodSplits: number
+}
+
+/**
+ * Moves the mouth morphs of each mood expression (pose3d.splitMorph) into a hidden expression `<mood>__mouth`, so
+ * speech can hold back the mood's smile or open mouth while its eyes and brows stay. Material and texture binds stay
+ * with the mood. Returns how many moods were split; a mood without recognisable mouth morphs is left as it is.
+ */
+function splitMoods(em: VRMExpressionManager): number {
+  let count = 0
+  for (const n of Object.values(MOOD_PRESETS)) {
+    const e = em.getExpression(n)
+    if (!e) continue
+    const mouth = new VRMExpression(n + MOUTH_PART)
+    for (const b of [...e.binds]) {
+      if (!(b instanceof VRMExpressionMorphTargetBind)) continue
+      const dict = b.primitives[0]?.morphTargetDictionary
+      const name = dict && Object.keys(dict).find((k) => dict[k] === b.index)
+      if (!name) continue
+      const parts = splitMorph(name, (m) => m in dict)
+      if (!parts.mouth.length) continue
+      const bind = (m: string) => new VRMExpressionMorphTargetBind({ primitives: b.primitives, index: dict[m], weight: b.weight })
+      e.deleteBind(b)
+      for (const m of parts.eye) e.addBind(bind(m))
+      for (const m of parts.mouth) mouth.addBind(bind(m))
+    }
+    if (!mouth.binds.length) continue
+    // A new expression overrides nothing and is not binary.
+    em.registerExpression(mouth)
+    count++
+  }
+  return count
 }
 
 /** Frees the GPU side of a model (geometries, materials, textures, skeletons) and the WebGL context. */
@@ -77,13 +114,20 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     // VRM 0.x models face -z; this turns them like 1.0 models (not yet tried with a real 0.x model).
     VRMUtils.rotateVRM0(vrm)
     // Skinned meshes keep their bind-pose bounds, so culling would cut moving arms and hair.
+    // A mood must never switch the speech shapes off (some models set overrideMouth to block); pose3d ducks it instead.
+    for (const n of Object.values(MOOD_PRESETS)) {
+      const e = vrm.expressionManager?.getExpression(n)
+      if (e) e.overrideMouth = 'none'
+    }
+    const moodSplits = vrm.expressionManager ? splitMoods(vrm.expressionManager) : 0
     vrm.scene.traverse((o) => (o.frustumCulled = false))
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
+    const xz = vrm.meta.metaVersion === '0' ? -1 : 1
     for (const [side, s] of [['left', -1], ['right', 1]] as const) {
       const upper = bone(`${side}UpperArm`)
       const lower = bone(`${side}LowerArm`)
-      if (upper) upper.rotation.z = s * ARM_DOWN
-      if (lower) lower.rotation.z = s * ELBOW
+      if (upper) upper.rotation.z = xz * s * ARM_DOWN
+      if (lower) lower.rotation.z = xz * s * ELBOW
     }
     vrm.update(0)
     vrm.scene.updateMatrixWorld(true)
@@ -100,9 +144,8 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     }
     scene.add(blobShadow(Math.max(0.5, box.max.x - box.min.x)))
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
-    if (vrm.lookAt) vrm.lookAt.target = camera
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY }
+    return { renderer, scene, camera, vrm, box, headY, xz, moodSplits }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -136,6 +179,10 @@ export class VrmPuppet implements Puppet {
   private budget = new FrameBudget(MAX_FPS)
   private lastMs = -1
   private shift = new THREE.Vector3()
+  private p3 = blankPose3d()
+  private speech = { level: 0, hold: 0 }
+  /** What the eyes follow: the camera, raised while thinking. */
+  private look = new THREE.Object3D()
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there); `destroy` frees it. */
   constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string) {
@@ -150,6 +197,7 @@ export class VrmPuppet implements Puppet {
     this.ro = new ResizeObserver(() => this.resize())
     this.ro.observe(host)
     this.resize()
+    if (v.vrm.lookAt) v.vrm.lookAt.target = this.look
   }
 
   private resize() {
@@ -175,23 +223,50 @@ export class VrmPuppet implements Puppet {
     this.lastMs = now
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
     if (this.v.renderer.getPixelRatio() !== pixelRatio(devicePixelRatio, this.docked)) this.resize()
-    const { vrm } = this.v
+    const { vrm, camera, box, xz } = this.v
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
-    // shortcut: of the pose only blink and sway are used; mouth, emotions, gestures and "thinking" come with the Pose binding (roadmap Phase 3).
-    vrm.expressionManager?.setValue('blink', pose.blink)
+    const p = pose3d(pose, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
+    const em = vrm.expressionManager
+    // Presets the model lacks (and mood mouth parts of unsplit moods) are skipped by setValue.
+    if (em) {
+      for (const n of MOUTH_PRESETS) em.setValue(n, p[n])
+      em.setValue('blink', p.blink)
+      for (const n of Object.values(MOOD_PRESETS)) {
+        em.setValue(n, p[n])
+        em.setValue(n + MOUTH_PART, p[`${n}${MOUTH_PART}`])
+      }
+    }
+    // Eyes up: through vrm.lookAt (bones or the model's lookUp expression, whichever it uses), else the lookUp preset.
+    this.look.position.copy(camera.position)
+    this.look.position.y += camera.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
+    if (!vrm.lookAt) em?.setValue('lookUp', p.lookUp / THINK_LOOK_UP)
+    const head = bone('head')
+    if (head) head.rotation.set(xz * p.headPitch, p.headYaw, xz * p.headRoll)
+    this.arm(-1, bone('leftUpperArm'), bone('leftLowerArm'), p.armInL, p.armFwdL, p.elbowL)
+    this.arm(1, bone('rightUpperArm'), bone('rightLowerArm'), p.armInR, p.armFwdR, p.elbowR)
     // Breathing at 0.25 Hz; `t` is 0 with reduced motion, which holds the figure still.
     const breath = t ? Math.sin((t / 1000) * Math.PI * 0.5) : 0
     const spine = bone('spine')
     if (spine) {
-      spine.rotation.x = 0.02 * breath
-      spine.rotation.z = THREE.MathUtils.degToRad(pose.sway * 1.25)
+      spine.rotation.x = xz * 0.02 * breath
+      spine.rotation.z = xz * THREE.MathUtils.degToRad(pose.sway * 1.25)
     }
     const chest = bone('upperChest') ?? bone('chest')
-    if (chest) chest.rotation.x = 0.015 * breath
+    if (chest) chest.rotation.x = xz * 0.015 * breath
+    // shortcut: legs and knees (legL/R, kneeL/R) are not used: without foot IK turning them slides the feet; add a two-bone IK if the weight shift is wanted.
     this.shift.multiplyScalar(Math.exp(-dt / SHIFT_TAU))
+    // `lift` is a share of the figure's height, positive down (rigRender.ts).
     vrm.scene.position.copy(this.shift)
+    vrm.scene.position.y -= pose.lift * (box.max.y - box.min.y)
     vrm.update(dt)
     this.v.renderer.render(this.v.scene, this.v.camera)
+  }
+
+  /** One arm (`s` -1 left, 1 right); Euler XYZ turns about z first: down (further: towards the body), then forward about x. */
+  private arm(s: number, upper: THREE.Object3D | null, lower: THREE.Object3D | null, inward: number, fwd: number, elbow: number) {
+    const { xz } = this.v
+    upper?.rotation.set(-xz * fwd, 0, xz * s * (ARM_DOWN + inward))
+    lower?.rotation.set(0, s * elbow, xz * s * ELBOW)
   }
 
   // shortcut: spring chains with a `center` node move with the root and do not swing; push them through

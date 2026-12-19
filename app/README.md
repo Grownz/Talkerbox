@@ -246,7 +246,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   Licence panel (links as plain text, `open_link` only opens allow-listed hosts) with warnings (no author, no licence,
   credit required, sharing not allowed or not stated). The mask, part and fill editors are not offered for 3D
   characters.
-- **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts`): PuppetView loads `vrmPuppet.ts` with a
+- **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 770 kB,
   190 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
   renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
@@ -261,8 +261,27 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   (upper arms about 70 degrees); the rest-pose bounds (skinned, `Box3.setFromObject(…, true)`) and the head height
   frame a 25 degree camera: full body when the view is at least 1.2 times taller than wide, else head and chest.
   Three directional lights and an ambient light are fixed; the shadow is a radial-gradient canvas texture on a plane
-  (no shadow maps, fine on a transparent window). Of the pose only `blink` (VRM `blink` expression) and `sway` (spine)
-  are used, plus breathing from the time; mouth, emotions and gestures follow later. `nudge` (window drag, see
+  (no shadow maps, fine on a transparent window). VRM 0.x normalized bones face -z, so their x and z rotations are
+  negated (`xz`). The Pose is mapped by `src/lib/pose3d.ts` (pure, tested; no extra smoothing or emotion gain, PoseGen
+  already applies both): `mouth`/`wide` (which already include the viseme hiss and lip closure) split into
+  `aa` (open x (1 - |wide|)), `ih`/`ee` (wide share, `ih` barely open, `ee` open) and `ou`/`oh` (round share), adding up
+  to `mouth`; `joy`/`sadness`/`anger`/`surprise` drive `happy`/`sad`/`angry`/`surprised`, scaled together to a sum
+  of at most 1, and give way by up to 70 % to the open mouth. At load each mood's morph binds are split
+  (`splitMorph`): mouth morphs (names with mth, mouth, lip, tongue, teeth, fang, jaw, VRoid `Fcl_HA_`) move to a
+  hidden expression `<mood>__mouth`; a whole-face VRoid morph `Fcl_ALL_<X>` is replaced by its parts `Fcl_BRW_<X>` +
+  `Fcl_EYE_<X>` (mood) and `Fcl_MTH_<X>` (mouth part), which VRoid sums into it (sample model: equal within 0.01 mm,
+  Surprised within 1.6 mm in the middle of the mouth). The mouth part drops by 95 % while the figure speaks: a speech envelope
+  (`speechEnvelope`) is 1 as soon as `mouth` is above 0.05, holds 0.2 s over the closures between syllables and then
+  returns to 0 in 0.2 s, so the lips close between syllables and the mood's smile or open mouth comes back after
+  speech. Moods without recognisable mouth morphs keep the whole-mood ducking; `Vrm3d.moodSplits` counts the split
+  ones. `blink` is reduced by how much a mood already narrows the eyes (happy fully, sad/angry 40 %);
+  `thinking` rolls the head up to 10 degrees, turns it 6 and lifts it 4, and raises the `vrm.lookAt` target (the
+  camera) by 15 degrees, which turns the eyes with bones or the model's `lookUp` expression (without `lookAt`, the
+  `lookUp` preset directly). `armL`/`armR` (degrees) raise the upper arms outward up to 50 degrees; inward past 4
+  degrees they swing forward instead (up to 25), so they do not cut into the torso; `elbowL`/`elbowR` bend the lower
+  arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the root (share of the figure's
+  height). `legL`/`legR` and the knees are not used (no foot IK). Expression presets a model lacks are skipped;
+  `missingExpressionPresets` lists them for the coming 3D editor. Breathing comes from the time. `nudge` (window drag, see
   `moveImpulse.ts`) shifts the model root by up to 10 cm, easing back with a 0.12 s time constant, so spring bones lag;
   chains with a `center` node move with the root and do not react. Frames are capped at 60 fps by a frame budget
   (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
@@ -786,7 +805,7 @@ to `puppet.json`.
 src/                 Svelte UI (App shell, Chat, Models/Speech, Avatar page, path dialog, theme, fit toolbars, speaker queue,
                      typed API wrappers); avatar: MaskEditor/PartEditor, rig*.ts, mouthWarp, viseme, poseGen,
                      smartSelect/smartSession (shared smart select), puppet window (puppet.html, PuppetView),
-                     3D view (vrmPuppet, view3d)
+                     3D view (vrmPuppet, view3d, pose3d)
 tests/               node --test unit tests for the pure modules
 src-tauri/src/
   lib.rs             Tauri commands, app state, process handling
