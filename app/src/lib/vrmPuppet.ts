@@ -1,15 +1,17 @@
 // Renderer for a 3D (VRM) character in the avatar window and the docked view: three.js + three-vrm on a transparent
-// WebGL canvas. PuppetView imports this module dynamically, so both libraries are a separate chunk that is loaded only
-// when a 3D character is shown. MToon materials with their outlines, three fixed lights, a soft blob shadow under the
-// feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync, moods, blinking,
-// thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera.
+// WebGL canvas. PuppetView and the model editor import this module dynamically, so both libraries are a separate chunk
+// that is loaded only when a 3D character is shown. MToon materials with their outlines, three lights, a soft blob
+// shadow under the feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync,
+// moods, blinking, thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera. The character's
+// look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`.
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { VRMExpression, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils, type VRM, type VRMExpressionManager, type VRMSpringBoneJoint } from '@pixiv/three-vrm'
 import type { Puppet } from './demoPuppet'
 import type { Pose } from './rigRender'
+import { adjustCamera, colliderRadius, defaultLook3d, framingFull, lighting, resolveMap, type Look3d, type Target } from './look3d.ts'
 import { MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { BodyShift, FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, fullBody, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps } from './view3d.ts'
 
 /** Upper arms down from the T-pose the models are made in, radians (about 70 degrees); elbows slightly bent. */
 const ARM_DOWN = 1.22
@@ -47,41 +49,74 @@ export interface Vrm3d {
   headY: number
   /** -1 for VRM 0.x: its normalized bones face -z, so rotations about x and z turn the other way (three-vrm docs). */
   xz: number
-  /** Mood expressions split into an eye and a mouth part (splitMoods); the others duck as a whole while speaking. */
-  moodSplits: number
+  /** The model's expression names at load (presets and custom ones), for the expression choices. */
+  names: string[]
   /** Spring-bone joints with the model's own stiffness and drag, which the global sliders scale; empty: a stiff model. */
   springs: { joint: VRMSpringBoneJoint; stiffness: number; dragForce: number }[]
+  /** Sphere and capsule colliders with their own radius, which the collider slider scales. */
+  colliders: { shape: { radius: number }; radius: number }[]
+  lights: { ambient: THREE.AmbientLight; key: THREE.DirectionalLight; fill: THREE.DirectionalLight; rim: THREE.DirectionalLight }
+  shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
+  /** MToon outline materials (three-vrm draws the outline as a second material of each mesh). */
+  outlines: THREE.Material[]
+}
+
+type Bind = VRMExpression['binds'][number]
+/** What splitMood changed in an expression, so `unsplit` can put it back when the expression choice changes. */
+interface Split {
+  e: VRMExpression
+  override: VRMExpression['overrideMouth']
+  removed: Bind[]
+  added: Bind[]
+  mouth: VRMExpression | null
 }
 
 /**
- * Moves the mouth morphs of each mood expression (pose3d.splitMorph) into a hidden expression `<mood>__mouth`, so
+ * Moves the mouth morphs of the mood expression `name` (pose3d.splitMorph) into a hidden expression `<name>__mouth`, so
  * speech can hold back the mood's smile or open mouth while its eyes and brows stay. Material and texture binds stay
- * with the mood. Returns how many moods were split; a mood without recognisable mouth morphs is left as it is.
+ * with the mood; a mood without recognisable mouth morphs keeps them all (no mouth part).
  */
-function splitMoods(em: VRMExpressionManager): number {
-  let count = 0
-  for (const n of Object.values(MOOD_PRESETS)) {
-    const e = em.getExpression(n)
-    if (!e) continue
-    const mouth = new VRMExpression(n + MOUTH_PART)
-    for (const b of [...e.binds]) {
-      if (!(b instanceof VRMExpressionMorphTargetBind)) continue
-      const dict = b.primitives[0]?.morphTargetDictionary
-      const name = dict && Object.keys(dict).find((k) => dict[k] === b.index)
-      if (!name) continue
-      const parts = splitMorph(name, (m) => m in dict)
-      if (!parts.mouth.length) continue
-      const bind = (m: string) => new VRMExpressionMorphTargetBind({ primitives: b.primitives, index: dict[m], weight: b.weight })
-      e.deleteBind(b)
-      for (const m of parts.eye) e.addBind(bind(m))
-      for (const m of parts.mouth) mouth.addBind(bind(m))
+export function splitMood(em: VRMExpressionManager, name: string): Split | null {
+  const e = em.getExpression(name)
+  if (!e) return null
+  const s: Split = { e, override: e.overrideMouth, removed: [], added: [], mouth: null }
+  // A mood must never switch the speech shapes off (some models set overrideMouth to block); pose3d ducks it instead.
+  e.overrideMouth = 'none'
+  const mouth = new VRMExpression(name + MOUTH_PART)
+  for (const b of [...e.binds]) {
+    if (!(b instanceof VRMExpressionMorphTargetBind)) continue
+    const dict = b.primitives[0]?.morphTargetDictionary
+    const morph = dict && Object.keys(dict).find((k) => dict[k] === b.index)
+    if (!morph) continue
+    const parts = splitMorph(morph, (m) => m in dict)
+    if (!parts.mouth.length) continue
+    const bind = (m: string) => new VRMExpressionMorphTargetBind({ primitives: b.primitives, index: dict[m], weight: b.weight })
+    e.deleteBind(b)
+    s.removed.push(b)
+    for (const m of parts.eye) {
+      const eb = bind(m)
+      e.addBind(eb)
+      s.added.push(eb)
     }
-    if (!mouth.binds.length) continue
-    // A new expression overrides nothing and is not binary.
-    em.registerExpression(mouth)
-    count++
+    for (const m of parts.mouth) mouth.addBind(bind(m))
   }
-  return count
+  // A new expression overrides nothing and is not binary.
+  if (mouth.binds.length) em.registerExpression((s.mouth = mouth))
+  return s
+}
+
+/** Puts a split expression back as the model had it; morphs only the split drove are reset, or they would stick. */
+export function unsplit(em: VRMExpressionManager, s: Split) {
+  for (const b of s.added) {
+    s.e.deleteBind(b)
+    b.clearAppliedWeight()
+  }
+  for (const b of s.removed) s.e.addBind(b)
+  s.e.overrideMouth = s.override
+  if (s.mouth) {
+    s.mouth.clearAppliedWeight()
+    em.unregisterExpression(s.mouth)
+  }
 }
 
 /** Frees the GPU side of a model (geometries, materials, textures, skeletons) and the WebGL context. */
@@ -131,14 +166,14 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     VRMUtils.combineSkeletons(vrm.scene)
     // VRM 0.x models face -z; this turns them like 1.0 models (not yet tried with a real 0.x model).
     VRMUtils.rotateVRM0(vrm)
+    const names = Object.keys(vrm.expressionManager?.expressionMap ?? {})
     // Skinned meshes keep their bind-pose bounds, so culling would cut moving arms and hair.
-    // A mood must never switch the speech shapes off (some models set overrideMouth to block); pose3d ducks it instead.
-    for (const n of Object.values(MOOD_PRESETS)) {
-      const e = vrm.expressionManager?.getExpression(n)
-      if (e) e.overrideMouth = 'none'
-    }
-    const moodSplits = vrm.expressionManager ? splitMoods(vrm.expressionManager) : 0
-    vrm.scene.traverse((o) => (o.frustumCulled = false))
+    const outlines = new Set<THREE.Material>()
+    vrm.scene.traverse((o) => {
+      o.frustumCulled = false
+      const m = (o as THREE.Mesh).material
+      for (const x of Array.isArray(m) ? m : m ? [m] : []) if ((x as { isOutline?: boolean }).isOutline) outlines.add(x)
+    })
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
     const xz = vrm.meta.metaVersion === '0' ? -1 : 1
     for (const [side, s] of [['left', -1], ['right', 1]] as const) {
@@ -157,23 +192,24 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
       }
     }
     const springs = [...(sb?.joints ?? [])].map((joint) => ({ joint, stiffness: joint.settings.stiffness, dragForce: joint.settings.dragForce }))
+    const colliders = (sb?.colliders ?? []).flatMap((c) => {
+      const shape = c.shape as unknown as { radius?: number }
+      return typeof shape.radius === 'number' ? [{ shape: shape as { radius: number }, radius: shape.radius }] : []
+    })
     vrm.update(0)
     vrm.scene.updateMatrixWorld(true)
     // Precise: the skinned vertices with the arms down, not the T-pose bounds of the geometry.
     const box = new THREE.Box3().setFromObject(vrm.scene, true)
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.5))
-    // Fixed three-point light: key from the front right, fill from the left, rim from behind.
-    for (const [x, y, z, i] of [[1, 1.5, 2, 1.6], [-1.5, 0.5, 1, 0.5], [0, 1, -2, 0.6]]) {
-      const l = new THREE.DirectionalLight(0xffffff, i)
-      l.position.set(x, y, z)
-      scene.add(l)
-    }
-    scene.add(blobShadow(Math.max(0.5, box.max.x - box.min.x)))
+    // Three-point light (key from the front right, fill from the left, rim from behind), set by setLook (look3d.lighting).
+    const lights = { ambient: new THREE.AmbientLight(), key: new THREE.DirectionalLight(), fill: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight() }
+    scene.add(...Object.values(lights))
+    const shadow = blobShadow(Math.max(0.5, box.max.x - box.min.x))
+    scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY, xz, moodSplits, springs }
+    return { renderer, scene, camera, vrm, box, headY, xz, names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -211,12 +247,19 @@ export class VrmPuppet implements Puppet {
   private speech = { level: 0, hold: 0 }
   /** What the eyes follow: the camera, raised while thinking. */
   private look = new THREE.Object3D()
+  private settings = defaultLook3d()
+  /** The expression that drives each target, the mood splits made for it, and every expression that is driven. */
+  private map = {} as Record<Target, string | null>
+  private splits: Split[] = []
+  private driven = new Set<string>()
+  private weights = new Map<string, number>()
 
-  /** Shows a model from `loadVrm` in `host` (replacing what is there); `destroy` frees it. */
-  constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string) {
+  /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
+  constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d()) {
     this.host = host
     this.v = v
     this.docked = docked
+    this.setLook(look)
     const c = v.renderer.domElement
     c.setAttribute('role', 'img')
     c.setAttribute('aria-label', name)
@@ -234,7 +277,8 @@ export class VrmPuppet implements Puppet {
     const h = Math.max(1, this.host.clientHeight)
     renderer.setPixelRatio(pixelRatio(devicePixelRatio, this.docked))
     renderer.setSize(w, h, false)
-    const c = frameCamera(fullBody(w, h), box.min.y, box.max.y, box.max.x - box.min.x, headY, w / h)
+    const { framing, zoom, pan } = this.settings
+    const c = adjustCamera(frameCamera(framingFull(framing, w, h), box.min.y, box.max.y, box.max.x - box.min.x, headY, w / h), zoom, pan)
     camera.aspect = w / h
     camera.position.set(0, c.y, c.dist)
     camera.lookAt(0, c.y, 0)
@@ -255,19 +299,23 @@ export class VrmPuppet implements Puppet {
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
     const p = pose3d(pose, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
     const em = vrm.expressionManager
-    // Presets the model lacks (and mood mouth parts of unsplit moods) are skipped by setValue.
-    if (em) {
-      for (const n of MOUTH_PRESETS) em.setValue(n, p[n])
-      em.setValue('blink', p.blink)
-      for (const n of Object.values(MOOD_PRESETS)) {
-        em.setValue(n, p[n])
-        em.setValue(n + MOUTH_PART, p[`${n}${MOUTH_PART}`])
-      }
+    // Each target into the expression chosen for it; two targets on one expression add up (at most 1).
+    const w = this.weights
+    w.clear()
+    const add = (n: string | null, v: number) => n && w.set(n, (w.get(n) ?? 0) + v)
+    for (const n of MOUTH_PRESETS) add(this.map[n], p[n])
+    add(this.map.blink, p.blink)
+    for (const n of Object.values(MOOD_PRESETS)) {
+      add(this.map[n], p[n])
+      // The mouth part of a split mood (a mood whose mouth morphs could not be told apart has none).
+      const m = this.map[n]
+      if (m && this.driven.has(m + MOUTH_PART)) add(m + MOUTH_PART, p[`${n}${MOUTH_PART}`])
     }
-    // Eyes up: through vrm.lookAt (bones or the model's lookUp expression, whichever it uses), else the lookUp preset.
+    // Eyes up: through vrm.lookAt (bones or the model's lookUp expression), else the expression chosen for lookUp.
     this.look.position.copy(camera.position)
     this.look.position.y += camera.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
-    if (!vrm.lookAt) em?.setValue('lookUp', p.lookUp / THINK_LOOK_UP)
+    add(this.map.lookUp, p.lookUp / THINK_LOOK_UP)
+    if (em) for (const n of this.driven) em.setValue(n, Math.min(1, w.get(n) ?? 0))
     const head = bone('head')
     if (head) head.rotation.set(xz * p.headPitch, p.headYaw, xz * p.headRoll)
     this.arm(-1, bone('leftUpperArm'), bone('leftLowerArm'), p.armInL, p.armFwdL, p.elbowL)
@@ -299,6 +347,46 @@ export class VrmPuppet implements Puppet {
 
   nudge(sx: number, sy: number) {
     this.shift.push(sx, sy)
+  }
+
+  /**
+   * The character's look3d: expression choices (mood splits are redone for the chosen expressions), light, outline,
+   * shadow, camera and collider size. Applied live; colliders always from the model's own radii.
+   */
+  setLook(look: Look3d) {
+    const v = this.v
+    this.settings = look
+    const em = v.vrm.expressionManager
+    if (em) {
+      for (const s of this.splits) unsplit(em, s)
+      // Expressions that were driven and no longer are must not keep their last weight.
+      for (const n of this.driven) em.setValue(n, 0)
+      this.map = resolveMap(look.map, v.names)
+      // With lookAt the eyes turn by it (bones, or the model's own lookUp expression, which three-vrm drives itself).
+      if (v.vrm.lookAt) this.map.lookUp = null
+      const moods = new Set(Object.values(MOOD_PRESETS).map((n) => this.map[n]).filter((n) => n !== null))
+      this.splits = [...moods].flatMap((n) => splitMood(em, n) ?? [])
+      this.driven = new Set(Object.values(this.map).filter((n) => n !== null))
+      for (const s of this.splits) if (s.mouth) this.driven.add(s.mouth.expressionName)
+    }
+    const l = lighting(look)
+    for (const k of ['key', 'fill', 'rim'] as const) {
+      v.lights[k].color.setHex(l[k].color)
+      v.lights[k].intensity = l[k].intensity
+      v.lights[k].position.set(...l[k].position)
+    }
+    v.lights.ambient.color.setHex(l.ambient.color)
+    v.lights.ambient.intensity = l.ambient.intensity
+    for (const m of v.outlines) m.visible = look.outline
+    v.shadow.visible = look.shadow && look.shadowStrength > 0
+    v.shadow.material.opacity = look.shadowStrength / 100
+    for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
+    if (this.ro) this.resize()
+  }
+
+  /** The model's expression names (for the editor's choices) and whether it turns its eyes with lookAt. */
+  get expressions() {
+    return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
   }
 
   /** The global spring sliders (percent, 100 = the model's own); applied live, always from the model's values. */

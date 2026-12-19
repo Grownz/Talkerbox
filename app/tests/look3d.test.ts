@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import * as THREE from 'three'
+import { VRMExpression, VRMExpressionManager, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm'
+import {
+  LIMITS,
+  MAX_EXPRESSION_CHARS,
+  PRESET_LIGHT,
+  TARGETS,
+  adjustCamera,
+  autoMap,
+  colliderRadius,
+  defaultLook3d,
+  framingFull,
+  lighting,
+  normLook3d,
+  resolveMap,
+} from '../src/lib/look3d.ts'
+import { missingExpressionPresets } from '../src/lib/pose3d.ts'
+import { FOV } from '../src/lib/view3d.ts'
+import { splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
+
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`)
+
+test('expressions are detected from VRM 1.0, VRM 0.x, Oculus and ARKit-style names', () => {
+  const v1 = autoMap(['aa', 'ih', 'ee', 'oh', 'ou', 'blink', 'happy', 'sad', 'angry', 'surprised', 'lookUp', 'relaxed'])
+  for (const t of TARGETS) assert.equal(v1[t], t)
+  const v0 = autoMap(['A', 'I', 'U', 'E', 'O', 'Blink', 'Joy', 'Angry', 'Sorrow', 'Fun'])
+  assert.deepEqual([v0.aa, v0.ih, v0.ee, v0.oh, v0.ou, v0.blink, v0.happy, v0.sad, v0.angry], ['A', 'I', 'E', 'O', 'U', 'Blink', 'Joy', 'Sorrow', 'Angry'])
+  assert.equal(v0.surprised, null, 'VRM 0.x has no surprised preset; Fun is not taken for anything')
+  const oculus = autoMap(['viseme_aa', 'viseme_I', 'viseme_E', 'viseme_O', 'viseme_U', 'eyesClosed', 'mouthSmile'])
+  assert.deepEqual([oculus.aa, oculus.ih, oculus.ee, oculus.oh, oculus.ou, oculus.blink, oculus.happy], ['viseme_aa', 'viseme_I', 'viseme_E', 'viseme_O', 'viseme_U', 'eyesClosed', 'mouthSmile'])
+  const arkit = autoMap(['jawOpen', 'eyeBlinkLeft', 'eyeBlinkRight', 'mouthSmileLeft'])
+  assert.equal(arkit.aa, 'jawOpen')
+  assert.equal(arkit.blink, null, 'no mix of left and right blinks')
+  assert.equal(arkit.happy, null)
+  // The exact preset wins over a case-insensitive match; unknown names map to nothing.
+  assert.equal(autoMap(['A', 'aa']).aa, 'aa')
+  assert.deepEqual(Object.values(autoMap(['Custom', 'Tongue'])), TARGETS.map(() => null))
+})
+
+test('the stored choice wins, none means nothing, a name the model lacks falls back to detection', () => {
+  const names = ['aa', 'Smile', 'blink']
+  const r = resolveMap({ happy: 'Smile', blink: '', aa: 'Gone' }, names)
+  assert.equal(r.happy, 'Smile')
+  assert.equal(r.blink, null)
+  assert.equal(r.aa, 'aa')
+  assert.equal(r.sad, null)
+  // The editor's warning lists exactly the targets that resolve to nothing; lookUp is not needed with lookAt bones.
+  const missing = missingExpressionPresets(TARGETS.filter((t) => r[t]), true)
+  assert.deepEqual(missing, ['ih', 'ee', 'oh', 'ou', 'blink', 'sad', 'angry', 'surprised'])
+})
+
+test('stored looks are completed and clamped like in model3d.rs', () => {
+  assert.deepEqual(normLook3d(undefined), defaultLook3d())
+  assert.deepEqual(normLook3d({}), defaultLook3d())
+  const l = normLook3d({
+    zoom: 999,
+    pan: -80,
+    colliderRadius: 300,
+    lightAzimuth: NaN,
+    ambient: -5,
+    light: 'sunset' as never,
+    framing: 'bust',
+    outline: false,
+    map: { aa: 'A', happy: '', nose: 'x', blink: 'x'.repeat(MAX_EXPRESSION_CHARS + 1), sad: 'a\nb' } as never,
+  })
+  assert.deepEqual([l.zoom, l.pan, l.colliderRadius, l.lightAzimuth, l.ambient], [LIMITS.zoom[1], LIMITS.pan[0], LIMITS.colliderRadius[1], 27, 0])
+  assert.deepEqual([l.light, l.framing, l.outline, l.shadow], ['neutral', 'bust', false, true])
+  assert.deepEqual(l.map, { aa: 'A', happy: '' })
+  // A saved look comes back unchanged (serialisation round trip).
+  assert.deepEqual(normLook3d(JSON.parse(JSON.stringify(l))), l)
+})
+
+test('the default light is the fixed light from before the editor; presets and sliders scale it', () => {
+  const d = lighting(defaultLook3d())
+  near(d.ambient.intensity, 0.5)
+  near(d.key.intensity, 1.6)
+  near(d.fill.intensity, 0.5)
+  near(d.rim.intensity, 0.6)
+  // Key light from the front right and above, as at (1, 1.5, 2).
+  const [x, y, z] = d.key.position
+  const old = new THREE.Vector3(1, 1.5, 2).normalize()
+  assert.ok(new THREE.Vector3(x, y, z).normalize().angleTo(old) < 0.01)
+  const dim = lighting({ ...defaultLook3d(), light: 'dim', lightIntensity: 200, ambient: 0 })
+  near(dim.key.intensity, 1.6 * PRESET_LIGHT.dim.gain * 2)
+  assert.equal(dim.ambient.intensity, 0)
+  assert.equal(lighting({ ...defaultLook3d(), light: 'warm' }).key.color, PRESET_LIGHT.warm.key)
+  // Straight above: elevation 90 puts the key light on the y axis.
+  const top = lighting({ ...defaultLook3d(), lightElevation: 90 }).key.position
+  near(top[0], 0)
+  assert.ok(top[1] > 0)
+})
+
+test('camera: framing mode, zoom and pan are clamped and keep the auto framing at 100 % / 0', () => {
+  assert.equal(framingFull('auto', 300, 600), true)
+  assert.equal(framingFull('auto', 600, 600), false)
+  assert.equal(framingFull('full', 600, 300), true)
+  assert.equal(framingFull('bust', 300, 600), false)
+  const c = { y: 0.8, dist: 4 }
+  assert.deepEqual(adjustCamera(c, 100, 0), c)
+  near(adjustCamera(c, 200, 0).dist, 2)
+  assert.deepEqual(adjustCamera(c, 999, 0), adjustCamera(c, LIMITS.zoom[1], 0))
+  assert.deepEqual(adjustCamera(c, 1, 0), adjustCamera(c, LIMITS.zoom[0], 0))
+  assert.deepEqual(adjustCamera(c, NaN, NaN), c)
+  // Pan 50 % moves the view up by half of its height at that distance.
+  const up = adjustCamera(c, 100, 50)
+  near(up.y - c.y, 0.5 * 2 * 4 * Math.tan(((FOV / 2) * Math.PI) / 180))
+  assert.deepEqual(adjustCamera(c, 100, 99), up)
+})
+
+test('collider radius: identity at 100 %, at most 125 %, always from the model radius', () => {
+  assert.equal(colliderRadius(0.1, 100), 0.1)
+  near(colliderRadius(0.1, 125), 0.125)
+  assert.equal(colliderRadius(0.1, 300), colliderRadius(0.1, LIMITS.colliderRadius[1]))
+  assert.equal(colliderRadius(0.1, 50), 0.1, 'never smaller than the model made it')
+  assert.equal(colliderRadius(0.1, NaN), 0.1)
+  // Moving the slider back and forth ends where it started (no compounding).
+  let r = 0.1
+  for (const p of [125, 110, 120, 100]) r = colliderRadius(0.1, p)
+  assert.equal(r, 0.1)
+})
+
+test('a remapped mood is split into eyes and mouth, and the split is undone exactly', () => {
+  const geo = new THREE.BufferGeometry()
+  const mesh = new THREE.Mesh(geo)
+  mesh.morphTargetDictionary = { Fcl_ALL_Joy: 0, Fcl_BRW_Joy: 1, Fcl_EYE_Joy: 2, Fcl_MTH_Joy: 3 }
+  mesh.morphTargetInfluences = [0, 0, 0, 0]
+  const em = new VRMExpressionManager()
+  // A custom-named VRM 0.x style expression, chosen for the joy target in the editor.
+  const joy = new VRMExpression('Joy')
+  const whole = new VRMExpressionMorphTargetBind({ primitives: [mesh], index: 0, weight: 1 })
+  joy.addBind(whole)
+  joy.overrideMouth = 'block'
+  em.registerExpression(joy)
+  const s = splitMood(em, 'Joy')
+  assert.ok(s?.mouth)
+  assert.equal(s.mouth.expressionName, 'Joy__mouth')
+  assert.ok(em.getExpression('Joy__mouth'))
+  assert.equal(joy.overrideMouth, 'none', 'a mood never blocks the speech shapes')
+  const idx = (e: VRMExpression) => e.binds.map((b) => (b as VRMExpressionMorphTargetBind).index)
+  assert.deepEqual(idx(joy), [1, 2])
+  assert.deepEqual(idx(s.mouth), [3])
+  em.setValue('Joy__mouth', 1)
+  em.update()
+  assert.equal(mesh.morphTargetInfluences[3], 1)
+  unsplit(em, s)
+  assert.equal(em.getExpression('Joy__mouth'), null)
+  assert.deepEqual(joy.binds, [whole])
+  assert.equal(joy.overrideMouth, 'block')
+  assert.equal(mesh.morphTargetInfluences[3], 0, 'the mouth morph does not stick after the split is undone')
+  assert.equal(splitMood(em, 'Missing'), null)
+})

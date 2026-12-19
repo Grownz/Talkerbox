@@ -214,6 +214,9 @@ pub struct Rig {
     pub mouth: Option<Mouth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill: Option<Fill>,
+    /// Settings of a 3D character from "Edit model" (expression choices, light, camera, colliders); absent = defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look3d: Option<crate::model3d::Look3d>,
     /// Epoch ms.
     pub created_at: u64,
     pub updated_at: u64,
@@ -274,6 +277,17 @@ fn check_polygon(what: &str, pts: &[Point], max: usize) -> Result<(), String> {
         return Err(format!("{what}: a polygon needs at least 3 points"));
     }
     check_points(what, pts, max)
+}
+
+/// Brings the 3D settings into range (clamped, not refused: they come from the editor, a hand-edited file or a
+/// package) and drops them from a 2D character, which has no use for them.
+fn tidy(r: &mut Rig) {
+    if r.engine != Engine::Model {
+        r.look3d = None;
+    }
+    if let Some(l) = &mut r.look3d {
+        l.clamp();
+    }
 }
 
 /// Checks everything a loaded or saved rig must satisfy.
@@ -495,7 +509,8 @@ fn read_rig(dir: &Path) -> Result<Rig, String> {
         return Err("rig.json is too large".into());
     }
     let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-    let rig: Rig = serde_json::from_slice(&bytes).map_err(|e| format!("rig.json is invalid: {e}"))?;
+    let mut rig: Rig = serde_json::from_slice(&bytes).map_err(|e| format!("rig.json is invalid: {e}"))?;
+    tidy(&mut rig);
     validate(&rig)?;
     Ok(rig)
 }
@@ -551,6 +566,7 @@ pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
         parts: Vec::new(),
         mouth: None,
         fill: None,
+        look3d: None,
         created_at: now,
         updated_at: now,
     };
@@ -592,6 +608,7 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
         parts: Vec::new(),
         mouth: None,
         fill: None,
+        look3d: None,
         created_at: now,
         updated_at: now,
     };
@@ -640,6 +657,7 @@ pub fn save(root: &Path, mut rig: Rig) -> Result<Rig, String> {
     rig.created_at = old.created_at;
     rig.updated_at = now_ms().max(old.updated_at);
     rig.kind = derive_kind(&rig.parts);
+    tidy(&mut rig);
     let dir = root.join(&rig.id);
     let uses_fill = rig.fill.as_ref().is_some_and(|f| f.image.is_some());
     if uses_fill && !dir.join(FILL_FILE).is_file() {
@@ -772,6 +790,7 @@ pub fn import_package(root: &Path, src: &Path) -> Result<Rig, String> {
     let f = std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let mut z = zip::ZipArchive::new(f).map_err(|_| "The file is not a Talkerbox character".to_string())?;
     let mut rig: Rig = serde_json::from_slice(&package_entry(&mut z, RIG_FILE, MAX_RIG_BYTES)?).map_err(|e| format!("rig.json is invalid: {e}"))?;
+    tidy(&mut rig);
     validate(&rig)?;
     if rig.engine == Engine::Flat && len > MAX_PACKAGE_BYTES {
         return Err(too_large());
@@ -1449,6 +1468,41 @@ mod tests {
         let rig_json = std::fs::read(avatars.join(&free.id).join(RIG_FILE)).unwrap();
         std::fs::write(&file, package(&[(RIG_FILE, rig_json), ("image.png", crate::model3d::tests::png(64, 32))])).unwrap();
         assert!(import_package(&avatars, &file).unwrap_err().contains("model3d.json is missing"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn look3d_is_saved_clamped_and_packaged() {
+        use crate::model3d::{Look3d, MANIFEST_FILE, MODEL_FILE};
+        let root = tmp_root("look3d");
+        let avatars = root.join("avatars");
+        let rig = import_vrm(&root, "Free.vrm", serde_json::json!({ "name": "Free" }));
+        assert_eq!(rig.look3d, None, "a new character uses the defaults and writes nothing");
+        assert!(!std::fs::read_to_string(avatars.join(&rig.id).join(RIG_FILE)).unwrap().contains("look3d"));
+        // Saved values are clamped, not refused.
+        let mut look = Look3d { zoom: 999.0, collider_radius: 120.0, outline: false, ..Look3d::default() };
+        look.map.insert("aa".into(), "A".into());
+        let saved = save(&avatars, Rig { look3d: Some(look.clone()), ..rig.clone() }).unwrap();
+        let want = Look3d { zoom: crate::model3d::ZOOM_PCT[1], ..look.clone() };
+        assert_eq!(saved.look3d.as_ref(), Some(&want));
+        assert_eq!(load(&avatars, &rig.id).unwrap().look3d, Some(want.clone()));
+        // A hand-edited rig.json with values out of range still loads, clamped.
+        let f = avatars.join(&rig.id).join(RIG_FILE);
+        std::fs::write(&f, std::fs::read_to_string(&f).unwrap().replace("\"colliderRadius\": 120.0", "\"colliderRadius\": 400.0")).unwrap();
+        assert_eq!(load(&avatars, &rig.id).unwrap().look3d.unwrap().collider_radius, crate::model3d::COLLIDER_PCT[1]);
+        // A 2D character has no 3D settings: they are dropped on save.
+        let flat = import_png(&root, "Anna.png", 10, 10);
+        assert_eq!(save(&avatars, Rig { look3d: Some(Look3d::default()), ..flat }).unwrap().look3d, None);
+        // Export and import keep them; a package with values out of range is clamped on import.
+        let file = root.join("free.tbavatar");
+        std::fs::write(&file, export_bytes(&avatars, &rig.id, false).unwrap()).unwrap();
+        let back = import_package(&avatars, &file).unwrap();
+        assert_eq!(back.look3d, load(&avatars, &rig.id).unwrap().look3d);
+        let rig_json = std::fs::read_to_string(&f).unwrap().replace("\"pan\": 0.0", "\"pan\": -99.0");
+        let dir = avatars.join(&rig.id);
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        std::fs::write(&file, package(&[(RIG_FILE, rig_json.into_bytes()), ("image.png", read("image.png")), (MANIFEST_FILE, read(MANIFEST_FILE)), (MODEL_FILE, read(MODEL_FILE))])).unwrap();
+        assert_eq!(import_package(&avatars, &file).unwrap().look3d.unwrap().pan, crate::model3d::PAN_PCT[0]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,0 +1,183 @@
+// Per-character settings of a 3D character (`look3d` in rig.json, edited in Model3dEditor.svelte): which model
+// expression drives each animation target, light, outline, shadow, camera and the spring-bone collider size. Pure and
+// without three.js, so it is unit-tested in node (tests/look3d.test.ts); vrmPuppet.ts applies the result. The limits
+// are the same as in `Look3d` in src-tauri/src/model3d.rs, which clamps what is stored.
+import { NEEDED_PRESETS } from './pose3d.ts'
+import { FOV, fullBody } from './view3d.ts'
+
+/** Animation targets a model expression can be chosen for (pose3d.ts); lookUp only matters without lookAt bones. */
+export type Target = (typeof NEEDED_PRESETS)[number]
+export const TARGETS: readonly Target[] = NEEDED_PRESETS
+export type LightPreset = 'neutral' | 'warm' | 'cool' | 'dim'
+export type Framing = 'auto' | 'bust' | 'full'
+
+export interface Look3d {
+  /** Target -> expression name of the model; '' = none. A target without an entry is detected (autoMap). */
+  map: Partial<Record<Target, string>>
+  light: LightPreset
+  /** Direction of the key light, degrees: azimuth (0 = from the camera, + from the figure's left) and elevation. */
+  lightAzimuth: number
+  lightElevation: number
+  /** Percent of the preset's light and of its ambient light. */
+  lightIntensity: number
+  ambient: number
+  outline: boolean
+  shadow: boolean
+  /** Percent darkness of the shadow under the feet. */
+  shadowStrength: number
+  framing: Framing
+  /** Percent: 200 = twice as close. */
+  zoom: number
+  /** Camera height, percent of the framed view height (+ up). */
+  pan: number
+  /** Percent of the model's own spring-bone collider radii; larger lifts hair and clothes off the body. */
+  colliderRadius: number
+}
+
+/** [min, max] of each number; the defaults match the fixed look before the editor (key light at about 27/34 degrees). */
+export const LIMITS = {
+  lightAzimuth: [-180, 180],
+  lightElevation: [-30, 85],
+  lightIntensity: [0, 200],
+  ambient: [0, 200],
+  shadowStrength: [0, 100],
+  zoom: [50, 200],
+  pan: [-50, 50],
+  colliderRadius: [100, 125],
+} as const satisfies Partial<Record<keyof Look3d, readonly [number, number]>>
+export const LIGHT_PRESETS: readonly LightPreset[] = ['neutral', 'warm', 'cool', 'dim']
+export const FRAMINGS: readonly Framing[] = ['auto', 'bust', 'full']
+/** Longest expression name that is stored (`MAX_EXPRESSION_CHARS` in model3d.rs). */
+export const MAX_EXPRESSION_CHARS = 64
+
+export const defaultLook3d = (): Look3d => ({
+  map: {},
+  light: 'neutral',
+  lightAzimuth: 27,
+  lightElevation: 34,
+  lightIntensity: 100,
+  ambient: 100,
+  outline: true,
+  shadow: true,
+  shadowStrength: 100,
+  framing: 'auto',
+  zoom: 100,
+  pan: 0,
+  colliderRadius: 100,
+})
+
+const validName = (v: unknown): v is string =>
+  typeof v === 'string' && v.length <= MAX_EXPRESSION_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(v)
+
+/** A complete, clamped look from whatever is stored (missing, older or hand-edited): unknown values become defaults. */
+export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
+  const d = defaultLook3d()
+  if (!raw || typeof raw !== 'object') return d
+  const out: Look3d = { ...d }
+  for (const k of Object.keys(LIMITS) as (keyof typeof LIMITS)[]) {
+    const v = raw[k]
+    const [lo, hi] = LIMITS[k]
+    out[k] = typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d[k]
+  }
+  for (const k of ['outline', 'shadow'] as const) if (typeof raw[k] === 'boolean') out[k] = raw[k]
+  if (LIGHT_PRESETS.includes(raw.light as LightPreset)) out.light = raw.light as LightPreset
+  if (FRAMINGS.includes(raw.framing as Framing)) out.framing = raw.framing as Framing
+  const map = raw.map && typeof raw.map === 'object' ? raw.map : {}
+  out.map = {}
+  for (const t of TARGETS) if (validName(map[t])) out.map[t] = map[t]
+  return out
+}
+
+/**
+ * Names that stand for each target in other conventions, tried in this order after the exact VRM 1.0 preset: VRM 0.x
+ * blend shapes (A I U E O, Joy, Sorrow, Angry, Blink), Oculus visemes and ARKit-style names where one name means the
+ * same thing. Matching ignores case. No mixes: a target with no 1:1 counterpart stays unmapped.
+ */
+const CANDIDATES: Record<Target, string[]> = {
+  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen'],
+  ih: ['ih', 'i', 'viseme_I'],
+  ee: ['ee', 'e', 'viseme_E'],
+  oh: ['oh', 'o', 'viseme_O'],
+  ou: ['ou', 'u', 'viseme_U'],
+  blink: ['blink', 'eyeBlink', 'eyesClosed'],
+  happy: ['happy', 'joy', 'mouthSmile'],
+  sad: ['sad', 'sorrow'],
+  angry: ['angry'],
+  surprised: ['surprised', 'surprise'],
+  lookUp: ['lookUp'],
+}
+
+/** The model expression each target would use without a stored choice; null when nothing matches. */
+export function autoMap(names: readonly string[]): Record<Target, string | null> {
+  const out = {} as Record<Target, string | null>
+  for (const t of TARGETS) {
+    out[t] = null
+    for (const c of CANDIDATES[t]) {
+      const hit = names.find((n) => n === c) ?? names.find((n) => n.toLowerCase() === c.toLowerCase())
+      if (hit) {
+        out[t] = hit
+        break
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * The expression that drives each target: the stored choice ('' = none) if the model has it, else the detected one
+ * (a stored name the model does not have, e.g. from an edited file, falls back to detection).
+ */
+export function resolveMap(map: Look3d['map'], names: readonly string[]): Record<Target, string | null> {
+  const auto = autoMap(names)
+  const out = {} as Record<Target, string | null>
+  for (const t of TARGETS) {
+    const v = map[t]
+    out[t] = v === '' ? null : v !== undefined && names.includes(v) ? v : auto[t]
+  }
+  return out
+}
+
+/** Colours (sRGB hex) and overall gain of each light preset. */
+export const PRESET_LIGHT: Record<LightPreset, { key: number; fill: number; ambient: number; gain: number }> = {
+  neutral: { key: 0xffffff, fill: 0xffffff, ambient: 0xffffff, gain: 1 },
+  warm: { key: 0xffd8b0, fill: 0xffe6cc, ambient: 0xfff0e0, gain: 1 },
+  cool: { key: 0xd6e4ff, fill: 0xdfe9ff, ambient: 0xe6eeff, gain: 1 },
+  dim: { key: 0xffffff, fill: 0xffffff, ambient: 0xffffff, gain: 0.55 },
+}
+/** Intensities at 100 %: ambient, key, fill (front left) and rim (behind), as the fixed light before the editor. */
+const AMBIENT = 0.5
+const KEY = 1.6
+const FILL = 0.5
+const RIM = 0.6
+const KEY_DIST = 2.7
+const RAD = Math.PI / 180
+
+type Light = { color: number; intensity: number; position: [number, number, number] }
+/** The scene's lights for a look: the key light turns with azimuth/elevation; fill and rim stay where they are. */
+export function lighting(l: Look3d): { ambient: { color: number; intensity: number }; key: Light; fill: Light; rim: Light } {
+  const p = PRESET_LIGHT[l.light] ?? PRESET_LIGHT.neutral
+  const k = (p.gain * l.lightIntensity) / 100
+  const az = l.lightAzimuth * RAD
+  const el = l.lightElevation * RAD
+  return {
+    ambient: { color: p.ambient, intensity: (AMBIENT * p.gain * l.ambient) / 100 },
+    key: { color: p.key, intensity: KEY * k, position: [Math.sin(az) * Math.cos(el) * KEY_DIST, Math.sin(el) * KEY_DIST, Math.cos(az) * Math.cos(el) * KEY_DIST] },
+    fill: { color: p.fill, intensity: FILL * k, position: [-1.5, 0.5, 1] },
+    rim: { color: 0xffffff, intensity: RIM * k, position: [0, 1, -2] },
+  }
+}
+
+/** Whole figure for `framing` in a view of `w` x `h` px; auto picks by the shape of the view (view3d.fullBody). */
+export const framingFull = (framing: Framing, w: number, h: number) => (framing === 'auto' ? fullBody(w, h) : framing === 'full')
+
+/** The framed camera (view3d.frameCamera) moved by zoom (closer) and pan (up, a share of the view height there). */
+export function adjustCamera(c: { y: number; dist: number }, zoom: number, pan: number) {
+  const z = Math.min(LIMITS.zoom[1], Math.max(LIMITS.zoom[0], Number.isFinite(zoom) ? zoom : 100))
+  const p = Math.min(LIMITS.pan[1], Math.max(LIMITS.pan[0], Number.isFinite(pan) ? pan : 0))
+  const dist = (c.dist * 100) / z
+  return { y: c.y + (p / 100) * 2 * dist * Math.tan((FOV / 2) * RAD), dist }
+}
+
+/** A collider radius at `pct` of the model's own `radius` (captured at load, so values never compound), 100-125 %. */
+export const colliderRadius = (radius: number, pct: number) =>
+  (radius * Math.min(LIMITS.colliderRadius[1], Math.max(LIMITS.colliderRadius[0], Number.isFinite(pct) ? pct : 100))) / 100

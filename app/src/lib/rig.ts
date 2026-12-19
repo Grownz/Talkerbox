@@ -1,6 +1,8 @@
 // Avatar character rig (mirror of src-tauri/src/rig.rs, format version 1) and pure helpers.
 // Coordinates are normalised to the image: [0, 0] top left, [1, 1] bottom right.
 
+import type { Look3d } from './look3d.ts'
+
 export const RIG_VERSION = 1
 export const MAX_PARTS = 64
 /** Soft parts are simulated and drawn as meshes every frame, so there are fewer of them than parts in all. */
@@ -87,6 +89,8 @@ export interface Rig {
   parts: RigPart[]
   mouth?: RigMouth
   fill?: RigFill
+  /** 3D characters: expression choices, light, camera and colliders from "Edit model" (look3d.ts); absent = defaults. */
+  look3d?: Partial<Look3d>
   /** Epoch ms. */
   createdAt: number
   updatedAt: number

@@ -27,6 +27,7 @@
   import { Job } from './job.svelte'
   import JobStatus from './JobStatus.svelte'
   import MaskEditor from './MaskEditor.svelte'
+  import Model3dEditor from './Model3dEditor.svelte'
   import { licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
@@ -42,6 +43,7 @@
   let importing = $state(false)
   let editing = $state<Rig | null>(null)
   let editingParts = $state<Rig | null>(null)
+  let editingModel = $state<Rig | null>(null)
 
   // The thumbnail shows the cut-out: the image keeps its aspect ratio, so the 0..1 mask maps onto its own box.
   const clip = (c: Rig) => {
@@ -207,7 +209,7 @@
   // physical coordinates, so the card is found by position; nothing happens while an editor covers the page.
   let charsCard = $state<HTMLElement>()
   let dropOver = $state(false)
-  const overCard = (pos: { x: number; y: number }) => !!charsCard && !editing && !editingParts && insideRect(pos, charsCard.getBoundingClientRect(), devicePixelRatio)
+  const overCard = (pos: { x: number; y: number }) => !!charsCard && !editing && !editingParts && !editingModel && insideRect(pos, charsCard.getBoundingClientRect(), devicePixelRatio)
   onMount(() => {
     const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
       if (p.type === 'leave') dropOver = false
@@ -564,6 +566,14 @@
             disabled={!models[c.id]}
             onclick={() => (infoOpen = infoOpen === c.id ? null : c.id)}
           />
+          <Btn
+            icon="cube"
+            label="Edit model"
+            short="Model"
+            class="sm"
+            title={`Choose which expressions of ${c.name} show the mouth shapes and moods, and set light, outline, shadow, camera and collision size`}
+            onclick={() => (editingModel = c)}
+          />
         {:else}
         <div class="fit" use:fit>
           <Btn
@@ -630,7 +640,9 @@
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
     legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm models or .tbavatar
     files on this card to add them as characters. 3D models (VRM) are stored with their licence; their hair and
-    clothes swing with the model's spring bones (stiffness and damping in the Avatar card above).
+    clothes swing with the model's spring bones (stiffness and damping in the Avatar card above). Edit model chooses
+    which of the model's expressions show the mouth shapes, blink and moods, and sets light, outline, shadow, camera
+    and collision size.
   </p>
 </div>
 
@@ -668,6 +680,9 @@
 {/if}
 {#if editingParts}
   <PartEditor rig={editingParts} onClose={() => (editingParts = null)} onSaved={maskSaved} />
+{/if}
+{#if editingModel}
+  <Model3dEditor rig={editingModel} {settings} onClose={() => (editingModel = null)} onSaved={maskSaved} />
 {/if}
 
 <style>

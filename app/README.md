@@ -260,24 +260,28 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   are turned with `VRMUtils.rotateVRM0` (not yet tried with a real 0.x model). The arms are lowered from the T-pose
   (upper arms about 70 degrees); the rest-pose bounds (skinned, `Box3.setFromObject(…, true)`) and the head height
   frame a 25 degree camera: full body when the view is at least 1.2 times taller than wide, else head and chest.
-  Three directional lights and an ambient light are fixed; the shadow is a radial-gradient canvas texture on a plane
-  (no shadow maps, fine on a transparent window). VRM 0.x normalized bones face -z, so their x and z rotations are
+  Three directional lights (key, fill, rim) and an ambient light are set from the character's `look3d` (below; the
+  defaults are the earlier fixed light); the shadow is a radial-gradient canvas texture on a plane (no shadow maps,
+  fine on a transparent window). VRM 0.x normalized bones face -z, so their x and z rotations are
   negated (`xz`). The Pose is mapped by `src/lib/pose3d.ts` (pure, tested; no extra smoothing or emotion gain, PoseGen
   already applies both): `mouth`/`wide` (which already include the viseme hiss and lip closure) split into
   `aa` (open x (1 - |wide|)), `ih`/`ee` (wide share, `ih` barely open, `ee` open) and `ou`/`oh` (round share), adding up
   to `mouth`; `joy`/`sadness`/`anger`/`surprise` drive `happy`/`sad`/`angry`/`surprised`, scaled together to a sum
-  of at most 1, and give way by up to 70 % to the open mouth. At load each mood's morph binds are split
+  of at most 1, and give way by up to 70 % to the open mouth. Each target drives the model expression chosen for it in
+  `look3d.map` (below), by default the same-named preset or a detected equivalent; when the choice changes, the old
+  splits are undone (binds, `overrideMouth` and the hidden expression restored, morphs only the split drove reset)
+  and the chosen mood expressions are split again (`splitMood`/`unsplit`). Each chosen mood expression's morph binds are split
   (`splitMorph`): mouth morphs (names with mth, mouth, lip, tongue, teeth, fang, jaw, VRoid `Fcl_HA_`) move to a
-  hidden expression `<mood>__mouth`; a whole-face VRoid morph `Fcl_ALL_<X>` is replaced by its parts `Fcl_BRW_<X>` +
+  hidden expression `<expression>__mouth` (e.g. `happy__mouth`, or `Joy__mouth` for a remapped VRM 0.x name); a whole-face VRoid morph `Fcl_ALL_<X>` is replaced by its parts `Fcl_BRW_<X>` +
   `Fcl_EYE_<X>` (mood) and `Fcl_MTH_<X>` (mouth part), which VRoid sums into it (sample model: equal within 0.01 mm,
   Surprised within 1.6 mm in the middle of the mouth). The mouth part drops by 95 % while the figure speaks: a speech envelope
   (`speechEnvelope`) is 1 as soon as `mouth` is above 0.05, holds 0.2 s over the closures between syllables and then
   returns to 0 in 0.2 s, so the lips close between syllables and the mood's smile or open mouth comes back after
-  speech. Moods without recognisable mouth morphs keep the whole-mood ducking; `Vrm3d.moodSplits` counts the split
-  ones. `blink` is reduced by how much a mood already narrows the eyes (happy fully, sad/angry 40 %);
+  speech. Moods without recognisable mouth morphs keep the whole-mood ducking. Two targets on one expression add up
+  (at most 1); expressions that stop being driven are set to 0. `blink` is reduced by how much a mood already narrows the eyes (happy fully, sad/angry 40 %);
   `thinking` rolls the head up to 10 degrees, turns it 6 and lifts it 4, and raises the `vrm.lookAt` target (the
   camera) by 15 degrees, which turns the eyes with bones or the model's `lookUp` expression (without `lookAt`, the
-  `lookUp` preset directly). `armL`/`armR` (degrees) raise the upper arms outward up to 50 degrees; inward past 4
+  expression chosen for `lookUp` directly). `armL`/`armR` (degrees) raise the upper arms outward up to 50 degrees; inward past 4
   degrees they swing forward instead (up to 25), so they do not cut into the torso; `elbowL`/`elbowR` bend the lower
   arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the root (share of the figure's
   height). `legL`/`legR` and the knees are not used (no foot IK). Expression presets a model lacks are skipped;
@@ -302,6 +306,32 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   a context loss; a superseded load is disposed the same way. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
   (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame, of which the
   spring bones take about 0.16 ms per step.
+- **Model editor** ("Edit model" on a 3D character, `src/lib/Model3dEditor.svelte`, pure helpers in
+  `src/lib/look3d.ts`; the 2D mask, parts and fill editors are not offered for 3D characters): a live preview of the
+  real 3D view (`VrmPuppet`, loaded lazily like in the avatar window) fed by its own `EnvelopeQueue` + `PoseGen`
+  (Talk repeats the silent test sentence of "Test speech", Mood holds one mood at a chosen strength; the Avatar card's
+  expression strengths and the global stiffness/damping apply), and the settings stored as `look3d` in `rig.json`
+  (3D characters only; absent = defaults, so older characters are unchanged; 2D rigs drop it on save):
+  `map` (target `aa`/`ih`/`ee`/`oh`/`ou`/`blink`/`happy`/`sad`/`angry`/`surprised`/`lookUp` -> expression name, `""` =
+  none, missing = auto; `lookUp` is only listed for models without `lookAt`), `light` (`neutral`, `warm`, `cool`,
+  `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
+  `ambient` (0..200 %, default 100), `outline` and `shadow` (default on), `shadowStrength` (0..100 %, default 100),
+  `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
+  the view height, default 0) and `colliderRadius` (100..125 %, default 100). Auto detection (`autoMap`) tries the
+  VRM 1.0 preset, then VRM 0.x names (A, I, U, E, O, Blink, Joy, Sorrow, Angry), Oculus visemes (`viseme_aa`,
+  `viseme_I`, `viseme_E`, `viseme_O`, `viseme_U`) and single ARKit-style names with a clear 1:1 meaning (`jawOpen`,
+  `mouthOpen`, `eyeBlink`, `eyesClosed`, `mouthSmile`), ignoring case; there are no mixes (left/right ARKit blinks stay
+  unmapped). A stored name the model lacks falls back to detection. Targets that resolve to nothing get a warning
+  icon and a summary line (`missingExpressionPresets`). The collider slider scales sphere and capsule collider radii
+  from the values captured at load (never compounding); it is capped at 125 % because larger values lift the hair off
+  the head (sample model: 125 % barely visible, 150 % the side strands stand off the head, 200 % hair detached,
+  300 % hairstyle destroyed). Rust
+  (`Look3d` in `model3d.rs`) clamps every value on load, save and package import (numbers into range, unknown presets
+  and framings to the default, only known targets with names of at most 64 characters without control characters);
+  `look3d.ts` (`normLook3d`) does the same in the UI. The settings travel with `rig.json` in `.tbavatar` packages (old
+  packages without them import unchanged). Every change shows at once in the preview; Save writes `rig.json` and
+  the avatar window and the docked view reload the character (`avatar.rev`). Reset camera, Reset to defaults (saved
+  with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms.
 - **Mask editor** ("Edit mask" on a character, `src/lib/MaskEditor.svelte`, geometry in `src/lib/maskGeometry.ts`):
   outline the figure so the avatar window shows a cut-out (it renders the image clipped to the outline, which makes
   green-screen and transparent mode useful). Tools: **Polygon** (click to add points; click the first point,

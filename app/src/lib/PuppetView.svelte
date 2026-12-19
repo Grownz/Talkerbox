@@ -10,6 +10,7 @@
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
   import Icon from './Icon.svelte'
+  import { normLook3d } from './look3d'
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
@@ -97,7 +98,7 @@
             // A separate chunk (three.js, three-vrm), loaded only now.
             const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
             const v = await loadVrm(() => api.avatarModel(id))
-            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name)
+            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name, normLook3d(rig.look3d))
             else release(v.renderer, v.scene)
           } else {
             url = URL.createObjectURL(await api.avatarImage(rig))

@@ -78,7 +78,11 @@ spoken replies:
   and looks up while thinking, and gestures with its arms. A model without one of these expressions simply does not
   show it; the legs stay still. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later. A model
-  without spring bones stays stiff.
+  without spring bones stays stiff. "Edit model" on a 3D character opens an editor with a live preview: choose which
+  of the model's expressions show each mouth shape, the blink and each mood (detected automatically for VRM 0.x and
+  1.0 names and common viseme names; parts without an expression are flagged), set the light (presets, direction,
+  strength), outline, shadow, camera framing, zoom and height, and the collision size that keeps hair and clothes out
+  of the body. The settings are saved with the character and exported with it.
   3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
   whose licence does not clearly allow sharing the model, Talkerbox asks first.

@@ -141,6 +141,89 @@ pub struct Manifest {
     pub meta: Meta,
 }
 
+/// Animation targets a model expression can be chosen for (`TARGETS` in src/lib/look3d.ts).
+pub const LOOK_TARGETS: [&str; 11] = ["aa", "ih", "ee", "oh", "ou", "blink", "happy", "sad", "angry", "surprised", "lookUp"];
+/// Longest stored expression name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
+pub const MAX_EXPRESSION_CHARS: usize = 64;
+const LIGHT_PRESETS: [&str; 4] = ["neutral", "warm", "cool", "dim"];
+const FRAMINGS: [&str; 3] = ["auto", "bust", "full"];
+/// [min, max] of each number of `Look3d` (`LIMITS` in src/lib/look3d.ts).
+pub const LIGHT_AZIMUTH: [f64; 2] = [-180.0, 180.0];
+pub const LIGHT_ELEVATION: [f64; 2] = [-30.0, 85.0];
+pub const LIGHT_PCT: [f64; 2] = [0.0, 200.0];
+pub const SHADOW_PCT: [f64; 2] = [0.0, 100.0];
+pub const ZOOM_PCT: [f64; 2] = [50.0, 200.0];
+pub const PAN_PCT: [f64; 2] = [-50.0, 50.0];
+/// Larger collider radii lift hair and clothes off the body; above 125 % they start to stand off from the head.
+pub const COLLIDER_PCT: [f64; 2] = [100.0, 125.0];
+
+/// Per-character settings of a 3D character (`look3d` in rig.json, edited in "Edit model"). Every field has a default,
+/// so older or partial files read; `clamp` brings hand-edited or packaged values back into range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Look3d {
+    /// Target (`LOOK_TARGETS`) -> expression name of the model; "" = none; a missing target is detected by the UI.
+    pub map: std::collections::BTreeMap<String, String>,
+    /// `neutral`, `warm`, `cool` or `dim`.
+    pub light: String,
+    pub light_azimuth: f64,
+    pub light_elevation: f64,
+    pub light_intensity: f64,
+    pub ambient: f64,
+    pub outline: bool,
+    pub shadow: bool,
+    pub shadow_strength: f64,
+    /// `auto`, `bust` or `full`.
+    pub framing: String,
+    pub zoom: f64,
+    pub pan: f64,
+    pub collider_radius: f64,
+}
+
+impl Default for Look3d {
+    fn default() -> Self {
+        Self {
+            map: Default::default(),
+            light: "neutral".into(),
+            light_azimuth: 27.0,
+            light_elevation: 34.0,
+            light_intensity: 100.0,
+            ambient: 100.0,
+            outline: true,
+            shadow: true,
+            shadow_strength: 100.0,
+            framing: "auto".into(),
+            zoom: 100.0,
+            pan: 0.0,
+            collider_radius: 100.0,
+        }
+    }
+}
+
+impl Look3d {
+    /// Numbers into their ranges, unknown presets and framings to the default, and only known targets with short
+    /// names without control characters.
+    pub fn clamp(&mut self) {
+        let d = Look3d::default();
+        let fit = |v: &mut f64, [lo, hi]: [f64; 2]| *v = v.clamp(lo, hi);
+        fit(&mut self.light_azimuth, LIGHT_AZIMUTH);
+        fit(&mut self.light_elevation, LIGHT_ELEVATION);
+        fit(&mut self.light_intensity, LIGHT_PCT);
+        fit(&mut self.ambient, LIGHT_PCT);
+        fit(&mut self.shadow_strength, SHADOW_PCT);
+        fit(&mut self.zoom, ZOOM_PCT);
+        fit(&mut self.pan, PAN_PCT);
+        fit(&mut self.collider_radius, COLLIDER_PCT);
+        if !LIGHT_PRESETS.contains(&self.light.as_str()) {
+            self.light = d.light;
+        }
+        if !FRAMINGS.contains(&self.framing.as_str()) {
+            self.framing = d.framing;
+        }
+        self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && v.chars().count() <= MAX_EXPRESSION_CHARS && !v.chars().any(char::is_control));
+    }
+}
+
 /// A parsed model: its manifest and the embedded thumbnail (a PNG, JPEG or WebP within the image limits), if any.
 #[derive(Debug)]
 pub struct Parsed<'a> {
@@ -680,6 +763,32 @@ pub(crate) mod tests {
         for f in edits {
             let _ = parse(&edit(&base, f), "x");
         }
+    }
+
+    #[test]
+    fn look3d_defaults_and_clamps() {
+        // Missing fields take their defaults, so an empty or partial object reads.
+        assert_eq!(serde_json::from_str::<Look3d>("{}").unwrap(), Look3d::default());
+        let l: Look3d = serde_json::from_str(r#"{"zoom":150,"outline":false}"#).unwrap();
+        assert_eq!((l.zoom, l.outline, l.shadow, l.collider_radius), (150.0, false, true, 100.0));
+        let mut l: Look3d = serde_json::from_value(json!({
+            "lightAzimuth": 999, "lightElevation": -90, "lightIntensity": 500, "ambient": -1, "shadowStrength": 101,
+            "zoom": 10, "pan": 80, "colliderRadius": 300, "light": "sunset", "framing": "wide",
+            "map": { "aa": "A", "happy": "", "nose": "x", "blink": "x".repeat(MAX_EXPRESSION_CHARS + 1), "sad": "bad\nname" }
+        }))
+        .unwrap();
+        l.clamp();
+        assert_eq!((l.light_azimuth, l.light_elevation, l.light_intensity, l.ambient, l.shadow_strength), (180.0, -30.0, 200.0, 0.0, 100.0));
+        assert_eq!((l.zoom, l.pan, l.collider_radius), (50.0, 50.0, COLLIDER_PCT[1]));
+        assert_eq!((l.light.as_str(), l.framing.as_str()), ("neutral", "auto"));
+        let map: Vec<(&str, &str)> = l.map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(map, [("aa", "A"), ("happy", "")], "unknown targets, long names and control characters are dropped");
+        // Values in range stay as they are; the collider never goes below the model's own size.
+        let mut ok = Look3d { collider_radius: 50.0, ..Look3d::default() };
+        ok.clamp();
+        assert_eq!(ok, Look3d::default());
+        let s = serde_json::to_string(&Look3d::default()).unwrap();
+        assert!(s.contains(r#""colliderRadius":100.0"#) && s.contains(r#""lightAzimuth":27.0"#));
     }
 
     #[test]
