@@ -98,6 +98,16 @@ pub fn puppet_set_opacity(app: AppHandle, opacity: u32) -> Result<(), String> {
     app.emit_to("main", "avatar://opacity", opacity.min(100)).map_err(|e| e.to_string())
 }
 
+/// The voice menu in the avatar window title bar: the main window owns the setting and only takes a voice its own
+/// list offers; this passes on nothing but a well-formed voice id. A command, so the page needs no permission to emit.
+#[tauri::command]
+pub fn puppet_set_voice(app: AppHandle, voice: String) -> Result<(), String> {
+    if !crate::tts::valid_voice_stem(&voice) {
+        return Err("Invalid voice id".into());
+    }
+    app.emit_to("main", "avatar://voice", voice).map_err(|e| e.to_string())
+}
+
 fn build(app: &AppHandle, transparent: bool) -> Result<(), String> {
     let mut b = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("puppet.html".into()))
         .title("Talkerbox Avatar")
@@ -246,6 +256,7 @@ mod tests {
                 "allow-puppet-set-on-top",
                 "allow-puppet-on-top",
                 "allow-puppet-set-opacity",
+                "allow-puppet-set-voice",
                 "core:window:allow-start-dragging",
                 "core:window:allow-minimize",
                 "core:event:allow-listen",

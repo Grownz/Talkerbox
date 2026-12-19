@@ -6,13 +6,14 @@
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { onMount } from 'svelte'
   import { api, errText } from './api'
-  import { puppetClose, type AvatarOptions } from './avatar.svelte'
+  import { puppetClose, type AvatarOptions, type AvatarVoices } from './avatar.svelte'
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
   import Icon from './Icon.svelte'
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
+  import VoicePicker from './VoicePicker.svelte'
 
   type Listen = <T>(event: string, cb: (e: { payload: T }) => void) => Promise<() => void>
   let {
@@ -39,6 +40,9 @@
   // The opacity slider: while it is dragged the bar stays shown and echoes of older values do not move it back.
   let sliding = $state(false)
   let pinned = $state(false)
+  // The voice menu (window only): the chat's list and choice, sent by the main window; the bar stays shown while open.
+  let voiceMenu = $state<AvatarVoices>({ voices: [], details: [], packNames: {}, value: null })
+  let voiceOpen = $state(false)
   let hideTimer: ReturnType<typeof setTimeout> | undefined
   const enter = () => {
     clearTimeout(hideTimer)
@@ -49,7 +53,7 @@
     hideTimer = setTimeout(() => (hover = false), 600)
   }
   const drag = (e: MouseEvent) => {
-    if (e.button === 0 && !(e.target as Element).closest('button, input')) void getCurrentWindow().startDragging()
+    if (e.button === 0 && !(e.target as Element).closest('button, input, [role="listbox"]')) void getCurrentWindow().startDragging()
   }
   // Errors cannot be shown in this window; the console is the only place for them.
   const report = (what: string) => (e: unknown) => console.warn(`${what} failed: ${errText(e)}`)
@@ -57,6 +61,11 @@
   const setOpacity = (e: Event) => {
     opts.opacity = +(e.currentTarget as HTMLInputElement).value
     api.puppetSetOpacity(opts.opacity).catch(report('Setting the opacity'))
+  }
+  const setVoice = (id: string | null) => {
+    if (!id) return
+    voiceMenu.value = id
+    api.puppetSetVoice(id).catch(report('Choosing the voice'))
   }
   const togglePin = () => {
     const on = !pinned
@@ -150,6 +159,7 @@
         if (!raf) queue.sample(now())
       }),
       listen<{ source?: string } | null>('avatar://stop', (e) => queue.clear(e.payload?.source)),
+      listen<AvatarVoices>('avatar://voices', (e) => (voiceMenu = e.payload)),
       listen<boolean>('avatar://minimized', (e) => {
         minimized = e.payload
         run()
@@ -199,8 +209,20 @@
 >
   {#if !docked}
     <!-- svelte-ignore a11y_no_static_element_interactions (dragging the window is mouse-only, like a native title bar) -->
-    <header class="tb" class:auto={autoHide} class:show={hover || sliding} onmousedown={drag}>
-      <span class="tt"><Icon name="figure" />Avatar</span>
+    <header class="tb" class:auto={autoHide} class:show={hover || sliding || voiceOpen} onmousedown={drag}>
+      <span class="tt"
+        ><Icon name="figure" /><span class="tn">Avatar</span>
+        {#if voiceMenu.voices.length}
+          <VoicePicker
+            compact
+            voices={voiceMenu.voices}
+            details={voiceMenu.details}
+            packNames={voiceMenu.packNames}
+            bind:open={voiceOpen}
+            bind:value={() => voiceMenu.value, setVoice}
+          />
+        {/if}
+      </span>
       <input
         class="op"
         type="range"
@@ -295,6 +317,35 @@
     width: 16px;
     height: 16px;
     flex: none;
+  }
+  /* A narrow window shortens the title first; the voice button stays. */
+  .tn {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tt :global(.vp-btn) {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-2);
+  }
+  .tt :global(.vp-btn:hover),
+  .tt :global(.vp-btn[aria-expanded='true']) {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .tt :global(.vp-btn .i) {
+    color: inherit;
+  }
+  /* The list looks as in the chat, not like the small bold title. */
+  .tt :global(.voice-list) {
+    font-weight: 400;
+    font-size: var(--fs);
+    color: var(--text);
   }
   .op {
     width: clamp(48px, 30vw, 120px);

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { emitTo, listen } from '@tauri-apps/api/event'
 import type { AvatarSentence } from './avatarQueue'
 import type { Mood } from './emotion'
+import type { VoiceDetail } from './voices'
 import { LocalBus } from './localBus'
 
 export type AvatarBg = 'normal' | 'green' | 'transparent'
@@ -78,6 +79,27 @@ export function watchPuppet(options: () => AvatarOptions, onOpacity: (v: number)
   ]
   // After a reload of this window an avatar window may still be open: it answers with `avatar://ready`.
   void Promise.all(off).then(() => emitTo('puppet', 'avatar://ping').catch(() => {}))
+  return () => off.forEach((p) => void p.then((u) => u()))
+}
+
+/** The chat's voice list and choice, mirrored by the voice menu in the avatar window's title bar. */
+export interface AvatarVoices {
+  voices: string[]
+  details: VoiceDetail[]
+  packNames: Record<string, string>
+  value: string | null
+}
+
+/** Only the avatar window has the menu (the docked view has no title bar). */
+export const sendVoices = (v: AvatarVoices) => void emitTo('puppet', 'avatar://voices', v).catch(() => {})
+
+/** Keeps the avatar window's voice menu in step with the chat's: a window that becomes ready gets `current`, and a voice
+ * picked there (`puppet_set_voice`) reaches `choose` only if `current` offers it. */
+export function watchVoices(current: () => AvatarVoices, choose: (id: string) => void): () => void {
+  const off = [
+    listen('avatar://ready', () => sendVoices(current())),
+    listen<string>('avatar://voice', (e) => void (current().voices.includes(e.payload) && choose(e.payload))),
+  ]
   return () => off.forEach((p) => void p.then((u) => u()))
 }
 

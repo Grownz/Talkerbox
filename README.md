@@ -120,6 +120,12 @@ spoken replies:
   its model is a one-time download of about 93 MB.
 - **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
   part settings and fill) and imported again as a new character, to back it up or move it to another computer.
+  Images (PNG, JPEG, WebP) and `.tbavatar` files can also be dropped on the Characters card of the Avatar page; that
+  imports them like the Import buttons do.
+- **Voice menu in the avatar window**: a speech-bubble button in the title bar opens the list of voices (up to 8 rows,
+  scrollable); it is kept in step with the voice picker in the chat. Changing the voice while a reply is being spoken
+  fades the old voice out and continues the sentence in the new one (the position in the sentence is estimated, so a
+  word can occasionally be repeated or skipped).
 
 ### Downloads and how to remove them
 Nothing large is bundled: you download what you use, and everything stays in

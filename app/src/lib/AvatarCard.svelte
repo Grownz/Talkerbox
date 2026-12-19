@@ -12,7 +12,9 @@
 <script lang="ts">
   // Avatar page cards: avatar window switch with its background options, the saved characters and the smart select model.
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
+  import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
+  import { insideRect, sortDrop, type DropKind } from './dropImport'
   import { api, errText, formatBytes, progressText, type Settings } from './api'
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
   import Btn from './Btn.svelte'
@@ -152,36 +154,55 @@
     }
   })
 
-  async function importImage() {
-    const path = await open({ title: 'Choose a character image', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
-    if (typeof path !== 'string') return
+  /** Adds each file as a new character (the last one becomes the active one). A failed file is reported; the rest go on. */
+  async function addFiles(files: { path: string; kind: DropKind }[]) {
     importing = true
     try {
-      const rig = await api.avatarImportImage(path)
-      await refresh()
-      settings.avatarActive = rig.id
-    } catch (e) {
-      onError(`Import failed: ${errText(e)}`)
+      for (const { path, kind } of files) {
+        try {
+          const rig = await (kind === 'image' ? api.avatarImportImage(path) : api.avatarImportPackage(path))
+          await refresh()
+          settings.avatarActive = rig.id
+        } catch (e) {
+          onError(`Import failed: ${errText(e)}`)
+        }
+      }
     } finally {
       importing = false
     }
   }
 
+  async function importImage() {
+    const path = await open({ title: 'Choose a character image', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
+    if (typeof path === 'string') await addFiles([{ path, kind: 'image' }])
+  }
+
   const PACKAGE = [{ name: 'Talkerbox character', extensions: ['tbavatar'] }]
   async function importPackage() {
     const path = await open({ title: 'Choose a character file', filters: PACKAGE })
-    if (typeof path !== 'string') return
-    importing = true
-    try {
-      const rig = await api.avatarImportPackage(path)
-      await refresh()
-      settings.avatarActive = rig.id
-    } catch (e) {
-      onError(`Import failed: ${errText(e)}`)
-    } finally {
-      importing = false
-    }
+    if (typeof path === 'string') await addFiles([{ path, kind: 'package' }])
   }
+
+  // Files dropped on the Characters card are imported like the two buttons do it. The window reports the drop with
+  // physical coordinates, so the card is found by position; nothing happens while an editor covers the page.
+  let charsCard = $state<HTMLElement>()
+  let dropOver = $state(false)
+  const overCard = (pos: { x: number; y: number }) => !!charsCard && !editing && !editingParts && insideRect(pos, charsCard.getBoundingClientRect(), devicePixelRatio)
+  onMount(() => {
+    const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
+      if (p.type === 'leave') dropOver = false
+      else if (p.type === 'enter' || p.type === 'over') dropOver = overCard(p.position)
+      else if (p.type === 'drop') {
+        dropOver = false
+        if (!overCard(p.position) || importing) return
+        const { files, skipped } = sortDrop(p.paths)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images or .tbavatar files): ${skipped.join(', ')}`)
+        if (files.length) void addFiles(files)
+      }
+    })
+    un.catch((e) => onError(`Drag and drop is not available: ${errText(e)}`))
+    return () => void un.then((f) => f()).catch(() => {})
+  })
   async function exportCharacter(c: Rig) {
     const path = await save({ title: `Export ${c.name}`, defaultPath: `${c.name}.tbavatar`, filters: PACKAGE })
     if (!path) return
@@ -403,7 +424,7 @@
   </p>
 </div>
 
-<div class="card">
+<div class="card" class:drop={dropOver} bind:this={charsCard}>
   <div class="card-h">
     <h2 id="chars-h">Characters</h2>
     <div class="fit" use:fit>
@@ -502,7 +523,8 @@
   <p class="help">
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
-    legs gesture while it speaks. Use Test speech above to watch it.
+    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images or .tbavatar files on
+    this card to add them as characters.
   </p>
 </div>
 
@@ -543,6 +565,12 @@
 {/if}
 
 <style>
+  /* A file is being dragged over the Characters card. */
+  .card.drop {
+    outline: 2px dashed var(--acc);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--acc) 8%, var(--surface));
+  }
   .row {
     display: flex;
     flex-wrap: wrap;

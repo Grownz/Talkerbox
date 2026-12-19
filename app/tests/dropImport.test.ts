@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { dropKind, insideRect, sortDrop } from '../src/lib/dropImport.ts'
+
+test('images and character files are told apart by extension, in any case and with any separator', () => {
+  assert.equal(dropKind('C:\\pics\\Anna.PNG'), 'image')
+  assert.equal(dropKind('/home/a/b.jpeg'), 'image')
+  assert.equal(dropKind('x.webp'), 'image')
+  assert.equal(dropKind('D:\\Anna.tbavatar'), 'package')
+  assert.equal(dropKind('Anna.TbAvatar'), 'package')
+})
+
+test('anything else, and files without a real extension, are not importable', () => {
+  assert.equal(dropKind('notes.txt'), null)
+  assert.equal(dropKind('C:\\dir.png\\file'), null)
+  assert.equal(dropKind('.png'), null) // a hidden file called ".png", not an image
+  assert.equal(dropKind('archive.tbavatar.zip'), null)
+  assert.equal(dropKind(''), null)
+})
+
+test('a mixed drop keeps the importable files in order and names the rest', () => {
+  const r = sortDrop(['C:\\a.png', 'C:\\doc.pdf', 'C:\\b.tbavatar', 'C:\\dir\\'])
+  assert.deepEqual(r.files, [
+    { path: 'C:\\a.png', kind: 'image' },
+    { path: 'C:\\b.tbavatar', kind: 'package' },
+  ])
+  assert.deepEqual(r.skipped, ['doc.pdf', 'C:\\dir\\'])
+})
+
+test('the drop position is physical px, the card rectangle CSS px', () => {
+  const r = { left: 100, top: 50, right: 300, bottom: 200 }
+  assert.equal(insideRect({ x: 150, y: 100 }, r, 1), true)
+  assert.equal(insideRect({ x: 150, y: 100 }, r, 2), false) // 75, 50 is left of the card
+  assert.equal(insideRect({ x: 400, y: 150 }, r, 2), true) // 200, 75
+  assert.equal(insideRect({ x: 301, y: 100 }, r, 1), false)
+})

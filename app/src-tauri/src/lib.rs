@@ -1463,6 +1463,7 @@ pub fn run() {
             avatar::puppet_set_on_top,
             avatar::puppet_on_top,
             avatar::puppet_set_opacity,
+            avatar::puppet_set_voice,
             avatar::puppet_ready,
             rig::avatar_list,
             rig::avatar_import_image,

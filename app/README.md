@@ -154,7 +154,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   and part textures are prepared once per load, so each frame only moves them, and drawing pauses while the window is
   hidden or minimised (the Rust side reports minimising with `avatar://minimized`, because WebView2 keeps running a
   minimised webview). The window has no native frame (`decorations: false`, so the title bar can be transparent):
-  `PuppetView` draws a 32 px title bar with an opacity slider in the middle (synced with the Avatar menu slider: `puppet_set_opacity` tells the main window, which sends the options back; the bar stays shown while the slider is dragged) and dock, pin (always on top: `puppet_set_on_top` sets it and saves `avatarOnTop`, backend-owned like the bounds; `puppet_on_top` reads it), minimise and close (drag via `startDragging`, Tauri keeps the edges
+  `PuppetView` draws a 32 px title bar with an opacity slider in the middle (synced with the Avatar menu slider: `puppet_set_opacity` tells the main window, which sends the options back; the bar stays shown while the slider is dragged), a speech-bubble button with the chat's voice picker in compact mode (the main window pushes the voice list as `avatar://voices`; a choice goes back through `puppet_set_voice` as `avatar://voice`; the bar stays shown while the list is open) and dock, pin (always on top: `puppet_set_on_top` sets it and saves `avatarOnTop`, backend-owned like the bounds; `puppet_on_top` reads it), minimise and close (drag via `startDragging`, Tauri keeps the edges
   resizable, shadow only on opaque windows, minimum 160 x 120). On a transparent background below 100 % opacity the
   bar fades out and fades in while the pointer is over the window (out 0.6 s after it leaves, also shown while a bar
   button has focus); otherwise it is always shown above the figure. **Docking**: the dock button calls `puppet_dock`,
@@ -715,7 +715,7 @@ them.
   `allow-avatar-image`, `allow-avatar-fill` (show the selected character and its stored AI fill),
   `allow-puppet-ready` (tells the main window it is ready; the backend emits `avatar://ready`, so the page needs no
   emit permission), `core:event:allow-listen` / `allow-unlisten` for the `avatar://` events, and for its own title
-  bar `allow-puppet-dock` and `allow-puppet-close` (both only act on the avatar window), `allow-puppet-set-on-top` / `allow-puppet-on-top` (the saved pin flag) and `allow-puppet-set-opacity` (only emits the value to the main window) plus
+  bar `allow-puppet-dock` and `allow-puppet-close` (both only act on the avatar window), `allow-puppet-set-on-top` / `allow-puppet-on-top` (the saved pin flag) and `allow-puppet-set-opacity` (only emits the value to the main window) and `allow-puppet-set-voice` (accepts only a plain voice id, `[A-Za-z0-9_-]`, 1-64 characters, and only emits it to the main window, which applies it only if the chat's current voice list contains it) plus
   `core:window:allow-start-dragging` and `core:window:allow-minimize` (these two take a window label, so they could
   also drag or minimise the main window; nothing worse). It cannot call any other app command, emit events, or use
   other window, app, path, webview or dialog APIs. A Rust test (`avatar::tests::puppet_capability_is_pinned`) pins

@@ -14,7 +14,7 @@
   } from './api'
   import { finalRate, formatRate, liveRate } from './rate'
   import { Speaker } from './speaker'
-  import { avatar, avatarShown, toggleAvatar } from './avatar.svelte'
+  import { avatar, avatarShown, sendVoices, toggleAvatar, watchVoices, type AvatarVoices } from './avatar.svelte'
   import Btn from './Btn.svelte'
   import DeviceMenu from './DeviceMenu.svelte'
   import { fit } from './fit'
@@ -55,6 +55,17 @@
   $effect(() => {
     speaker.volume = settings.ttsVolume
   })
+  // A voice picked while a reply is read takes over from about the word being said (Speaker.switchVoice).
+  $effect(() => {
+    if (settings.voice) speaker.voice = settings.voice
+  })
+  // The avatar window's voice menu: same list and choice as the picker here, both ways.
+  const voiceMenu = (): AvatarVoices => $state.snapshot({ voices, details: voiceDetails, packNames, value: settings.voice })
+  $effect(() => {
+    const v = voiceMenu()
+    if (avatar.open) sendVoices(v)
+  })
+  onMount(() => watchVoices(voiceMenu, (id) => (settings.voice = id)))
   speaker.onError = (m) => (error = m)
   speaker.onFallback = (v) => (fallbackSeenFor = v)
   // The reply being read aloud (or queued for it): it shows the stop button instead of play.

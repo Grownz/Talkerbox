@@ -311,6 +311,8 @@ export const api = {
   puppetOnTop: () => invoke<boolean>('puppet_on_top'),
   /** Avatar window opacity slider: the main window applies it and sends the options back. */
   puppetSetOpacity: (opacity: number) => invoke<void>('puppet_set_opacity', { opacity }),
+  /** Avatar window voice menu: the main window takes the voice if its list offers it and sends the list back. */
+  puppetSetVoice: (voice: string) => invoke<void>('puppet_set_voice', { voice }),
   /** Saved avatar characters, sorted by name. */
   avatarList: () => invoke<Rig[]>('avatar_list'),
   /** Copies a PNG/JPEG/WebP (max 20 MB, 8192 px per side) picked in the open dialog into a new character. */

@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- Images (PNG, JPEG, WebP) and `.tbavatar` files can be dropped on the Characters card of the Avatar page; they are imported like the two Import buttons do it, and the card is outlined while a file is dragged over it.
+- A speech-bubble button in the avatar window's title bar opens a drop-down (up to 8 rows, scrollable) of the active voices. It is synchronised with the voice picker in the chat. The window may only send a plain voice id, which the main window accepts only if it is in the chat's voice list (new permission `allow-puppet-set-voice`).
+- Changing the voice while a reply is being spoken: sentences not yet heard are synthesised again with the new voice, and in the sentence being spoken the old voice fades out over 100 ms while the new one fades in and continues from the estimated word position. The lip movement follows the new audio.
+
+### Fixed
+
+- The docked avatar no longer flickers while the window is resized: the figure is painted again immediately after each size change.
+
 ## [0.10.1] - 2026-12-18
 
 ### Added

@@ -10,14 +10,23 @@
     details = [],
     packNames = {},
     value = $bindable(),
-  }: { voices: string[]; details?: VoiceDetail[]; packNames?: Record<string, string>; value: string | null } = $props()
+    open = $bindable(false),
+    compact = false,
+  }: {
+    voices: string[]
+    details?: VoiceDetail[]
+    packNames?: Record<string, string>
+    value: string | null
+    open?: boolean
+    /** Icon-only button with a list of at most eight rows (the avatar window's title bar). */
+    compact?: boolean
+  } = $props()
 
   const uid = `voice-${Math.random().toString(36).slice(2)}`
   const groups = $derived(groupVoices(voices, details, packNames))
   const flat = $derived(groups.flatMap((g) => g.voices))
   const current = $derived(flat.find((v) => v.id === value) ?? null)
 
-  let open = $state(false)
   let active = $state(0)
   let button: HTMLButtonElement | undefined = $state()
   let list: HTMLElement | undefined = $state()
@@ -28,7 +37,11 @@
   function show() {
     const r = button!.getBoundingClientRect()
     const top = r.bottom + 4
-    pos = `top:${top}px;left:${Math.max(4, Math.min(r.left, innerWidth - 284))}px;max-height:${Math.max(160, Math.min(360, innerHeight - top - 8))}px`
+    // Never wider or taller than the window (the avatar window can be 160 px wide); compact: eight 32 px rows + padding.
+    const width = Math.min(280, innerWidth - 8)
+    const room = innerHeight - top - 8
+    const height = compact ? Math.min(8 * 32 + 12, room) : Math.max(160, Math.min(360, room))
+    pos = `top:${top}px;left:${Math.max(4, Math.min(r.left, innerWidth - width - 4))}px;width:${width}px;max-height:${height}px`
     open = true
     active = Math.max(0, flat.findIndex((v) => v.id === value))
     queueMicrotask(() => {
@@ -107,11 +120,15 @@
     onclick={() => (open ? close() : show())}
     onkeydown={onButtonKey}
   >
-    {@render flag(current?.country ?? null)}
-    <span class="vn"
-      >{current?.name ?? 'Choose voice'}{#if current?.gender}<span class="vg">&nbsp;({current.gender})</span>{/if}</span
-    >
-    <Icon name="chev-down" />
+    {#if compact}
+      <Icon name="chat" />
+    {:else}
+      {@render flag(current?.country ?? null)}
+      <span class="vn"
+        >{current?.name ?? 'Choose voice'}{#if current?.gender}<span class="vg">&nbsp;({current.gender})</span>{/if}</span
+      >
+      <Icon name="chev-down" />
+    {/if}
   </button>
   {#if open}
     <ul

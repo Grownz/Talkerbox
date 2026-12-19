@@ -75,6 +75,7 @@ permissions = [
   "allow-puppet-set-on-top",
   "allow-puppet-on-top",
   "allow-puppet-set-opacity",
+  "allow-puppet-set-voice",
   "allow-puppet-ready",
   "allow-avatar-list",
   "allow-avatar-import-image",
