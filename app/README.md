@@ -282,13 +282,26 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the root (share of the figure's
   height). `legL`/`legR` and the knees are not used (no foot IK). Expression presets a model lacks are skipped;
   `missingExpressionPresets` lists them for the coming 3D editor. Breathing comes from the time. `nudge` (window drag, see
-  `moveImpulse.ts`) shifts the model root by up to 10 cm, easing back with a 0.12 s time constant, so spring bones lag;
-  chains with a `center` node move with the root and do not react. Frames are capped at 60 fps by a frame budget
+  `moveImpulse.ts`) shifts the model root by 1.5 cm per unit of push, up to 10 cm, easing back with a 0.12 s time
+  constant and snapping to exactly 0 below 0.01 mm (`BodyShift` in `view3d.ts`), so spring bones lag. Chains with a
+  `center` node keep their Verlet tails relative to it and would move along without swinging; `holdCenterChains` moves
+  their tails (the private `_currentTail`/`_prevTail` of three-vrm 3.6.1) back by each frame's shift, so they swing
+  exactly like world-space chains. Spring bones run in steps of at most 1/60 s (`springSteps`, at most 4 a frame;
+  three-vrm's inertia is per step, so docked at 15-30 fps they would swing longer). Settings `avatar3dStiffness` and
+  `avatar3dDamping` (stiffness 0-200 %, damping 10-200 % so the swinging always comes to rest; default 100; clamped in
+  `config.rs`, older files with a lower damping are raised on load) scale every joint's `stiffness` and `dragForce` from
+  the values captured at load (`scaleSpring`: never compounding, drag kept within 0..1), live through
+  `avatar://options` and `Puppet.springs`. The import counts `stats.springChains` (VRM 1.0 `springs`, VRM 0.x bone
+  group roots; absent for characters imported earlier); with 0 the Avatar page shows "This model has no spring
+  bones" and disables the sliders; a model without spring bones stays stiff. Whether hair passes through clothes
+  depends on the model's colliders: the sample's front strand rests on its chest collider but the shirt mesh sticks out
+  beyond it, so a little shirt shows through while the head is tilted. Frames are capped at 60 fps by a frame budget
   (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
   nothing is drawn while the view is paused (same rule as the 2D figure). A resize renders at once (no flicker).
   `destroy` disposes geometries, materials, textures and skeletons (`VRMUtils.deepDispose`), the renderer and forces
   a context loss; a superseded load is disposed the same way. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
-  (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame.
+  (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame, of which the
+  spring bones take about 0.16 ms per step.
 - **Mask editor** ("Edit mask" on a character, `src/lib/MaskEditor.svelte`, geometry in `src/lib/maskGeometry.ts`):
   outline the figure so the avatar window shows a cut-out (it renders the image clipped to the outline, which makes
   green-screen and transparent mode useful). Tools: **Polygon** (click to add points; click the first point,

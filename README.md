@@ -76,7 +76,10 @@ spoken replies:
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
   and looks up while thinking, and gestures with its arms. A model without one of these expressions simply does not
-  show it; the legs stay still. 3D needs graphics hardware acceleration (WebGL): without it, or if the
+  show it; the legs stay still. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
+  page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later. A model
+  without spring bones stays stiff.
+  3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
   whose licence does not clearly allow sharing the model, Talkerbox asks first.
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide

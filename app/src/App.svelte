@@ -154,6 +154,8 @@
     opacity: settings?.avatarOpacity ?? 100,
     expression: settings?.avatarExpression ?? 100,
     moods: { ...settings?.avatarMoods },
+    stiffness: settings?.avatar3dStiffness ?? 100,
+    damping: settings?.avatar3dDamping ?? 100,
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
   })

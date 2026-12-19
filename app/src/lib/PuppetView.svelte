@@ -23,7 +23,7 @@
     ready = () => void api.puppetReady(),
   }: { docked?: boolean; listen?: Listen; ready?: () => void } = $props()
 
-  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, character: null, rev: 0 })
+  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, character: null, rev: 0 })
   let host: HTMLDivElement
   // Why a 3D character is shown as the demo figure (no WebGL, software rendering, broken model); '' otherwise.
   let notice = $state('')
@@ -122,6 +122,7 @@
       notice = why
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
+      puppet.springs?.(opts.stiffness, opts.damping)
       URL.revokeObjectURL(imageUrl)
       imageUrl = next ? url : ''
     }
@@ -183,6 +184,7 @@
       listen<AvatarOptions>('avatar://options', (e) => {
         opts = sliding ? { ...e.payload, opacity: opts.opacity } : e.payload
         gen.setExpression(opts.expression, opts.moods)
+        puppet.springs?.(opts.stiffness, opts.damping)
         // A saved edit (new rev) reloads the same character.
         const key = opts.character ? `${opts.character}#${opts.rev ?? 0}` : 'demo'
         if (key !== shown) {

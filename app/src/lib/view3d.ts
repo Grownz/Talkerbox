@@ -1,5 +1,6 @@
-// Pure helpers of the 3D avatar view (vrmPuppet.ts): camera framing, frame budget, pixel ratio and the software
-// renderer check. No three.js here, so they are unit-tested in node (tests/view3d.test.ts).
+// Pure helpers of the 3D avatar view (vrmPuppet.ts): camera framing, frame budget, pixel ratio, the software
+// renderer check, the window-drag body shift and spring-bone stepping and scaling. No three.js here, so they are
+// unit-tested in node (tests/view3d.test.ts).
 
 /** Vertical field of view of the camera, degrees: narrow, so the figure is not distorted. */
 export const FOV = 25
@@ -48,6 +49,58 @@ export class FrameBudget {
     this.acc = Math.min(this.acc - this.step, this.step / 2)
     return true
   }
+}
+
+/** Body shift (metres) per unit of window-drag push (moveImpulse.ts): the body moves, hair and clothes lag behind. */
+export const NUDGE = 0.015
+export const MAX_SHIFT = 0.1
+/** Time constant (s) in which the shifted body returns to its place; below `REST` (0.01 mm) it is back exactly. */
+export const SHIFT_TAU = 0.12
+const REST = 1e-5
+
+/** The body's sideways shift from window-drag pushes: bounded, decays back to exactly 0, so many pushes never drift. */
+export class BodyShift {
+  x = 0
+  y = 0
+  private lx = 0
+  private ly = 0
+  /** A push from MoveImpulse (x right, y down): where the soft parts should go, so the body moves the other way. */
+  push(sx: number, sy: number) {
+    this.x -= sx * NUDGE
+    this.y += sy * NUDGE
+    const len = Math.hypot(this.x, this.y)
+    if (len > MAX_SHIFT) {
+      this.x *= MAX_SHIFT / len
+      this.y *= MAX_SHIFT / len
+    }
+  }
+  /** Lets the shift return for `dt` s; returns how far the body moved since the last step [dx, dy]. */
+  step(dt: number): [number, number] {
+    const k = Math.exp(-Math.max(0, dt) / SHIFT_TAU)
+    this.x = Math.abs(this.x * k) < REST ? 0 : this.x * k
+    this.y = Math.abs(this.y * k) < REST ? 0 : this.y * k
+    const d: [number, number] = [this.x - this.lx, this.y - this.ly]
+    this.lx = this.x
+    this.ly = this.y
+    return d
+  }
+}
+
+/** Spring-bone steps of at most one 60 Hz frame: three-vrm's inertia is per step, so 15-30 fps (docked) swings like 60. */
+export const springSteps = (dt: number) => Math.min(4, Math.max(1, Math.round(dt * 60)))
+
+/** Highest value of the global spring sliders (percent; 100 = the model's own settings). */
+export const MAX_SPRING_PCT = 200
+/** Lowest damping (percent): without drag hair and clothes would never come to rest (`MIN_DAMPING_PCT` in config.rs). */
+export const MIN_DAMPING_PCT = 10
+/**
+ * A joint's stiffness and drag scaled by the global sliders, always from the model's own values (never compounding):
+ * stiffness percent is clamped to 0..MAX_SPRING_PCT, damping to MIN_DAMPING_PCT..MAX_SPRING_PCT (NaN counts as 100);
+ * stiffness stays >= 0 and drag within 0..1.
+ */
+export function scaleSpring(stiffness: number, dragForce: number, stiffPct: number, dampPct: number) {
+  const k = (p: number, min: number) => (Number.isFinite(p) ? Math.min(MAX_SPRING_PCT, Math.max(min, p)) : 100) / 100
+  return { stiffness: Math.max(0, stiffness * k(stiffPct, 0)), dragForce: Math.min(1, Math.max(0, dragForce * k(dampPct, MIN_DAMPING_PCT))) }
 }
 
 /** Why a 3D character is shown as the demo figure instead. */

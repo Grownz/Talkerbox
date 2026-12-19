@@ -30,6 +30,7 @@
   import { licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
+  import { MAX_SPRING_PCT, MIN_DAMPING_PCT } from './view3d'
 
   let { settings = $bindable(), onError }: { settings: Settings; onError: (msg: string) => void } = $props()
 
@@ -47,6 +48,10 @@
     const o = maskOutline(c)
     return o ? `polygon(${o.map(([x, y]) => `${(x * 100).toFixed(2)}% ${(y * 100).toFixed(2)}%`).join(',')})` : undefined
   }
+
+  // The global spring sliders apply to the shown 3D character; a model without spring bones has nothing to move.
+  const active3d = $derived(characters.find((c) => c.id === settings.avatarActive && c.engine === '3d'))
+  const noSprings = $derived(!!active3d && models[active3d.id]?.stats.springChains === 0)
 
   const facts3d = (m: ModelManifest | undefined) =>
     m ? `VRM ${m.specVersion} · ${formatBytes(m.bytes)} · ${m.stats.triangles.toLocaleString('en')} triangles` : 'VRM model'
@@ -439,6 +444,32 @@
     <JobStatus job={gemmaJob} text={progressText(gemmaJob.progress)} />
     <JobStatus job={encoderJob} text={progressText(encoderJob.progress)} />
   </fieldset>
+  {#if active3d}
+    <div class="row expr">
+      <label class="field" title="How firmly hair and clothes of the 3D model spring back into shape; 100 % is the model's own setting">
+        <span class="label">Hair and clothes: stiffness</span>
+        <span class="range">
+          <input type="range" min="0" max={MAX_SPRING_PCT} step="5" bind:value={settings.avatar3dStiffness} disabled={noSprings} />
+          <output>{settings.avatar3dStiffness}%</output>
+        </span>
+      </label>
+      <label class="field" title="How soon hair and clothes of the 3D model stop swinging; 100 % is the model's own setting, 10 % (the lowest) lets them swing long">
+        <span class="label">Hair and clothes: damping</span>
+        <span class="range">
+          <input type="range" min={MIN_DAMPING_PCT} max={MAX_SPRING_PCT} step="5" bind:value={settings.avatar3dDamping} disabled={noSprings} />
+          <output>{settings.avatar3dDamping}%</output>
+        </span>
+      </label>
+      <button
+        type="button"
+        class="sm"
+        disabled={noSprings}
+        title="Set stiffness and damping back to the model's own settings (100 %)"
+        onclick={() => (settings.avatar3dStiffness = settings.avatar3dDamping = 100)}>Reset</button
+      >
+    </div>
+    {#if noSprings}<p class="help">This model has no spring bones: its hair and clothes do not move.</p>{/if}
+  {/if}
   <p class="help">
     Mood detection reads each sentence while it is being synthesised; whenever the chosen detector has no answer by
     the time the sentence plays (Ollama or speech not running, model missing), the word list decides. Gemma 4 needs
@@ -473,7 +504,7 @@
         icon="cube"
         label="Import 3D model…"
         short="3D…"
-        title="Add a character from a VRM model (.vrm, VRM 0.x or 1.0, max 200 MB; compressed models are not supported). The file is copied into the app data folder and its licence is shown. 3D rendering comes later: until then the avatar window shows the demo figure."
+        title="Add a character from a VRM model (.vrm, VRM 0.x or 1.0, max 200 MB; compressed models are not supported). The file is copied into the app data folder and its licence is shown."
         disabled={importing}
         onclick={importModel}
       />
@@ -598,8 +629,8 @@
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
     legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm models or .tbavatar
-    files on this card to add them as characters. 3D models (VRM) are stored with their licence; they cannot be shown
-    in 3D yet, so the avatar window uses the demo figure for them.
+    files on this card to add them as characters. 3D models (VRM) are stored with their licence; their hair and
+    clothes swing with the model's spring bones (stiffness and damping in the Avatar card above).
   </p>
 </div>
 

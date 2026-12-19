@@ -5,20 +5,36 @@
 // thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera.
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { VRMExpression, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils, type VRM, type VRMExpressionManager } from '@pixiv/three-vrm'
+import { VRMExpression, VRMExpressionMorphTargetBind, VRMLoaderPlugin, VRMUtils, type VRM, type VRMExpressionManager, type VRMSpringBoneJoint } from '@pixiv/three-vrm'
 import type { Puppet } from './demoPuppet'
 import type { Pose } from './rigRender'
 import { MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, fullBody, isSoftwareRenderer, pixelRatio } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, View3dError, frameCamera, fullBody, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps } from './view3d.ts'
 
 /** Upper arms down from the T-pose the models are made in, radians (about 70 degrees); elbows slightly bent. */
 const ARM_DOWN = 1.22
 const ELBOW = 0.15
-/** Root shift (metres) per unit of window-drag push (moveImpulse.ts): the body moves, hair and clothes lag behind. */
-const NUDGE = 0.015
-const MAX_SHIFT = 0.1
-/** Time constant (s) in which the shifted body returns to its place. */
-const SHIFT_TAU = 0.12
+
+/** three-vrm keeps a joint's Verlet tail positions in its `center` space (private fields of the pinned 3.6.1). */
+type Tails = { _currentTail: THREE.Vector3; _prevTail: THREE.Vector3 }
+const linear = new THREE.Matrix3()
+const toCenter = new THREE.Vector3()
+
+/**
+ * The body moved by (dx, dy, 0) world metres. Chains without a `center` simulate in world space, so their tails stay
+ * behind and swing. Chains with one keep their tails relative to it and would move along without swinging: their
+ * tails are moved back by the same distance (in center space), so they swing exactly like the others.
+ */
+export function holdCenterChains(joints: Iterable<VRMSpringBoneJoint>, dx: number, dy: number) {
+  if (!dx && !dy) return
+  for (const j of joints) {
+    if (!j.center) continue
+    toCenter.set(-dx, -dy, 0).applyMatrix3(linear.setFromMatrix4(j.center.matrixWorld).invert())
+    const t = j as unknown as Tails
+    t._currentTail.add(toCenter)
+    t._prevTail.add(toCenter)
+  }
+}
 
 /** A loaded model with its scene, ready to be shown by a VrmPuppet; nothing is in the DOM yet. */
 export interface Vrm3d {
@@ -33,6 +49,8 @@ export interface Vrm3d {
   xz: number
   /** Mood expressions split into an eye and a mouth part (splitMoods); the others duck as a whole while speaking. */
   moodSplits: number
+  /** Spring-bone joints with the model's own stiffness and drag, which the global sliders scale; empty: a stiff model. */
+  springs: { joint: VRMSpringBoneJoint; stiffness: number; dragForce: number }[]
 }
 
 /**
@@ -129,6 +147,16 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
       if (upper) upper.rotation.z = xz * s * ARM_DOWN
       if (lower) lower.rotation.z = xz * s * ELBOW
     }
+    const sb = vrm.springBoneManager
+    if (sb) {
+      // Each frame in steps of at most 1/60 s (view3d.springSteps); the rest of vrm.update keeps the whole frame time.
+      const step = sb.update.bind(sb)
+      sb.update = (dt: number) => {
+        const n = springSteps(dt)
+        for (let i = 0; i < n; i++) step(dt / n)
+      }
+    }
+    const springs = [...(sb?.joints ?? [])].map((joint) => ({ joint, stiffness: joint.settings.stiffness, dragForce: joint.settings.dragForce }))
     vrm.update(0)
     vrm.scene.updateMatrixWorld(true)
     // Precise: the skinned vertices with the arms down, not the T-pose bounds of the geometry.
@@ -145,7 +173,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     scene.add(blobShadow(Math.max(0.5, box.max.x - box.min.x)))
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY, xz, moodSplits }
+    return { renderer, scene, camera, vrm, box, headY, xz, moodSplits, springs }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -178,7 +206,7 @@ export class VrmPuppet implements Puppet {
   private ro: ResizeObserver
   private budget = new FrameBudget(MAX_FPS)
   private lastMs = -1
-  private shift = new THREE.Vector3()
+  private shift = new BodyShift()
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   /** What the eyes follow: the camera, raised while thinking. */
@@ -254,10 +282,10 @@ export class VrmPuppet implements Puppet {
     const chest = bone('upperChest') ?? bone('chest')
     if (chest) chest.rotation.x = xz * 0.015 * breath
     // shortcut: legs and knees (legL/R, kneeL/R) are not used: without foot IK turning them slides the feet; add a two-bone IK if the weight shift is wanted.
-    this.shift.multiplyScalar(Math.exp(-dt / SHIFT_TAU))
+    const [dx, dy] = this.shift.step(dt)
+    holdCenterChains(vrm.springBoneManager?.joints ?? [], dx, dy)
     // `lift` is a share of the figure's height, positive down (rigRender.ts).
-    vrm.scene.position.copy(this.shift)
-    vrm.scene.position.y -= pose.lift * (box.max.y - box.min.y)
+    vrm.scene.position.set(this.shift.x, this.shift.y - pose.lift * (box.max.y - box.min.y), 0)
     vrm.update(dt)
     this.v.renderer.render(this.v.scene, this.v.camera)
   }
@@ -269,13 +297,13 @@ export class VrmPuppet implements Puppet {
     lower?.rotation.set(0, s * elbow, xz * s * ELBOW)
   }
 
-  // shortcut: spring chains with a `center` node move with the root and do not swing; push them through
-  // joint.settings.gravityDir/gravityPower if such models look stiff when the window is dragged (roadmap Phase 4).
   nudge(sx: number, sy: number) {
-    // The push is where the soft parts should go (x right, y down); the body moves the other way.
-    this.shift.x -= sx * NUDGE
-    this.shift.y += sy * NUDGE
-    this.shift.clampLength(0, MAX_SHIFT)
+    this.shift.push(sx, sy)
+  }
+
+  /** The global spring sliders (percent, 100 = the model's own); applied live, always from the model's values. */
+  springs(stiffness: number, damping: number) {
+    for (const s of this.v.springs) Object.assign(s.joint.settings, scaleSpring(s.stiffness, s.dragForce, stiffness, damping))
   }
 
   destroy() {

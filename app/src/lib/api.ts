@@ -33,6 +33,10 @@ export interface Settings {
   avatarExpression: number
   /** 0-100 per mood: intensity of each emotion on top of `avatarExpression`. */
   avatarMoods: Record<Mood, number>
+  /** 0-200 % of a 3D model's own spring-bone stiffness (how fast hair and clothes spring back); 100 = as the model sets it. */
+  avatar3dStiffness: number
+  /** 10-200 % of a 3D model's own spring-bone drag (how soon the swinging calms down); 100 = as the model sets it. */
+  avatar3dDamping: number
   /** What reads the mood of a spoken sentence; the word list also stands in whenever the others cannot answer. */
   avatarEmotion: Detector
   /** Character shown in the avatar window; null = built-in demo figure. */

@@ -116,6 +116,10 @@ pub struct Stats {
     pub triangles: u64,
     /// Joints of the largest skin.
     pub joints: usize,
+    /// Spring-bone chains (hair, clothes): VRM 1.0 springs, VRM 0.x bone group roots; 0 = a stiff model.
+    /// None for characters imported before this was counted.
+    #[serde(default)]
+    pub spring_chains: Option<usize>,
 }
 
 /// `model3d.json` in a 3D character's folder. Written on import from the model itself (never taken from a package).
@@ -273,6 +277,8 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         });
     }
     let joints = arr(&g, "skins").iter().map(|s| arr(s, "joints").len()).max().unwrap_or(0);
+    let springs_v1 = ext.and_then(|e| e.get("VRMC_springBone")).map_or(0, |s| arr(s, "springs").len());
+    let springs_v0 = ext.and_then(|e| e.get("VRM")?.get("secondaryAnimation")).map_or(0, |s| arr(s, "boneGroups").iter().map(|b| arr(b, "bones").len()).sum());
     let stats = Stats {
         nodes: arr(&g, "nodes").len(),
         meshes: arr(&g, "meshes").len(),
@@ -282,6 +288,7 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         image_bytes,
         triangles,
         joints,
+        spring_chains: Some(springs_v1 + springs_v0),
     };
     cap("nodes", stats.nodes, MAX_NODES)?;
     cap("meshes", stats.meshes, MAX_MESHES)?;
@@ -512,7 +519,7 @@ pub(crate) mod tests {
         let p = parse(&b, "Tiny.vrm").unwrap();
         let m = &p.manifest;
         assert_eq!((m.format, m.spec_version.as_str(), m.original_name.as_str(), m.bytes), (Format::Vrm, "1.0", "Tiny.vrm", b.len() as u64));
-        assert_eq!(m.stats, Stats { nodes: 2, meshes: 1, materials: 1, textures: 1, images: 1, image_bytes: png(64, 32).len() as u64, triangles: 1, joints: 1 });
+        assert_eq!(m.stats, Stats { nodes: 2, meshes: 1, materials: 1, textures: 1, images: 1, image_bytes: png(64, 32).len() as u64, triangles: 1, joints: 1, spring_chains: Some(0) });
         assert_eq!(p.thumbnail, Some(&png(64, 32)[..]));
         assert!(m.thumbnail);
         assert_eq!((m.meta.name.as_deref(), m.meta.authors.as_slice()), (Some("Tiny"), &["Ann".to_string()][..]));
@@ -528,6 +535,21 @@ pub(crate) mod tests {
         let s = serde_json::to_string(&parse(&vrm1(json!({})), "a.vrm").unwrap().manifest).unwrap();
         assert!(s.contains("\"allowRedistribution\":\"yes\"") && s.contains("\"specVersion\":\"1.0\"") && s.contains("\"format\":\"vrm\""));
         assert_eq!(serde_json::from_str::<Manifest>(&s).unwrap(), parse(&vrm1(json!({})), "a.vrm").unwrap().manifest);
+        // A manifest written before spring chains were counted reads as unknown, not as a stiff model.
+        let old = s.replace(r#","springChains":0"#, "");
+        assert_ne!(old, s);
+        assert_eq!(serde_json::from_str::<Manifest>(&old).unwrap().stats.spring_chains, None);
+    }
+
+    #[test]
+    fn counts_spring_chains() {
+        let springs = |b: &[u8]| parse(b, "a.vrm").unwrap().manifest.stats.spring_chains;
+        let v1 = edit(&vrm1(json!({})), |g| g["extensions"]["VRMC_springBone"] = json!({ "springs": [{ "joints": [] }, { "joints": [] }] }));
+        assert_eq!(springs(&v1), Some(2));
+        let v0 = edit(&vrm1(json!({})), |g| {
+            g["extensions"] = json!({ "VRM": { "meta": {}, "secondaryAnimation": { "boneGroups": [{ "bones": [1, 2, 3] }, { "bones": [] }, {}] } } });
+        });
+        assert_eq!(springs(&v0), Some(3));
     }
 
     #[test]

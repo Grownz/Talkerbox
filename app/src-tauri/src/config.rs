@@ -43,6 +43,10 @@ pub struct Settings {
     pub avatar_expression: u32,
     /// Intensity 0-100 of each mood on top of `avatar_expression`.
     pub avatar_moods: MoodIntensity,
+    /// 0-200 % of a 3D model's own spring-bone stiffness (hair, clothes); 100 = the model's value.
+    pub avatar3d_stiffness: u32,
+    /// 10-200 % of a 3D model's own spring-bone drag; 100 = the model's value.
+    pub avatar3d_damping: u32,
     /// What reads the mood of a spoken sentence; the word list also stands in whenever the other two cannot answer.
     pub avatar_emotion: EmotionDetector,
     /// Avatar window position and inner size in logical px [x, y, w, h]; owned by the backend.
@@ -86,12 +90,22 @@ impl Default for MoodIntensity {
     }
 }
 
-/// Caps the percent fields at 100 (a hand-edited file or a UI bug must not over-drive the face).
+/// Highest value of the 3D spring sliders (`MAX_SPRING_PCT` in src/lib/view3d.ts).
+const MAX_SPRING_PCT: u32 = 200;
+/// Lowest damping (`MIN_DAMPING_PCT` in src/lib/view3d.ts): without drag hair and clothes would never come to rest.
+const MIN_DAMPING_PCT: u32 = 10;
+
+/// Caps the percent fields at 100, the spring sliders at `MAX_SPRING_PCT` and raises the damping to at least
+/// `MIN_DAMPING_PCT` (a hand-edited file, an older settings file or a UI bug must not over-drive the face or the physics).
 fn clamp_percents(s: &mut Settings) {
     let m = &mut s.avatar_moods;
     for v in [&mut s.tts_volume, &mut s.avatar_opacity, &mut s.avatar_expression, &mut m.joy, &mut m.sadness, &mut m.anger, &mut m.surprise, &mut m.thinking] {
         *v = (*v).min(100);
     }
+    for v in [&mut s.avatar3d_stiffness, &mut s.avatar3d_damping] {
+        *v = (*v).min(MAX_SPRING_PCT);
+    }
+    s.avatar3d_damping = s.avatar3d_damping.max(MIN_DAMPING_PCT);
 }
 
 /// Template ids the UI offers (`TEMPLATES` in src/lib/systemPrompts.ts; a test keeps both lists in step).
@@ -136,6 +150,8 @@ impl Default for Settings {
             avatar_opacity: 100,
             avatar_expression: 100,
             avatar_moods: MoodIntensity::default(),
+            avatar3d_stiffness: 100,
+            avatar3d_damping: 100,
             avatar_emotion: EmotionDetector::Lexicon,
             avatar_bounds: None,
             avatar_active: None,
@@ -434,6 +450,28 @@ mod tests {
         let s = load_from(&f);
         assert_eq!(s.avatar_expression, 40);
         assert_eq!(s.avatar_moods, MoodIntensity { surprise: 100, thinking: 0, ..MoodIntensity::default() });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn avatar_3d_springs_default_to_the_model_and_are_capped() {
+        let d = dir("springs");
+        let f = d.join("settings.json");
+        std::fs::write(&f, br#"{"avatarOpacity":80}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.avatar3d_stiffness, s.avatar3d_damping), (100, 100));
+        std::fs::write(&f, br#"{"avatar3dStiffness":999,"avatar3dDamping":-1}"#).unwrap();
+        let s = load_from(&f);
+        assert_eq!((s.avatar3d_stiffness, s.avatar3d_damping), (MAX_SPRING_PCT, 100));
+        let mut ui = Settings { avatar3d_stiffness: 0, avatar3d_damping: 250, ..Settings::default() };
+        clamp_percents(&mut ui);
+        update_at(&f, |s| from_ui(s, ui)).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().contains(r#""avatar3dStiffness": 0"#));
+        let s = load_from(&f);
+        assert_eq!((s.avatar3d_stiffness, s.avatar3d_damping), (0, 200));
+        // A file saved when damping could go down to 0 is raised to the new lower bound on load.
+        std::fs::write(&f, br#"{"avatar3dDamping":0}"#).unwrap();
+        assert_eq!(load_from(&f).avatar3d_damping, MIN_DAMPING_PCT);
         let _ = std::fs::remove_dir_all(&d);
     }
 

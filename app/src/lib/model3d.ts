@@ -36,7 +36,7 @@ export interface ModelManifest {
   bytes: number
   /** `1.0` or `0.x`. */
   specVersion: string
-  stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number }
+  stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number; springChains: number | null }
   /** The character image is the model's own thumbnail (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
