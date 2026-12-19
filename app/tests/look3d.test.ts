@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 import * as THREE from 'three'
 import { VRMExpression, VRMExpressionManager, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm'
 import {
@@ -150,4 +151,14 @@ test('a remapped mood is split into eyes and mouth, and the split is undone exac
   assert.equal(joy.overrideMouth, 'block')
   assert.equal(mesh.morphTargetInfluences[3], 0, 'the mouth morph does not stick after the split is undone')
   assert.equal(splitMood(em, 'Missing'), null)
+})
+
+test('targets and name length agree with model3d.rs (its own test checks the limits and defaults)', () => {
+  const rs = readFileSync(new URL('../src-tauri/src/model3d.rs', import.meta.url), 'utf8')
+  const targets = rs.match(/pub const LOOK_TARGETS: \[&str; \d+\] = \[(.*?)\];/)?.[1]
+  assert.deepEqual(JSON.parse(`[${targets}]`), [...TARGETS])
+  assert.match(rs, new RegExp(`pub const MAX_EXPRESSION_CHARS: usize = ${MAX_EXPRESSION_CHARS};`))
+  // Counted in characters like Rust: 64 emoji (128 UTF-16 units) are a valid name.
+  assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS) } }).map.aa, '😀'.repeat(MAX_EXPRESSION_CHARS))
+  assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS + 1) } }).map.aa, undefined)
 })

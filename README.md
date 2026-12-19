@@ -22,7 +22,7 @@ https://github.com/user-attachments/assets/233fe9eb-b5b6-41e2-9cd7-487fb1f01628
   picker, speed slider, a volume wheel next to the send button, extra voices and language packs (two German voices with one click), or the small German
   Kartoffel TinyVoca engine with 74 voices.
 - **Speech input**: dictate with the microphone, fully offline (German or English).
-- **Talking avatar**: a separate window with a figure cut out of your own image that moves its lips, blinks, sways
+- **Talking avatar**: a separate window with a figure cut out of your own image, or a VRM 3D model, that moves its lips, blinks, sways
   and gestures while it speaks, with hair, ears and more swinging along; on a normal, green-screen or transparent background, or docked into the sidebar.
 - **Editors for the avatar**: cut the figure out (with one-click "Smart select"), mark eyes, mouth, lips, arms,
   legs and soft parts, and preview the animation.
@@ -69,10 +69,9 @@ spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
   characters and choose which one is shown. Without one, a built-in demo figure is used.
-- **3D models (in progress)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0, up to 200 MB) as a
+- **3D models (VRM)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0) as a
   character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
-  sharing). Models with Draco, Meshopt or KTX2/Basis compression and models that load external files are refused.
-  The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
+  sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
   and looks up while thinking, and gestures with its arms. A model without one of these expressions simply does not
@@ -85,7 +84,18 @@ spoken replies:
   of the body. The settings are saved with the character and exported with it.
   3D needs graphics hardware acceleration (WebGL): without it, or if the
   model cannot be loaded, the demo figure is shown with a short notice saying why. When you export a 3D character
-  whose licence does not clearly allow sharing the model, Talkerbox asks first.
+  whose licence does not clearly allow sharing the model, Talkerbox asks first. Limits of a 3D model:
+
+  | Limit | Value |
+  |---|---|
+  | File size | 200 MB |
+  | Triangles | 1,000,000 |
+  | Joints per skin | 1,024 |
+  | Texture size | 8192 px per side; all textures together about 1 GB of graphics memory |
+  | Nodes / meshes / materials, textures, images | 10,000 / 2,000 / 1,000 each |
+  | Compression | Draco, Meshopt and KTX2/Basis models are refused (export without compression) |
+  | External data | refused: the model must be one self-contained `.vrm` file |
+  | Not yet supported | GLB, FBX and MMD models (planned), leg movement |
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.

@@ -67,7 +67,8 @@ export const defaultLook3d = (): Look3d => ({
 })
 
 const validName = (v: unknown): v is string =>
-  typeof v === 'string' && v.length <= MAX_EXPRESSION_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(v)
+  // Counted in characters (code points) like Rust's chars().count(), not UTF-16 units.
+  typeof v === 'string' && [...v].length <= MAX_EXPRESSION_CHARS &&!/[\u0000-\u001f\u007f-\u009f]/.test(v)
 
 /** A complete, clamped look from whatever is stored (missing, older or hand-edited): unknown values become defaults. */
 export function normLook3d(raw?: Partial<Look3d> | null): Look3d {

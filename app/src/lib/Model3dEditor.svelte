@@ -117,6 +117,17 @@
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
       void save()
+    } else if (e.key === 'Tab') {
+      // Tab and Shift+Tab stay inside the dialog (as in SystemPromptDialog.svelte).
+      const items = [...dialog.querySelectorAll<HTMLElement>('button, input, select')].filter((el) => !(el as HTMLButtonElement).disabled && el.offsetParent)
+      const [first, last] = [items[0], items[items.length - 1]]
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        e.preventDefault()
+        last?.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first?.focus()
+      }
     }
   }
 

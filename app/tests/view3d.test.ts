@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 import * as THREE from 'three'
 import { VRMSpringBoneJoint, VRMSpringBoneManager } from '@pixiv/three-vrm'
 import {
@@ -231,4 +232,10 @@ test('a window-drag push swings chains with a center node like world-space chain
   const held = swing(true, true)
   assert.ok(Math.abs(held.most - world.most) < 1e-6, `held center chain ${held.most} vs world ${world.most}`)
   assert.ok(held.rest < 0.01 && world.rest < 0.01, 'both settle back')
+})
+
+test('spring slider bounds agree with config.rs', () => {
+  const rs = readFileSync(new URL('../src-tauri/src/config.rs', import.meta.url), 'utf8')
+  assert.match(rs, new RegExp(`const MAX_SPRING_PCT: u32 = ${MAX_SPRING_PCT};`))
+  assert.match(rs, new RegExp(`const MIN_DAMPING_PCT: u32 = ${MIN_DAMPING_PCT};`))
 })

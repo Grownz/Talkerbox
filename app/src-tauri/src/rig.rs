@@ -619,11 +619,7 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
 /// is checked by `model3d::parse` first; its name is the model's own name, else the file name.
 pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
     use crate::model3d;
-    let len = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len();
-    if len > model3d::MAX_MODEL_BYTES {
-        return Err(format!("The model is larger than {} MB", model3d::MAX_MODEL_BYTES / 1024 / 1024));
-    }
-    let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let bytes = read_model(src)?;
     let file_name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let parsed = model3d::parse(&bytes, &file_name)?;
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -708,16 +704,30 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
 /// The model file of a 3D character, for the 3D view. Only `model.vrm` of a character with the 3D engine, at most
 /// `MAX_MODEL_BYTES` (checked at import; checked again, as the folder can be edited by hand).
 pub fn model(root: &Path, id: &str) -> Result<Vec<u8>, String> {
-    use crate::model3d::{MAX_MODEL_BYTES, MODEL_FILE};
     if load(root, id)?.engine != Engine::Model {
         return Err("This character has no 3D model".into());
     }
-    let f = root.join(id).join(MODEL_FILE);
-    let len = std::fs::metadata(&f).map_err(|e| format!("Cannot read the model: {e}"))?.len();
+    read_model(&root.join(id).join(crate::model3d::MODEL_FILE))
+}
+
+/// A model file, at most `MAX_MODEL_BYTES`: the size is checked before anything is allocated, and the read stops
+/// after the limit, so a file that grows in between cannot make it allocate more.
+fn read_model(f: &Path) -> Result<Vec<u8>, String> {
+    use crate::model3d::MAX_MODEL_BYTES;
+    use std::io::Read;
+    let err = |e: std::io::Error| format!("Cannot read the model: {e}");
+    let too_large = || format!("The model is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024);
+    let file = std::fs::File::open(f).map_err(err)?;
+    let len = file.metadata().map_err(err)?.len();
     if len > MAX_MODEL_BYTES {
-        return Err(format!("The model is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
+        return Err(too_large());
     }
-    std::fs::read(&f).map_err(|e| format!("Cannot read the model: {e}"))
+    let mut buf = Vec::with_capacity(len as usize);
+    file.take(MAX_MODEL_BYTES + 1).read_to_end(&mut buf).map_err(err)?;
+    if buf.len() as u64 > MAX_MODEL_BYTES {
+        return Err(too_large());
+    }
+    Ok(buf)
 }
 
 pub fn image(root: &Path, id: &str) -> Result<Vec<u8>, String> {
@@ -737,30 +747,56 @@ const MAX_PACKAGE_3D_BYTES: u64 = crate::model3d::MAX_MODEL_BYTES + crate::model
 /// confirmed the export; the UI shows the licence and asks before it exports with `acknowledged_rights`.
 pub const RIGHTS_NOT_CONFIRMED: &str = "The model's licence does not allow redistribution, or does not say; confirm the licence to export it";
 
-/// The character `id` as a package: rig, image and AI fill (2D) or model and manifest (3D) in one zip.
-pub fn export_bytes(root: &Path, id: &str, acknowledged_rights: bool) -> Result<Vec<u8>, String> {
-    use std::io::Write;
+/// The character `id` as a package written to `w`: rig, image and AI fill (2D) or model and manifest (3D) in one zip.
+/// Each file is streamed from the character folder, so a 200 MB model is never held in memory.
+fn export_to<W: std::io::Write + std::io::Seek>(root: &Path, id: &str, acknowledged_rights: bool, w: W) -> Result<W, String> {
     let rig = load(root, id)?;
     let dir = root.join(id);
     if rig.engine == Engine::Model && crate::model3d::read_manifest(&dir)?.meta.allow_redistribution != crate::model3d::Allow::Yes && !acknowledged_rights {
         return Err(RIGHTS_NOT_CONFIRMED.into());
     }
-    let read = |name: &str| std::fs::read(dir.join(name)).map_err(|e| format!("Cannot read {name}: {e}"));
-    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut z = zip::ZipWriter::new(w);
     let packed = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    // The images are compressed already.
+    // The images and the model are compressed already (or not worth it).
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let mut add = |name: &str, bytes: &[u8], o| z.start_file(name, o).and_then(|()| z.write_all(bytes).map_err(Into::into)).map_err(|e| format!("Cannot pack {name}: {e}"));
-    add(RIG_FILE, &read(RIG_FILE)?, packed)?;
-    add(&rig.image.file, &read(&rig.image.file)?, stored)?;
+    let mut add = |name: &str, o| {
+        let mut f = std::fs::File::open(dir.join(name)).map_err(|e| format!("Cannot read {name}: {e}"))?;
+        z.start_file(name, o).map_err(|e| format!("Cannot pack {name}: {e}"))?;
+        std::io::copy(&mut f, &mut z).map(drop).map_err(|e| format!("Cannot pack {name}: {e}"))
+    };
+    add(RIG_FILE, packed)?;
+    add(&rig.image.file, stored)?;
     if rig.fill.as_ref().is_some_and(|f| f.image.is_some()) {
-        add(FILL_FILE, &read(FILL_FILE)?, stored)?;
+        add(FILL_FILE, stored)?;
     }
     if rig.engine == Engine::Model {
-        add(crate::model3d::MANIFEST_FILE, &read(crate::model3d::MANIFEST_FILE)?, packed)?;
-        add(crate::model3d::MODEL_FILE, &read(crate::model3d::MODEL_FILE)?, stored)?;
+        add(crate::model3d::MANIFEST_FILE, packed)?;
+        add(crate::model3d::MODEL_FILE, stored)?;
     }
-    Ok(z.finish().map_err(|e| format!("Cannot pack the character: {e}"))?.into_inner())
+    z.finish().map_err(|e| format!("Cannot pack the character: {e}"))
+}
+
+#[cfg(test)]
+pub fn export_bytes(root: &Path, id: &str, acknowledged_rights: bool) -> Result<Vec<u8>, String> {
+    export_to(root, id, acknowledged_rights, std::io::Cursor::new(Vec::new())).map(std::io::Cursor::into_inner)
+}
+
+/// Writes the package to a temporary file next to `path` and renames it over `path` at the end (like
+/// `config::write_atomic`), so a failed export never leaves a half package under the chosen name.
+pub fn export_file(root: &Path, id: &str, acknowledged_rights: bool, path: &Path) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let err = |e: std::io::Error| format!("Cannot write {}: {e}", path.display());
+    let result = (|| {
+        let f = export_to(root, id, acknowledged_rights, std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(err)?))?;
+        f.into_inner().map_err(|e| err(e.into_error()))?.sync_all().map_err(err)?;
+        std::fs::rename(&tmp, path).map_err(err)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// One file of a package, at most `max` bytes however large the archive claims it is.
@@ -892,9 +928,7 @@ pub fn avatar_delete(app: AppHandle, id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn avatar_export(app: AppHandle, id: String, path: String, acknowledged_rights: bool) -> Result<(), String> {
     let root = root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || crate::config::write_atomic(Path::new(&path), &export_bytes(&root, &id, acknowledged_rights)?))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || export_file(&root, &id, acknowledged_rights, Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
 /// Adds the character in the package at `path` (picked in the open dialog) as a new one.
@@ -1446,6 +1480,13 @@ mod tests {
             assert_eq!(export_bytes(&avatars, &r.id, false).unwrap_err(), RIGHTS_NOT_CONFIRMED);
             assert!(export_bytes(&avatars, &r.id, true).is_ok());
         }
+        // Streamed to a file: the same package; a refused export leaves neither the file nor its temporary copy.
+        let out = root.join("out.tbavatar");
+        export_file(&avatars, &free.id, false, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap().len(), pkg.len());
+        let refused = root.join("closed.tbavatar");
+        assert_eq!(export_file(&avatars, &closed.id, false, &refused).unwrap_err(), RIGHTS_NOT_CONFIRMED);
+        assert!(!refused.exists() && !root.join("closed.tbavatar.tmp").exists() && !root.join("out.tbavatar.tmp").exists());
         let file = root.join("free.tbavatar");
         std::fs::write(&file, &pkg).unwrap();
         let back = import_package(&avatars, &file).unwrap();

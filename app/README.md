@@ -217,20 +217,25 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   Packages up to `MAX_PACKAGE_3D_BYTES` (200 MB model + manifest + image + rig + 64 KB) are opened; a 2D rig keeps the
   old limit. `rig.json` stays `version: 1`: older Talkerbox versions ignore `engine` and refuse packages over their
   40 MB limit. `avatar_export` takes `acknowledgedRights`: for a 3D model whose `allowRedistribution` is not `yes` it
-  refuses to export without it, and the UI asks first (Yes/No dialog with author and licence). Without a mask the avatar window shows the whole
+  refuses to export without it, and the UI asks first (Yes/No dialog with author and licence; the avatar window has no
+  export permission). The package is streamed file by file into `<target>.tmp` and renamed at the end, so a 200 MB
+  model is never held in memory and a failed export leaves nothing under the chosen name. Without a mask the avatar window shows the whole
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
 - **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`,
-  `avatar_import_model`) reads the file in Rust by path and checks it before anything is stored: GLB header (`glTF`,
-  version 2, declared length = file length), every chunk inside the file, the JSON chunk first and at most
-  `MAX_JSON_BYTES` (16 MB), `asset.version` 2.x, the `VRMC_vrm` (1.0) or legacy `VRM` (0.x) extension, no
-  `extensionsRequired` entry for Draco, Meshopt or KTX2/Basis (they need a WebAssembly decoder, which the CSP does not
-  allow; WebP is fine), one buffer and no `uri` on buffers or images (only the GLB's own BIN chunk), every buffer view
-  inside the buffer, and the caps `MAX_MODEL_BYTES` 200 MB, `MAX_NODES` 10,000, `MAX_MESHES` 2,000,
-  `MAX_MATERIALS` 1,000, `MAX_TEXTURES` 1,000, `MAX_IMAGES` 1,000, `MAX_EMBEDDED_IMAGE_BYTES` 64 MB per image,
-  `MAX_TRIANGLES` 1,000,000 (index count / 3, strips and fans count - 2) and `MAX_JOINTS` 1,024 per skin. Nothing in
-  the model is decoded or run. The character folder then holds `model.vrm` (the original bytes), `model3d.json`
+  `avatar_import_model`) reads the file in Rust by path (the content decides, never the extension; the size is checked
+  before anything is allocated and the read stops after the limit) and checks it before anything is stored: GLB
+  header (`glTF`, version 2, declared length = file length), every chunk inside the file, the JSON chunk first,
+  `asset.version` 2.x, the `VRMC_vrm` (1.0) or legacy `VRM` (0.x) extension, no Draco, Meshopt or KTX2/Basis
+  extension in `extensionsRequired` or `extensionsUsed` (they need a WebAssembly decoder, which the CSP does not
+  allow; WebP is fine), one buffer and no `uri` on buffers or images (only the GLB's own BIN chunk; no external files,
+  no `data:` URIs), every buffer view inside the buffer, every accessor (offset, stride, element size, sparse indices
+  and values) inside its buffer view, every embedded image a PNG, JPEG or WebP whose header size is checked (so a
+  small file that decodes to a huge texture is refused before the GPU sees it), and the limits below (all
+  arithmetic on lengths is checked; a fuzz test flips random bytes of a model and truncates it at every byte). Nothing
+  in the model is decoded or run. The stored `originalName` is the bare file name without control characters, at
+  most 255 characters. The character folder then holds `model.vrm` (the original bytes), `model3d.json`
   (manifest `version: 1`: `format` (`vrm`; GLB, FBX and MMD are planned as further values), `file`,
   `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
   `meta`) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
@@ -245,13 +250,36 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `Other` leaves them unknown). `avatar_model_info` returns the manifest; the Characters card shows a 3D badge and a
   Licence panel (links as plain text, `open_link` only opens allow-listed hosts) with warnings (no author, no licence,
   credit required, sharing not allowed or not stated). The mask, part and fill editors are not offered for 3D
-  characters.
+  characters. Limits (named constants in `model3d.rs` unless noted; each refusal names the limit):
+
+  | Constant | Value | What |
+  |---|---|---|
+  | `MAX_MODEL_BYTES` | 200 MB | model file (import, `avatar_model`) |
+  | `MAX_JSON_BYTES` | 16 MB | glTF JSON chunk (nesting depth: serde_json's limit of 128) |
+  | `MAX_NODES` / `MAX_MESHES` | 10,000 / 2,000 | nodes, meshes |
+  | `MAX_MATERIALS` / `MAX_TEXTURES` / `MAX_IMAGES` | 1,000 each | materials, textures, images |
+  | `MAX_EMBEDDED_IMAGE_BYTES` | 64 MB | one embedded image as stored |
+  | `rig::MAX_SIDE` | 8192 px | width and height of each embedded image (from its header) |
+  | `MAX_TEXTURE_GPU_BYTES` | 1 GiB | all images together, estimated as w x h x 4 bytes x 4/3 (mipmaps) |
+  | `MAX_ALLOCATED_ACCESSOR_BYTES` | 512 MB | accessors the renderer allocates fresh (no buffer view: zero-filled; sparse: copied) |
+  | `MAX_TRIANGLES` | 1,000,000 | index count / 3 (strips and fans - 2); without indices the position count |
+  | `MAX_JOINTS` | 1,024 | joints of the largest skin |
+  | `MAX_MANIFEST_BYTES` | 256 KB | `model3d.json` |
+  | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
+  | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 64 |
+  | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
+
+  The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
+  on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 770 kB,
   190 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
   renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
   raw `model.vrm` (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
-  `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). `loadVrm` first creates the WebGL renderer
+  `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). Peak memory while a model loads is about
+  three to four times its size, briefly (the Rust buffer until the IPC response is sent, the JS `ArrayBuffer`, the
+  copy of the BIN chunk `GLTFLoader` makes, and the embedded images as blobs); the file buffer is not kept after
+  parsing, so afterwards only the decoded meshes and textures remain. `loadVrm` first creates the WebGL renderer
   (`alpha`, `antialias`, `premultipliedAlpha`, `failIfMajorPerformanceCaveat`) and refuses a software renderer
   (`WEBGL_debug_renderer_info` names SwiftShader, WARP, llvmpipe or the Basic Render Driver), then fetches and parses
   the model with `GLTFLoader` + `VRMLoaderPlugin`; textures are decoded through `TextureLoader` (`<img>`), because
@@ -285,7 +313,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   degrees they swing forward instead (up to 25), so they do not cut into the torso; `elbowL`/`elbowR` bend the lower
   arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the root (share of the figure's
   height). `legL`/`legR` and the knees are not used (no foot IK). Expression presets a model lacks are skipped;
-  `missingExpressionPresets` lists them for the coming 3D editor. Breathing comes from the time. `nudge` (window drag, see
+  the model editor flags them (`missingExpressionPresets`). Breathing comes from the time. `nudge` (window drag, see
   `moveImpulse.ts`) shifts the model root by 1.5 cm per unit of push, up to 10 cm, easing back with a 0.12 s time
   constant and snapping to exactly 0 below 0.01 mm (`BodyShift` in `view3d.ts`), so spring bones lag. Chains with a
   `center` node keep their Verlet tails relative to it and would move along without swinging; `holdCenterChains` moves

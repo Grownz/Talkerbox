@@ -26,10 +26,21 @@ pub const MAX_EMBEDDED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TRIANGLES: u64 = 1_000_000;
 /// Joints of the largest skin (bones that deform one mesh).
 pub const MAX_JOINTS: usize = 1_024;
+/// Embedded images are decoded to RGBA textures on the GPU: each side at most `rig::MAX_SIDE` (8192 px), and all of
+/// them together at most this many GPU bytes, estimated as width x height x 4 bytes x 4/3 for the mipmaps
+/// (1 GiB: twelve 4096 x 4096 or 48 2048 x 2048 textures).
+pub const MAX_TEXTURE_GPU_BYTES: u64 = 1024 * 1024 * 1024;
+/// Accessors the renderer allocates fresh instead of viewing the file's data: those without a buffer view (zero-filled,
+/// `count` elements) and sparse ones (copied). Their decoded bytes together at most this much.
+pub const MAX_ALLOCATED_ACCESSOR_BYTES: u64 = 512 * 1024 * 1024;
 /// Licence texts and names are cut to this many characters, lists to `MAX_LIST` entries.
 const MAX_TEXT_CHARS: usize = 2_000;
 const MAX_LIST: usize = 32;
-/// Compression extensions need a WebAssembly decoder, which the app's content security policy does not allow.
+/// The stored original file name (display only) is cut to this many characters.
+const MAX_ORIGINAL_NAME_CHARS: usize = 255;
+/// Compression extensions need a WebAssembly decoder, which the app's content security policy does not allow. They are
+/// refused when only listed in `extensionsUsed` too: the renderer cannot load Draco without a decoder even then, and
+/// a Meshopt or Basis fallback is rare enough not to be worth a special path.
 const UNSUPPORTED_EXTENSIONS: [(&str, &str); 4] = [
     ("KHR_draco_mesh_compression", "Draco mesh compression"),
     ("EXT_meshopt_compression", "Meshopt compression"),
@@ -289,6 +300,67 @@ fn cap(what: &str, n: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Every accessor reads inside its buffer view (offset, stride and element size in checked arithmetic), sparse ones
+/// too, and what the renderer must allocate fresh stays under `MAX_ALLOCATED_ACCESSOR_BYTES`.
+fn check_accessors(g: &Value, views: &[(usize, usize, u64)]) -> Result<(), String> {
+    let out_of_range = || format!("{DAMAGED} (an accessor is out of range)");
+    let size = |c: Option<u64>| match c {
+        Some(5120 | 5121) => Some(1u64),
+        Some(5122 | 5123) => Some(2),
+        Some(5125 | 5126) => Some(4),
+        _ => None,
+    };
+    // Bytes `count` elements of `elem` bytes need from `offset` in a view of `len` bytes with `stride` (0: packed).
+    let fits = |offset: u64, count: u64, elem: u64, stride: u64, len: usize| -> Option<bool> {
+        if count == 0 {
+            return Some(true);
+        }
+        let end = offset.checked_add((count - 1).checked_mul(stride.max(elem))?)?.checked_add(elem)?;
+        Some(end <= len as u64)
+    };
+    let mut allocated = 0u64;
+    for a in arr(g, "accessors") {
+        let comps = match a.get("type").and_then(Value::as_str) {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4" | "MAT2") => 4,
+            Some("MAT3") => 9,
+            Some("MAT4") => 16,
+            _ => return Err(out_of_range()),
+        };
+        let elem = comps * size(a.get("componentType").and_then(Value::as_u64)).ok_or_else(out_of_range)?;
+        let count = a.get("count").and_then(Value::as_u64).ok_or_else(out_of_range)?;
+        let offset = a.get("byteOffset").map_or(Some(0), Value::as_u64).ok_or_else(out_of_range)?;
+        let bytes = count.checked_mul(elem).ok_or_else(out_of_range)?;
+        match a.get("bufferView") {
+            Some(v) => {
+                let &(_, len, stride) = v.as_u64().and_then(|i| views.get(usize::try_from(i).ok()?)).ok_or_else(out_of_range)?;
+                fits(offset, count, elem, stride, len).filter(|&ok| ok).ok_or_else(out_of_range)?;
+            }
+            None => allocated = allocated.saturating_add(bytes),
+        }
+        if let Some(s) = a.get("sparse") {
+            let n = s.get("count").and_then(Value::as_u64).filter(|&n| n <= count).ok_or_else(out_of_range)?;
+            let part = |key: &str, elem: Option<u64>| -> Option<()> {
+                let p = s.get(key)?;
+                // Sparse indices are unsigned: byte, short or int.
+                let elem = elem.or_else(|| size(p.get("componentType")?.as_u64().filter(|c| matches!(c, 5121 | 5123 | 5125))))?;
+                let &(_, len, _) = views.get(index(p, "bufferView")?)?;
+                fits(p.get("byteOffset").map_or(Some(0), Value::as_u64)?, n, elem, 0, len)?.then_some(())
+            };
+            part("indices", None).and(part("values", Some(elem))).ok_or_else(out_of_range)?;
+            if a.get("bufferView").is_some() {
+                allocated = allocated.saturating_add(bytes);
+            }
+        }
+    }
+    if allocated > MAX_ALLOCATED_ACCESSOR_BYTES {
+        return Err(format!("The model's mesh data would need more than {} MB of memory", MAX_ALLOCATED_ACCESSOR_BYTES / 1024 / 1024));
+    }
+    Ok(())
+}
+
 /// Checks a VRM file and reads its manifest. `original_name` is only stored for display.
 pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String> {
     let (json, bin) = glb_chunks(b)?;
@@ -296,7 +368,7 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
     if !g.get("asset").and_then(|a| a.get("version")).and_then(Value::as_str).is_some_and(|v| v.starts_with("2.")) {
         return Err("Only glTF 2.0 models are supported".into());
     }
-    for e in arr(&g, "extensionsRequired").iter().filter_map(Value::as_str) {
+    for e in arr(&g, "extensionsRequired").iter().chain(arr(&g, "extensionsUsed")).filter_map(Value::as_str) {
         if let Some((_, what)) = UNSUPPORTED_EXTENSIONS.iter().find(|(id, _)| *id == e) {
             return Err(format!("The model uses {what} ({e}), which is not supported yet; export it without compression"));
         }
@@ -327,26 +399,37 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         .map(|v| {
             let off = v.get("byteOffset").map_or(Some(0), Value::as_u64)?;
             let len = v.get("byteLength")?.as_u64()?;
-            (index(v, "buffer") == Some(0) && off.checked_add(len)? <= buf_len).then_some((off as usize, len as usize))
+            let stride = v.get("byteStride").map_or(Some(0), Value::as_u64)?;
+            (index(v, "buffer") == Some(0) && off.checked_add(len)? <= buf_len).then_some((off as usize, len as usize, stride))
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| format!("{DAMAGED} (a buffer view is out of range)"))?;
 
     let images = arr(&g, "images");
     cap("images", images.len(), MAX_IMAGES)?;
-    let mut image_bytes = 0u64;
+    let (mut image_bytes, mut gpu_bytes) = (0u64, 0u64);
     let mut image_views = Vec::with_capacity(images.len());
     for img in images {
         if img.get("uri").is_some() {
             return Err("The model refers to external or inline image files; only self-contained VRM files are supported".into());
         }
-        let view = index(img, "bufferView").and_then(|i| views.get(i)).ok_or_else(|| format!("{DAMAGED} (an image has no data)"))?;
-        if view.1 as u64 > MAX_EMBEDDED_IMAGE_BYTES {
+        let &(off, len, _) = index(img, "bufferView").and_then(|i| views.get(i)).ok_or_else(|| format!("{DAMAGED} (an image has no data)"))?;
+        if len as u64 > MAX_EMBEDDED_IMAGE_BYTES {
             return Err(format!("An image in the model is larger than {} MB", MAX_EMBEDDED_IMAGE_BYTES / 1024 / 1024));
         }
-        image_bytes += view.1 as u64;
-        image_views.push(*view);
+        // The size from the image header, so a small file that decodes to a huge texture is caught before the GPU sees it.
+        let (_, w, h) = crate::rig::sniff_image(&bin[off..off + len]).map_err(|e| format!("An image in the model cannot be used: {e}"))?;
+        gpu_bytes += u64::from(w) * u64::from(h) * 16 / 3;
+        if gpu_bytes > MAX_TEXTURE_GPU_BYTES {
+            return Err(format!(
+                "The model's textures would need more than {} MB of graphics memory; use smaller textures (2048 x 2048 is plenty for an avatar)",
+                MAX_TEXTURE_GPU_BYTES / 1024 / 1024
+            ));
+        }
+        image_bytes += len as u64;
+        image_views.push((off, len));
     }
+    check_accessors(&g, &views)?;
 
     let accessor_count = |i: Option<usize>| i.and_then(|i| arr(&g, "accessors").get(i)).and_then(|a| a.get("count")?.as_u64());
     let mut triangles = 0u64;
@@ -391,7 +474,7 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         version: MANIFEST_VERSION,
         format: Format::Vrm,
         file: MODEL_FILE.into(),
-        original_name: text(&Value::from(original_name)).unwrap_or_else(|| MODEL_FILE.into()),
+        original_name: clean_original_name(original_name),
         bytes: b.len() as u64,
         spec_version,
         stats,
@@ -405,6 +488,13 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
 fn text(v: &Value) -> Option<String> {
     let s = v.as_str()?.trim();
     (!s.is_empty()).then(|| s.chars().take(MAX_TEXT_CHARS).collect())
+}
+
+/// The file name only (no folders), without control characters, trimmed and cut to `MAX_ORIGINAL_NAME_CHARS`.
+fn clean_original_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let s: String = base.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(MAX_ORIGINAL_NAME_CHARS).collect();
+    if s.is_empty() { MODEL_FILE.into() } else { s }
 }
 
 fn field(m: &Value, key: &str) -> Option<String> {
@@ -694,7 +784,13 @@ pub(crate) mod tests {
         assert!(err(&|g| g["meshes"] = json!(vec![json!({ "primitives": [] }); MAX_MESHES + 1])).contains("meshes"));
         assert!(err(&|g| g["skins"] = json!([{ "joints": vec![0; MAX_JOINTS + 1] }])).contains("joints"));
         assert!(err(&|g| g["images"] = json!(vec![json!({ "bufferView": 1 }); MAX_IMAGES + 1])).contains("images"));
-        let tris = |n: u64| move |g: &mut Value| g["accessors"][0]["count"] = json!(n * 3);
+        // Triangles from the positions of a primitive without indices (an accessor without data: zero-filled).
+        let tris = |n: u64| {
+            move |g: &mut Value| {
+                g["meshes"][0]["primitives"][0].as_object_mut().unwrap().remove("indices");
+                g["accessors"][1]["count"] = json!(n * 3);
+            }
+        };
         assert!(err(&tris(MAX_TRIANGLES + 1)).contains("triangles"));
         assert!(parse(&edit(&base, tris(MAX_TRIANGLES)), "x.vrm").is_ok());
         // Strips count n - 2, points none, and a primitive without indices counts its positions.
@@ -712,6 +808,188 @@ pub(crate) mod tests {
         g["buffers"][0]["byteLength"] = json!(big);
         g["bufferViews"][1] = json!({ "buffer": 0, "byteLength": big });
         assert!(parse(&glb(&g, &vec![0; big]), "x.vrm").unwrap_err().contains("image"));
+    }
+
+    /// `vrm1` with `images` (encoded files) as its images, the first one as the thumbnail.
+    fn with_images(images: &[Vec<u8>]) -> Vec<u8> {
+        let base = vrm1(json!({}));
+        let mut g: Value = serde_json::from_slice(glb_chunks(&base).unwrap().0).unwrap();
+        let mut bin = vec![0u8; 64];
+        let mut views = vec![json!({ "buffer": 0, "byteLength": 6 })];
+        let mut list = Vec::new();
+        for img in images {
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": img.len() }));
+            list.push(json!({ "bufferView": views.len() - 1, "mimeType": "image/png" }));
+            bin.extend(img);
+        }
+        g["buffers"][0]["byteLength"] = json!(bin.len());
+        g["bufferViews"] = json!(views);
+        g["images"] = json!(list);
+        glb(&g, &bin)
+    }
+
+    #[test]
+    fn texture_sizes_are_capped_by_their_headers() {
+        let gpu = |w: u64, h: u64| w * h * 16 / 3;
+        assert!(parse(&with_images(&[png(2048, 2048), png(4096, 4096)]), "x.vrm").is_ok());
+        // One side over 8192 px, or a file that is no image at all.
+        assert!(parse(&with_images(&[png(8193, 16)]), "x.vrm").unwrap_err().contains("8192"));
+        assert!(parse(&with_images(&[b"GIF89a....".to_vec()]), "x.vrm").unwrap_err().contains("cannot be used"));
+        // All images together: just under and just over the graphics memory estimate.
+        let n = MAX_TEXTURE_GPU_BYTES / gpu(4096, 4096);
+        assert!(parse(&with_images(&vec![png(4096, 4096); n as usize]), "x.vrm").is_ok());
+        assert!(parse(&with_images(&vec![png(4096, 4096); n as usize + 1]), "x.vrm").unwrap_err().contains("graphics memory"));
+        assert!(parse(&with_images(&vec![png(8192, 8192); 4]), "x.vrm").unwrap_err().contains("graphics memory"));
+    }
+
+    #[test]
+    fn accessors_stay_inside_their_data() {
+        let base = vrm1(json!({}));
+        let err = |f: &dyn Fn(&mut Value)| parse(&edit(&base, f), "x.vrm").err().unwrap_or_default();
+        // Accessor 0: three u16 indices in buffer view 0 (6 bytes).
+        assert!(err(&|g| g["accessors"][0]["count"] = json!(4)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["byteOffset"] = json!(2)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["byteOffset"] = json!(u64::MAX)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["componentType"] = json!(5125)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["componentType"] = json!(1)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["type"] = json!("VEC9")).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["bufferView"] = json!(9)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0].as_object_mut().unwrap().remove("count").map_or((), drop)).contains("accessor"));
+        // A stride spreads the elements: 3 elements with stride 4 need 4 + 4 + 2 = 10 bytes.
+        assert!(err(&|g| g["bufferViews"][0]["byteStride"] = json!(4)).contains("accessor"));
+        assert!(parse(&edit(&base, |g| g["bufferViews"][0]["byteStride"] = json!(2)), "x.vrm").is_ok());
+        // Accessors without data are zero-filled by the renderer: their total size is capped.
+        let zero = MAX_ALLOCATED_ACCESSOR_BYTES / 16 + 1;
+        assert!(err(&|g| g["accessors"][1] = json!({ "componentType": 5126, "type": "VEC4", "count": zero })).contains("memory"));
+        assert!(err(&|g| g["accessors"][1] = json!({ "componentType": 5126, "type": "MAT4", "count": u64::MAX })).contains("accessor"));
+        // Sparse: indices and values must lie inside their views, and there are never more than `count` of them.
+        let sparse = |count: u64, view: u64| json!({ "count": count, "indices": { "bufferView": view, "componentType": 5121 }, "values": { "bufferView": view } });
+        let ok = edit(&base, |g| g["accessors"][1]["sparse"] = sparse(1, 0));
+        assert!(parse(&ok, "x.vrm").unwrap_err().contains("accessor"), "12-byte VEC3 value in a 6-byte view");
+        assert!(parse(&edit(&base, |g| g["accessors"][0]["sparse"] = sparse(2, 0)), "x.vrm").is_ok());
+        assert!(err(&|g| g["accessors"][0]["sparse"] = sparse(4, 0)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["sparse"] = sparse(1, 7)).contains("accessor"));
+        assert!(err(&|g| g["accessors"][0]["sparse"] = json!({ "count": 1, "indices": { "bufferView": 0, "componentType": 5126 }, "values": { "bufferView": 0 } })).contains("accessor"));
+    }
+
+    #[test]
+    fn compression_is_refused_even_if_only_used() {
+        let base = vrm1(json!({}));
+        for e in ["KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_texture_basisu"] {
+            assert!(parse(&edit(&base, |g| g["extensionsUsed"] = json!(["VRMC_vrm", e])), "x.vrm").unwrap_err().contains("not supported"), "{e}");
+        }
+    }
+
+    #[test]
+    fn original_name_is_a_plain_file_name() {
+        let base = vrm1(json!({}));
+        let name = |n: &str| parse(&base, n).unwrap().manifest.original_name;
+        assert_eq!(name("C:\\Users\\x\\Downloads\\Tiny.vrm"), "Tiny.vrm");
+        assert_eq!(name("../a/b.vrm"), "b.vrm");
+        assert_eq!(name(" bad\u{0}\u{1b}[31m\nname.vrm "), "bad[31mname.vrm");
+        assert_eq!(name("\u{7}"), MODEL_FILE);
+        assert_eq!(name(""), MODEL_FILE);
+        assert_eq!(name(&"ü".repeat(1000)).chars().count(), MAX_ORIGINAL_NAME_CHARS);
+    }
+
+    /// A VRM 0.x model as UniVRM writes it: meta, humanoid bones and blend shape groups, no VRMC extensions.
+    #[test]
+    fn reads_a_vrm_0_model() {
+        let b = edit(&vrm1(json!({})), |g| {
+            g["extensionsUsed"] = json!(["VRM", "KHR_materials_unlit"]);
+            g["extensions"] = json!({ "VRM": {
+                "exporterVersion": "UniVRM-0.99.0", "specVersion": "0.0",
+                "meta": { "title": "Zero", "version": "0.1", "author": "Cat", "contactInformation": "cat@example.com", "reference": "",
+                    "texture": 0, "allowedUserName": "Everyone", "violentUssageName": "Disallow", "sexualUssageName": "Disallow",
+                    "commercialUssageName": "Disallow", "otherPermissionUrl": "", "licenseName": "CC_BY", "otherLicenseUrl": "" },
+                "humanoid": { "humanBones": [{ "bone": "hips", "node": 1, "useDefaultValues": true }] },
+                "blendShapeMaster": { "blendShapeGroups": [{ "name": "A", "presetName": "a", "binds": [], "materialValues": [] }] },
+                "secondaryAnimation": { "boneGroups": [{ "bones": [1] }], "colliderGroups": [] }
+            } });
+        });
+        let p = parse(&b, "zero.vrm").unwrap();
+        let m = &p.manifest;
+        assert_eq!((m.spec_version.as_str(), m.stats.spring_chains, m.thumbnail), ("0.x", Some(1), true));
+        assert_eq!((m.meta.name.as_deref(), m.meta.version.as_deref(), m.meta.authors.as_slice()), (Some("Zero"), Some("0.1"), &["Cat".to_string()][..]));
+        // Empty strings are absent, not empty texts.
+        assert_eq!((m.meta.references.len(), m.meta.other_permission_url.as_deref(), m.meta.other_license_url.as_deref()), (0, None, None));
+        assert_eq!((m.meta.avatar_permission.as_str(), m.meta.commercial_usage.as_str()), ("everyone", "personalNonProfit"));
+        assert_eq!((m.meta.allow_redistribution, m.meta.modification.as_str(), m.meta.credit_notation.as_str()), (Allow::Yes, "allowModificationRedistribution", "required"));
+        assert_eq!((m.meta.license_name.as_deref(), m.meta.allow_excessively_sexual_usage), (Some("CC_BY"), Allow::No));
+    }
+
+    #[test]
+    fn random_damage_never_panics() {
+        // Deterministic xorshift, so a failure can be replayed.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = vrm1(json!({}));
+        for _ in 0..20_000 {
+            let mut b = base.clone();
+            for _ in 0..1 + next() % 4 {
+                let i = (next() % b.len() as u64) as usize;
+                b[i] = next() as u8;
+            }
+            let _ = parse(&b, "x.vrm");
+        }
+        // Damage to the header and chunk table only (the first 20 bytes and the BIN chunk header) with lengths kept.
+        let bin_header = 20 + u32_at(&base, 12).unwrap();
+        for i in (0..20).chain(bin_header..bin_header + 8) {
+            for v in [0u8, 1, 0x7F, 0x80, 0xFF] {
+                let mut b = base.clone();
+                b[i] = v;
+                let _ = parse(&b, "x.vrm");
+            }
+        }
+    }
+
+    #[test]
+    fn look3d_limits_match_the_ui() {
+        let ts = include_str!("../../src/lib/look3d.ts");
+        let block = |start: &str| ts.split(start).nth(1).unwrap().split("\n}").next().unwrap().to_string();
+        let num = |s: &str| s.trim().trim_end_matches(',').parse::<f64>().unwrap();
+        let limits = block("export const LIMITS = {");
+        let limit = |k: &str| {
+            let l = limits.lines().find(|l| l.trim().starts_with(&format!("{k}:"))).unwrap_or_else(|| panic!("{k} in LIMITS"));
+            let (lo, hi) = l.split_once('[').unwrap().1.split_once(']').unwrap().0.split_once(',').unwrap();
+            [num(lo), num(hi)]
+        };
+        let rust = [
+            ("lightAzimuth", LIGHT_AZIMUTH),
+            ("lightElevation", LIGHT_ELEVATION),
+            ("lightIntensity", LIGHT_PCT),
+            ("ambient", LIGHT_PCT),
+            ("shadowStrength", SHADOW_PCT),
+            ("zoom", ZOOM_PCT),
+            ("pan", PAN_PCT),
+            ("colliderRadius", COLLIDER_PCT),
+        ];
+        for (k, r) in rust {
+            assert_eq!(limit(k), r, "{k}");
+        }
+        assert_eq!(limits.lines().filter(|l| l.contains(": [")).count(), rust.len(), "every limit of the UI is checked");
+        // Defaults: the numbers and flags of defaultLook3d against Look3d::default().
+        let defaults = block("export const defaultLook3d = (): Look3d => ({");
+        let d = serde_json::to_value(Look3d::default()).unwrap();
+        for l in defaults.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("map")) {
+            let (k, v) = l.split_once(':').unwrap();
+            let v = v.trim().trim_end_matches(',');
+            let ts_value: Value = serde_json::from_str(&v.replace('\'', "\"")).unwrap();
+            let rust_value = &d[k];
+            assert!(ts_value == *rust_value || ts_value.as_f64().is_some_and(|t| Some(t) == rust_value.as_f64()), "{k}: {ts_value} vs {rust_value}");
+        }
+        assert!(ts.contains(&format!("export const MAX_EXPRESSION_CHARS = {MAX_EXPRESSION_CHARS}\n")));
+        assert!(ts.contains(&format!("export const LIGHT_PRESETS: readonly LightPreset[] = {}", serde_json::to_string(&LIGHT_PRESETS).unwrap().replace('"', "'").replace(',', ", "))));
+        assert!(ts.contains(&format!("export const FRAMINGS: readonly Framing[] = {}", serde_json::to_string(&FRAMINGS).unwrap().replace('"', "'").replace(',', ", "))));
+        // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
     }
 
     #[test]
