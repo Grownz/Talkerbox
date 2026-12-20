@@ -63,6 +63,18 @@ test('Blender Rigify deform bones (DEF-, .L/.R, numbered segments)', () => {
   assert.deepEqual([r.leftShoulder, r.leftUpperLeg, r.leftLowerLeg, r.leftFoot], ['DEF-shoulder.L', 'DEF-thigh.L', 'DEF-shin.L', 'DEF-foot.L'])
 })
 
+test('FBX skeletons: 3ds Max Biped (Bip01, Bip001) and Maya HumanIK (Character1_)', () => {
+  const LIMBS = ['hips', 'spine', 'chest', 'neck', 'head', 'leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand', 'leftUpperLeg', 'leftLowerLeg', 'leftFoot'] as const
+  for (const p of ['Bip01 ', 'Bip001 ', 'bip001_']) {
+    const names = ['Pelvis', 'Spine', 'Spine1', 'Neck', 'Head', 'L Clavicle', 'L UpperArm', 'L Forearm', 'L Hand', 'R UpperArm', 'R Forearm', 'R Hand', 'L Thigh', 'L Calf', 'L Foot', 'L Finger0'].map((n) => p + n)
+    assert.deepEqual(resolved([p.trim(), ...names], LIMBS), names.slice(0, 15), p)
+  }
+  for (const p of ['Character1_', 'Character_', 'ns:Character2_']) {
+    const names = ['Hips', 'Spine', 'Spine1', 'Neck', 'Head', 'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftHandIndex1'].map((n) => p + n)
+    assert.deepEqual(resolved([p + 'Reference', ...names], LIMBS), names.slice(0, 15), p)
+  }
+})
+
 test('generic Left/Right and L/R prefixes and suffixes, any case and separator', () => {
   for (const [l, r] of [
     ['Left_UpperArm', 'Right_UpperArm'],

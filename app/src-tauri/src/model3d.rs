@@ -57,18 +57,20 @@ pub const PLACEHOLDER_PNG: [u8; 68] = [
     0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-/// Model file format: VRM, a plain rigged glTF model (`glb`), or an MMD model (`pmx`), which is converted into a plain
-/// glTF model at import (pmx.rs) and told by the `pmx::MARKER` in its `asset.extras`. FBX is planned as a further value.
+/// Model file format: VRM, a plain rigged glTF model (`glb`), an MMD model (`pmx`) or an FBX model (`fbx`); the last two
+/// are converted into a plain glTF model at import (pmx.rs, fbx.rs) and told by `pmx::MARKER` or `fbx::MARKER` in its
+/// `asset.extras`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     Vrm,
     Glb,
     Pmx,
+    Fbx,
 }
 
 /// Every model file name a character folder or package can hold (`Format::file`).
-pub const MODEL_FILES: [&str; 3] = ["model.vrm", "model.glb", "mmd.glb"];
+pub const MODEL_FILES: [&str; 4] = ["model.vrm", "model.glb", "mmd.glb", "fbx.glb"];
 
 impl Format {
     /// The model file in the character folder.
@@ -77,6 +79,7 @@ impl Format {
             Format::Vrm => MODEL_FILES[0],
             Format::Glb => MODEL_FILES[1],
             Format::Pmx => MODEL_FILES[2],
+            Format::Fbx => MODEL_FILES[3],
         }
     }
 }
@@ -118,10 +121,11 @@ pub struct Meta {
     /// VRM 0.x only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_permission_url: Option<String>,
-    /// Plain glTF only: the tool that wrote the file (`asset.generator`).
+    /// Plain glTF: the tool that wrote the file (`asset.generator`); FBX: the application and exporter that wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator: Option<String>,
-    /// MMD only: the model's comment (Japanese, then English), where MMD models state their terms of use as free text.
+    /// MMD: the model's comment (Japanese, then English), where MMD models state their terms of use as free text; FBX:
+    /// the comment of its scene information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
     /// `onlyAuthor`, `onlySeparatelyLicensedPerson`, `everyone` or `unknown`.
@@ -169,20 +173,23 @@ pub struct Manifest {
     /// File name the model was imported from (display only).
     pub original_name: String,
     pub bytes: u64,
-    /// `1.0` (VRMC_vrm) or `0.x` (legacy VRM extension); a plain glTF model: its `asset.version` (`2.0`).
+    /// `1.0` (VRMC_vrm) or `0.x` (legacy VRM extension); a plain glTF model: its `asset.version` (`2.0`); MMD: the PMX
+    /// version (`2.0`, `2.1`); FBX: the FBX version (`7.1` to `7.7`).
     pub spec_version: String,
     pub stats: Stats,
     /// The character image is the model's own thumbnail (else a placeholder).
     pub thumbnail: bool,
     pub meta: Meta,
-    /// MMD only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
+    /// MMD and FBX only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_textures: Vec<String>,
 }
 
 /// Animation targets a model expression can be chosen for (`TARGETS` in src/lib/look3d.ts).
 pub const LOOK_TARGETS: [&str; 11] = ["aa", "ih", "ee", "oh", "ou", "blink", "happy", "sad", "angry", "surprised", "lookUp"];
-/// Longest stored expression name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
+/// Bones a joint can be chosen for in "Edit model" (`BONE_TARGETS` in src/lib/look3d.ts).
+pub const BONE_TARGETS: [&str; 11] = ["hips", "spine", "chest", "neck", "head", "leftUpperArm", "leftLowerArm", "leftHand", "rightUpperArm", "rightLowerArm", "rightHand"];
+/// Longest stored expression or joint name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
 pub const MAX_EXPRESSION_CHARS: usize = 64;
 const LIGHT_PRESETS: [&str; 4] = ["neutral", "warm", "cool", "dim"];
 const FRAMINGS: [&str; 3] = ["auto", "bust", "full"];
@@ -203,6 +210,8 @@ pub const COLLIDER_PCT: [f64; 2] = [100.0, 125.0];
 pub struct Look3d {
     /// Target (`LOOK_TARGETS`) -> expression name of the model; "" = none; a missing target is detected by the UI.
     pub map: std::collections::BTreeMap<String, String>,
+    /// Bone (`BONE_TARGETS`) -> joint of the model (node name or `#<n>`); a missing bone is found by the UI.
+    pub bones: std::collections::BTreeMap<String, String>,
     /// `neutral`, `warm`, `cool` or `dim`.
     pub light: String,
     pub light_azimuth: f64,
@@ -223,6 +232,7 @@ impl Default for Look3d {
     fn default() -> Self {
         Self {
             map: Default::default(),
+            bones: Default::default(),
             light: "neutral".into(),
             light_azimuth: 27.0,
             light_elevation: 34.0,
@@ -240,8 +250,8 @@ impl Default for Look3d {
 }
 
 impl Look3d {
-    /// Numbers into their ranges, unknown presets and framings to the default, and only known targets with short
-    /// names without control characters.
+    /// Numbers into their ranges, unknown presets and framings to the default, and only known targets and bones with
+    /// short names without control characters (bones: not empty).
     pub fn clamp(&mut self) {
         let d = Look3d::default();
         let fit = |v: &mut f64, [lo, hi]: [f64; 2]| *v = v.clamp(lo, hi);
@@ -259,7 +269,9 @@ impl Look3d {
         if !FRAMINGS.contains(&self.framing.as_str()) {
             self.framing = d.framing;
         }
-        self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && v.chars().count() <= MAX_EXPRESSION_CHARS && !v.chars().any(char::is_control));
+        let name = |v: &str| v.chars().count() <= MAX_EXPRESSION_CHARS && !v.chars().any(char::is_control);
+        self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && name(v));
+        self.bones.retain(|k, v| BONE_TARGETS.contains(&k.as_str()) && !v.is_empty() && name(v));
     }
 }
 
@@ -278,7 +290,7 @@ fn u32_at(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// The JSON chunk and the first BIN chunk of a GLB file, with every length checked against the file.
-fn glb_chunks(b: &[u8]) -> Result<(&[u8], &[u8]), String> {
+pub(crate) fn glb_chunks(b: &[u8]) -> Result<(&[u8], &[u8]), String> {
     if b.len() as u64 > MAX_MODEL_BYTES {
         return Err(format!("The model is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
     }
@@ -480,6 +492,10 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
     } else if let Some(p) = g["asset"].get("extras").and_then(|e| e.get(crate::pmx::MARKER)).filter(|p| p.is_object()) {
         let version = p.get("version").and_then(Value::as_str).filter(|v| ["2.0", "2.1"].contains(v)).unwrap_or("2.0");
         (Format::Pmx, version.to_string(), meta_pmx(p), None)
+    } else if let Some(p) = g["asset"].get("extras").and_then(|e| e.get(crate::fbx::MARKER)).filter(|p| p.is_object()) {
+        let version = p.get("version").and_then(Value::as_str).filter(|v| v.len() == 3 && v.starts_with("7.") && ("1"..="7").contains(&&v[2..])).unwrap_or("7.4");
+        let meta = Meta { authors: field(p, "author").into_iter().collect(), generator: field(p, "generator"), ..meta_pmx(p) };
+        (Format::Fbx, version.to_string(), meta, None)
     } else {
         // shortcut: a plain glTF model has no thumbnail (the placeholder is shown); render one if the list needs it.
         let version = g["asset"]["version"].as_str().unwrap_or("2.0").chars().take(16).collect();
@@ -601,7 +617,10 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         thumbnail: thumbnail.is_some(),
         meta,
         missing_textures: match format {
-            Format::Pmx => list(&g["asset"]["extras"][crate::pmx::MARKER], "missingTextures").into_iter().map(|t| t.chars().filter(|c| !c.is_control()).collect()).collect(),
+            Format::Pmx | Format::Fbx => {
+                let marker = if format == Format::Pmx { crate::pmx::MARKER } else { crate::fbx::MARKER };
+                list(&g["asset"]["extras"][marker], "missingTextures").into_iter().map(|t| t.chars().filter(|c| !c.is_control()).collect()).collect()
+            }
             _ => Vec::new(),
         },
     };
@@ -785,8 +804,9 @@ fn meta_glb(g: &Value) -> Meta {
     m
 }
 
-/// An MMD model's names and comments from the converter's marker (pmx.rs). MMD models state their terms of use only as
-/// free text in the comment, so every permission stays unknown and exporting always asks.
+/// An MMD model's names and comments from the converter's marker (pmx.rs), also used for an FBX model's title and
+/// comment (fbx.rs). Both state their terms of use at most as free text, so every permission stays unknown and
+/// exporting always asks.
 fn meta_pmx(p: &Value) -> Meta {
     // One line without control characters; the comment keeps its line breaks and tabs.
     let line = |k: &str| field(p, k).map(|s| s.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|s| !s.trim().is_empty());
@@ -1290,7 +1310,7 @@ pub(crate) mod tests {
         // Defaults: the numbers and flags of defaultLook3d against Look3d::default().
         let defaults = block("export const defaultLook3d = (): Look3d => ({");
         let d = serde_json::to_value(Look3d::default()).unwrap();
-        for l in defaults.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("map")) {
+        for l in defaults.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("map") && !l.starts_with("bones")) {
             let (k, v) = l.split_once(':').unwrap();
             let v = v.trim().trim_end_matches(',');
             let ts_value: Value = serde_json::from_str(&v.replace('\'', "\"")).unwrap();
@@ -1300,6 +1320,7 @@ pub(crate) mod tests {
         assert!(ts.contains(&format!("export const MAX_EXPRESSION_CHARS = {MAX_EXPRESSION_CHARS}\n")));
         assert!(ts.contains(&format!("export const LIGHT_PRESETS: readonly LightPreset[] = {}", serde_json::to_string(&LIGHT_PRESETS).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const FRAMINGS: readonly Framing[] = {}", serde_json::to_string(&FRAMINGS).unwrap().replace('"', "'").replace(',', ", "))));
+        assert!(ts.contains(&format!("export const BONE_TARGETS = {} as const", serde_json::to_string(&BONE_TARGETS).unwrap().replace('"', "'").replace(',', ", "))));
         // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
     }
 
@@ -1363,7 +1384,8 @@ pub(crate) mod tests {
         let mut l: Look3d = serde_json::from_value(json!({
             "lightAzimuth": 999, "lightElevation": -90, "lightIntensity": 500, "ambient": -1, "shadowStrength": 101,
             "zoom": 10, "pan": 80, "colliderRadius": 300, "light": "sunset", "framing": "wide",
-            "map": { "aa": "A", "happy": "", "nose": "x", "blink": "x".repeat(MAX_EXPRESSION_CHARS + 1), "sad": "bad\nname" }
+            "map": { "aa": "A", "happy": "", "nose": "x", "blink": "x".repeat(MAX_EXPRESSION_CHARS + 1), "sad": "bad\nname" },
+            "bones": { "head": "bone_5", "leftHand": "#12", "tail": "bone_1", "neck": "", "hips": "x".repeat(MAX_EXPRESSION_CHARS + 1), "chest": "a\tb" }
         }))
         .unwrap();
         l.clamp();
@@ -1372,6 +1394,8 @@ pub(crate) mod tests {
         assert_eq!((l.light.as_str(), l.framing.as_str()), ("neutral", "auto"));
         let map: Vec<(&str, &str)> = l.map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(map, [("aa", "A"), ("happy", "")], "unknown targets, long names and control characters are dropped");
+        let bones: Vec<(&str, &str)> = l.bones.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(bones, [("head", "bone_5"), ("leftHand", "#12")], "unknown bones, empty, long and control-character joints are dropped");
         // Values in range stay as they are; the collider never goes below the model's own size.
         let mut ok = Look3d { collider_radius: 50.0, ..Look3d::default() };
         ok.clamp();

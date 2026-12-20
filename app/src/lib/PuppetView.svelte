@@ -97,8 +97,9 @@
           if (is3d) {
             // A separate chunk (three.js, three-vrm), loaded only now.
             const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-            const v = await loadVrm(() => api.avatarModel(id))
-            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name, normLook3d(rig.look3d))
+            const look = normLook3d(rig.look3d)
+            const v = await loadVrm(() => api.avatarModel(id), look.bones)
+            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name, look)
             else release(v.renderer, v.scene)
           } else {
             url = URL.createObjectURL(await api.avatarImage(rig))

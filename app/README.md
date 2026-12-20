@@ -223,7 +223,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
-- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`, `.glb`, `.pmx` or `.zip`,
+- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`, `.glb`, `.fbx`, `.pmx` or `.zip`,
   `avatar_import_model`) reads the file in Rust by path (the content decides, never the extension; the size is checked
   before anything is allocated and the read stops after the limit) and checks it before anything is stored: GLB
   header (`glTF`, version 2, declared length = file length), every chunk inside the file, the JSON chunk first,
@@ -239,10 +239,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   arithmetic on lengths is checked; a fuzz test flips random bytes of a model and truncates it at every byte). Nothing
   in the model is decoded or run. The stored `originalName` is the bare file name without control characters, at
   most 255 characters. The character folder then holds `model.vrm` or `model.glb` (the original bytes), `model3d.json`
-  (manifest `version: 1`: `format` (`vrm`, `glb` or `pmx`; FBX is planned as a further value), `file` (must be
+  (manifest `version: 1`: `format` (`vrm`, `glb`, `pmx` or `fbx`), `file` (must be
   the name of its format, else the manifest is refused), `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`; `glb`:
-  the glTF version; `pmx`: `2.0`/`2.1`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
-  `meta`, and for MMD `missingTextures`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
+  the glTF version; `pmx`: `2.0`/`2.1`; `fbx`: `7.1` … `7.7`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
+  `meta`, and for MMD and FBX `missingTextures`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
   the image checks) or a 1 x 1 placeholder PNG. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
   2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
   texts (`name`, `version`, `authors`, `copyrightInformation`, `contactInformation`, `references`, `licenseUrl`,
@@ -277,6 +277,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `pmx::MAX_TEXT_BYTES` | 256 KB | one PMX text field |
   | `pmx::MAX_ZIP_ENTRIES` | 2,000 | entries of an MMD `.zip` (the zip and all bytes read from it: `MAX_MODEL_BYTES`) |
   | `pmx::MAX_DECODE_BYTES` | 256 MB | decoder memory for one BMP/TGA/TIFF/GIF texture (`image` crate limits; sides at most `rig::MAX_SIDE`) |
+  | `fbx::MIN_VERSION` / `MAX_VERSION` | 7100 / 7700 | binary FBX versions (7.1 to 7.7) |
+  | `fbx::MAX_NODES` / `MAX_PROPERTIES` / `MAX_DEPTH` | 2,000,000 / 16,000,000 / 32 | FBX records, values in all records, nesting |
+  | `fbx::MAX_ARRAY_ELEMENTS` / `MAX_DECODED_ARRAY_BYTES` | 32 Mi / 512 MB | values of one FBX array; all arrays once unpacked |
+  | `fbx::MAX_EMBEDDED_TEXTURES` | 256 | images embedded in an FBX file (each at most 64 MB) |
 
   **Plain glTF models (`glb`)** must have a skin whose joints are nodes and a mesh node using a skin ("The model has
   no skeleton (skin); only rigged models can be used"); every other check and limit is the same as for VRM. They have
@@ -319,16 +323,67 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   recognises it, so the format survives a `.tbavatar` round trip. `meta.name` is the model name, `meta.comment` the
   Japanese and English comments (MMD terms of use are free text), every permission `unknown`, so exporting always
   asks; `missingTextures` (path and reason) is shown in the Licence panel and as a warning in Edit model.
+  **Bones from the skeleton's shape** (`src/lib/humanoidShape.ts`): when the names do not give the essential bones
+  (head, upper arms, forearms), `glbVrm` passes every joint's parent and rest-pose world position to `shapeHumanoid`
+  and takes its result if it finds more of them. For each joint with at least three children and each of the six axis
+  directions as up, it tries to read a figure (all thresholds are shares of the skeleton's height along that axis): the
+  child rising highest is the spine, followed upward through the most central child (ears and hair branch sideways),
+  rising at least 0.2 of the height and at least 0.7 vertical (a quadruped's spine is not); two other children reach at
+  least 0.3 down, to within 0.1 of the lowest joint, on opposite sides (legs); the arms are, per side, the branch of the
+  upper spine (below the top joint) reaching furthest sideways, at least 0.08 sideways and 0.2 long (tails reach less
+  far). Spine, chest and upper chest are the spine joints up to the arm branch; neck and head are above it (a leaf on
+  top of three or more joints is an end bone). Each arm is followed through its most lateral child; the hand is where
+  the fingers fork (else the end), a first segment under 0.3 of the arm is a clavicle, the elbow is halfway along. Legs
+  follow their lowest child; the foot is the first joint within 0.15 of the leg's height above its lowest point, the
+  knee halfway. Left is +x (facing +z); the reading with the most confidence (per bone 0.4 to 0.9 by how clear its rule
+  was) wins; none: no bones (fewer than `MIN_JOINTS` 7 joints, no fit). The editor shows the guess and its confidence
+  (tooltip). `fbxConvert.placement` uses the same guess to stand up an FBX figure whose bone names say nothing.
   The renderer treats it as a `glb`: `resolveHumanoid` knows the standard Japanese bone names (センター as hips,
   上半身/上半身2, 首, 頭, 左右 肩/腕/ひじ/手首/足/ひざ/足首) and the English ones (`center`, `upper body`, `arm_L`,
   `elbow_L`, `wrist_L`, `leg_L`, `knee_L`, `ankle_L`), and `autoMap` the standard morph names (あ い う え お, まばたき,
   笑い, 悲しい/困る, 怒り, びっくり/驚き). `tests/fixtures/mmd-figure.glb` is the converted test figure, written and kept
   current by `pmx::tests::ts_fixture_is_current` (`TALKERBOX_WRITE_FIXTURES=1`) and loaded by `tests/humanoidMap.test.ts`.
+
+  **FBX models (`fbx`, `src-tauri/src/fbx.rs`, `src/lib/fbxConvert.ts`)**: binary FBX 7.1 to 7.7 only. A self-written
+  converter could only be checked against a self-written test file, so the scene graph (pre/post rotations, pivots,
+  skin clusters, blend shapes) is left to three.js's FBXLoader, and Rust keeps everything that touches the disk and
+  the limits. `model_source` recognises FBX by content (the binary magic; `; FBX` ASCII files are refused) and calls
+  `fbx::prepare`: the node tree is walked once with checked reads (records must tile their parent exactly, null records
+  close lists, at most `MAX_DEPTH` 32 levels, `MAX_NODES` 2,000,000 nodes, `MAX_PROPERTIES` 16,000,000 values,
+  `MAX_EMBEDDED_TEXTURES` 256 embedded images of at most 64 MB, `MAX_ARRAY_ELEMENTS` 32 Mi values per array,
+  stored arrays exactly `count * size` bytes, zlib arrays inflated with a cap of one byte more than declared and
+  required to match it, `MAX_DECODED_ARRAY_BYTES` 512 MB unpacked in all; the file must end with the closing record
+  and a footer FBXLoader stops at, so FBXLoader never reads bytes Rust did not check). It requires a `Skin` deformer,
+  finds the base colour and normal textures of the materials (`DiffuseColor`/`NormalMap` links; a layered texture
+  uses its first texture), takes embedded `Video` content or the file by its relative path, then by its bare name
+  (folder: `pmx::folder_fetch`, zip: `pmx::Zipped`, the same path rules as MMD) and converts them like MMD textures
+  (`pmx::use_texture`, shared GPU budget). `avatar_import_model` then returns `{ fbx: name }` and keeps the prepared
+  import (one at a time); `avatar_fbx_source` hands the checked bytes to the main window (raw IPC), where `api.ts`
+  loads `fbxConvert.ts` on demand: FBXLoader parses with a loading manager that returns empty textures (nothing is
+  fetched or decoded; blob URLs are revoked), lights and cameras are removed, node names are restored from
+  `userData.originalName` (FBXLoader drops `:` and `.`), materials become `MeshStandardMaterial` (colour, opacity,
+  transparency, alpha test, side; roughness 1, no emission) whose extras name the FBX texture ids
+  (`talkerboxTextures`), shared vertices are merged, texture coordinates are flipped to glTF's v-down convention
+  (GLTFExporter would flip the images instead, but Rust embeds them unflipped), morph names lose a `prefix.` when the short names stay unique,
+  and a root node applies `UnitScaleFactor / 100` (metres) and the quarter turn that brings hips-to-head to +y and the
+  right-to-left shoulder line to +x (`placement`). GLTFExporter writes a GLB (TRS, no animations), which goes back
+  raw to `avatar_fbx_finish`: `fbx::finish` adds the textures (base colour, normal; one image per texture, AVIF with
+  `EXT_texture_avif`), removes the extras, sets `asset.extras.talkerboxFbx` (`version`, `name`, `author`, `comment`,
+  `generator`, `missingTextures` from the FBX header), and the result goes through `model3d::parse` and is stored
+  as `fbx.glb` like any import (an empty body cancels: the converter failed). New commands `avatar_fbx_source` and
+  `avatar_fbx_finish` are main-window commands (the avatar window's capability is unchanged); the original `.fbx`
+  is not kept. The renderer's height normalisation and arm rest measurement apply as for any `.glb`.
+  `fbx::tests` writes a binary FBX test figure (Mixamo names, arm pre-rotations, a cluster per bone, three blend
+  shapes, embedded PNGs, an external TGA and BMP, centimetres, compressed arrays; a z-up 7.5 variant facing away) to
+  `tests/fixtures/fbx-figure*.fbx` (`ts_fixtures_are_current`); `tests/fbxConvert.test.ts` converts them and keeps
+  `tests/fixtures/fbx-figure.glb` current (both with `TALKERBOX_WRITE_FIXTURES=1`), which `fbx::tests` and
+  `rig::tests` finish and import; fuzz tests truncate the FBX at every byte and flip random bytes of the FBX and of
+  the converted GLB.
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
-  dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are a separate chunk (about 780 kB,
-  195 kB gzip) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
+  dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
+  200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
   renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
   raw model file named by the manifest (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
   `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). Peak memory while a model loads is about
@@ -417,7 +472,12 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   expression strengths and the global stiffness/damping apply), and the settings stored as `look3d` in `rig.json`
   (3D characters only; absent = defaults, so older characters are unchanged; 2D rigs drop it on save):
   `map` (target `aa`/`ih`/`ee`/`oh`/`ou`/`blink`/`happy`/`sad`/`angry`/`surprised`/`lookUp` -> expression name, `""` =
-  none, missing = auto; `lookUp` is only listed for models without `lookAt`), `light` (`neutral`, `warm`, `cool`,
+  none, missing = auto; `lookUp` is only listed for models without `lookAt`), `bones` (plain glTF, MMD and FBX models:
+  `BONE_TARGETS` `hips`/`spine`/`chest`/`neck`/`head`/`left|rightUpperArm`/`LowerArm`/`Hand` -> joint key, the node name
+  when it is unique and not empty, else `#<n>` for the n-th joint (`humanoidShape.jointKeys`); missing = auto, an unknown
+  joint is ignored, a joint chosen for one bone is taken from the bone that had it; at most `MAX_EXPRESSION_CHARS`
+  characters, no control characters, checked like `map` in Rust and TypeScript; changing it reloads the preview,
+  because the humanoid is built at load), `light` (`neutral`, `warm`, `cool`,
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
   `ambient` (0..200 %, default 100), `outline` and `shadow` (default on), `shadowStrength` (0..100 %, default 100),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
@@ -972,6 +1032,7 @@ src-tauri/src/
   rig.rs             avatar characters: rig.json model, validation, image and 3D model import and read, .tbavatar (unit-tested)
   model3d.rs         VRM and GLB import checks (GLB structure, caps, AVIF headers), licence data, model3d.json (unit-tested)
   pmx.rs             MMD import: PMX parser, folder and zip texture lookup, texture conversion, PMX to GLB (unit-tested)
+  fbx.rs             FBX import: binary FBX check, texture lookup, completing the converted GLB (unit-tested)
   sam.rs             smart select: pinned downloads, ONNX Runtime + MobileSAM encoder/decoder (unit-tested)
   inpaint.rs         AI fill under moved parts: LaMa download and one-shot inference (unit-tested)
   config.rs          settings.json

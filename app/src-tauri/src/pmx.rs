@@ -451,6 +451,7 @@ pub fn rel_path(p: &str) -> Result<Vec<String>, &'static str> {
 }
 
 /// A usable texture: its bytes as they go into the model, their MIME type and whether its alpha may matter.
+#[derive(Debug, Clone)]
 pub struct Tex {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
@@ -542,8 +543,20 @@ pub fn texture(raw: Vec<u8>) -> Result<Tex, String> {
     Ok(Tex { bytes, mime: "image/png", alpha: rgba.is_some() })
 }
 
+/// `texture`, then counted against `MAX_TEXTURE_GPU_BYTES` with the textures before it (`gpu`, added to).
+pub(crate) fn use_texture(raw: Vec<u8>, gpu: &mut u64) -> Result<Tex, String> {
+    let tex = texture(raw)?;
+    let (w, h) = texture_size(&tex.bytes)?;
+    let need = u64::from(w) * u64::from(h) * 16 / 3;
+    if *gpu + need > MAX_TEXTURE_GPU_BYTES {
+        return Err(format!("all textures together would need more than {} MB of graphics memory", MAX_TEXTURE_GPU_BYTES / 1024 / 1024));
+    }
+    *gpu += need;
+    Ok(tex)
+}
+
 /// Reads the texture `comps` (from `rel_path`) of the model; at most `left` bytes. The error is the reason it is missing.
-type Fetch<'a> = dyn FnMut(&[String], u64) -> Result<Vec<u8>, String> + 'a;
+pub(crate) type Fetch<'a> = dyn FnMut(&[String], u64) -> Result<Vec<u8>, String> + 'a;
 
 /// Reads at most `max` bytes, however large the reader claims to be; more is an error.
 fn read_capped(r: impl Read, max: u64, too_large: &str) -> Result<Vec<u8>, String> {
@@ -569,14 +582,7 @@ pub fn convert(pmx: &[u8], fetch: &mut Fetch) -> Result<Vec<u8>, String> {
         let path = &p.textures[t];
         let got = rel_path(path).map_err(String::from).and_then(|c| fetch(&c, left)).and_then(|raw| {
             left -= (raw.len() as u64).min(left);
-            let tex = texture(raw)?;
-            let (w, h) = texture_size(&tex.bytes)?;
-            let need = u64::from(w) * u64::from(h) * 16 / 3;
-            if gpu + need > MAX_TEXTURE_GPU_BYTES {
-                return Err(format!("all textures together would need more than {} MB of graphics memory", MAX_TEXTURE_GPU_BYTES / 1024 / 1024));
-            }
-            gpu += need;
-            Ok(tex)
+            use_texture(raw, &mut gpu)
         });
         match got {
             Ok(tex) => textures[t] = Some(tex),
@@ -827,12 +833,17 @@ pub fn to_glb(p: &Pmx, textures: &[Option<Tex>], missing: &[String]) -> Result<V
     Ok(model3d::write_glb(&gltf, &b.bin))
 }
 
-/// A `.pmx` file the user picked: its textures are read from its folder tree, never from outside it (the canonical
-/// path of each must lie under the canonical folder, so links that lead out are refused too).
+/// A `.pmx` file the user picked: its textures are read from its folder tree (`folder_fetch`).
 pub fn from_folder(pmx: &[u8], src: &Path) -> Result<Vec<u8>, String> {
+    convert(pmx, &mut *folder_fetch(src)?)
+}
+
+/// Reads the textures of the model file `src` (MMD or FBX) from its folder tree, never from outside it (the canonical
+/// path of each must lie under the canonical folder, so links that lead out are refused too).
+pub(crate) fn folder_fetch(src: &Path) -> Result<Box<Fetch<'static>>, String> {
     let dir = src.parent().ok_or("The model has no folder")?;
     let root = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    convert(pmx, &mut |comps: &[String], left: u64| {
+    Ok(Box::new(move |comps: &[String], left: u64| {
         let path: PathBuf = comps.iter().fold(root.clone(), |p, c| p.join(c));
         // Windows file names ignore case, so a path written in another case is found as it is.
         let real = std::fs::canonicalize(&path).map_err(|_| "file not found".to_string())?;
@@ -848,7 +859,7 @@ pub fn from_folder(pmx: &[u8], src: &Path) -> Result<Vec<u8>, String> {
             return Err(OVER_TOTAL.into());
         }
         read_capped(f, left, OVER_TOTAL)
-    })
+    }))
 }
 
 /// Lookup key of a zip entry name: `/` between names, lower case (Unicode names; others byte by byte as ASCII).
@@ -860,70 +871,95 @@ fn zip_key(raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// A `.zip` with an MMD model (the largest `.pmx` in it) and its textures. Nothing is unpacked to disk: entries are only
-/// found by name below the model's folder in the zip (so names with `..` or absolute paths are never used) and read
-/// with their declared size as the limit; at most `MAX_ZIP_ENTRIES` entries and 200 MB for the model and its textures.
-/// Entry names that are not Unicode (often Shift-JIS from Japanese Windows) are compared byte by byte, so a texture
-/// with a Japanese name in such a zip is reported missing. Returns the converted model and the `.pmx` file's name.
-pub fn from_zip(src: &Path) -> Result<(Vec<u8>, String), String> {
-    let f = std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    if f.metadata().map_err(|e| e.to_string())?.len() > MAX_MODEL_BYTES {
-        return Err(format!("The zip file is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
+/// A `.zip` with an MMD model (the largest `.pmx` in it) or an FBX model (the largest `.fbx`; a zip with both is
+/// refused) and its textures. Nothing is unpacked to disk: entries are only found by name below the model's folder in
+/// the zip (so names with `..` or absolute paths are never used) and read with their declared size as the limit; at
+/// most `MAX_ZIP_ENTRIES` entries and 200 MB for the model and its textures. Entry names that are not Unicode (often
+/// Shift-JIS from Japanese Windows) are compared byte by byte, so a texture with a Japanese name in such a zip is
+/// reported missing.
+pub(crate) struct Zipped {
+    z: zip::ZipArchive<std::fs::File>,
+    index: HashMap<Vec<u8>, usize>,
+    /// Lookup key of the model's folder in the zip.
+    dir: Vec<u8>,
+    odd_names: bool,
+    /// The model file's bytes and name; `fbx`: it is an `.fbx` file, else a `.pmx` file.
+    pub bytes: Vec<u8>,
+    pub name: String,
+    pub fbx: bool,
+}
+
+impl Zipped {
+    pub fn open(src: &Path) -> Result<Zipped, String> {
+        let f = std::fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        if f.metadata().map_err(|e| e.to_string())?.len() > MAX_MODEL_BYTES {
+            return Err(format!("The zip file is larger than {} MB", MAX_MODEL_BYTES / 1024 / 1024));
+        }
+        let mut z = zip::ZipArchive::new(f).map_err(|_| "The file is not a readable zip file".to_string())?;
+        if z.len() > MAX_ZIP_ENTRIES {
+            return Err(format!("The zip file has {} entries; at most {MAX_ZIP_ENTRIES} are supported", z.len()));
+        }
+        let mut index = HashMap::new();
+        // The largest .pmx and the largest .fbx: (entry, size, raw name).
+        let mut found: [Option<(usize, u64, Vec<u8>)>; 2] = [None, None];
+        let mut odd_names = false;
+        let mut other = None;
+        for i in 0..z.len() {
+            let e = z.by_index_raw(i).map_err(|e| format!("The zip file is damaged ({e})"))?;
+            if e.is_dir() {
+                continue;
+            }
+            odd_names |= std::str::from_utf8(e.name_raw()).is_err();
+            let key = zip_key(e.name_raw());
+            let file = key.rsplit(|&c| c == b'/').next().unwrap_or_default();
+            if let Some(k) = [&b".pmx"[..], b".fbx"].iter().position(|x| file.ends_with(x)) {
+                if found[k].as_ref().is_none_or(|(_, size, _)| e.size() > *size) {
+                    found[k] = Some((i, e.size(), e.name_raw().to_vec()));
+                }
+            } else if file.ends_with(b".pmd") {
+                other = Some(not_pmx(b"Pmd").unwrap_or_default());
+            } else if file == b"rig.json" {
+                other = other.or(Some("The zip file contains no .pmx or .fbx model (a Talkerbox character file must keep its .tbavatar extension)"));
+            }
+            index.insert(key, i);
+        }
+        let (fbx, (mi, _, raw_name)) = match found {
+            [Some(_), Some(_)] => return Err("The zip file contains both a .pmx and an .fbx model; import one of them on its own".into()),
+            [Some(p), None] => (false, p),
+            [None, Some(f)] => (true, f),
+            [None, None] => return Err(other.unwrap_or("The zip file contains no .pmx or .fbx model").into()),
+        };
+        let bytes = read_entry(&mut z, mi, MAX_MODEL_BYTES).map_err(|e| format!("The {} model {e}", if fbx { ".fbx" } else { ".pmx" }))?;
+        let key = zip_key(&raw_name);
+        let dir = key[..key.iter().rposition(|&c| c == b'/').map_or(0, |p| p + 1)].to_vec();
+        let name = String::from_utf8_lossy(&raw_name).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+        Ok(Zipped { z, index, dir, odd_names, bytes, name, fbx })
     }
-    let mut z = zip::ZipArchive::new(f).map_err(|_| "The file is not a readable zip file".to_string())?;
-    if z.len() > MAX_ZIP_ENTRIES {
-        return Err(format!("The zip file has {} entries; at most {MAX_ZIP_ENTRIES} are supported", z.len()));
-    }
-    let mut index = HashMap::new();
-    let mut pmx: Option<(usize, u64, Vec<u8>)> = None;
-    let mut odd_names = false;
-    let mut other = None;
-    for i in 0..z.len() {
-        let e = z.by_index_raw(i).map_err(|e| format!("The zip file is damaged ({e})"))?;
-        if e.is_dir() {
-            continue;
-        }
-        odd_names |= std::str::from_utf8(e.name_raw()).is_err();
-        let key = zip_key(e.name_raw());
-        let file = key.rsplit(|&c| c == b'/').next().unwrap_or_default();
-        if file.ends_with(b".pmx") && pmx.as_ref().is_none_or(|(_, size, _)| e.size() > *size) {
-            pmx = Some((i, e.size(), e.name_raw().to_vec()));
-        } else if file.ends_with(b".pmd") {
-            other = Some(not_pmx(b"Pmd").unwrap_or_default());
-        } else if file == b"rig.json" {
-            other = other.or(Some("The zip file contains no .pmx model (a Talkerbox character file must keep its .tbavatar extension)"));
-        }
-        index.insert(key, i);
-    }
-    let Some((pi, _, raw_name)) = pmx else {
-        return Err(other.unwrap_or("The zip file contains no .pmx model").into());
-    };
-    let read = |z: &mut zip::ZipArchive<std::fs::File>, i: usize, left: u64| -> Result<Vec<u8>, String> {
-        let e = z.by_index(i).map_err(|e| format!("cannot be read from the zip ({e})"))?;
-        let declared = e.size();
-        if declared > left {
-            return Err(OVER_TOTAL.into());
-        }
-        let buf = read_capped(e, declared, "its size in the zip is wrong")?;
-        if buf.len() as u64 != declared {
-            return Err("its size in the zip is wrong".into());
-        }
-        Ok(buf)
-    };
-    let bytes = read(&mut z, pi, MAX_MODEL_BYTES).map_err(|e| format!("The .pmx model {e}"))?;
-    let key = zip_key(&raw_name);
-    let dir = key[..key.iter().rposition(|&c| c == b'/').map_or(0, |p| p + 1)].to_vec();
-    let glb = convert(&bytes, &mut |comps: &[String], left: u64| {
-        let mut k = dir.clone();
+
+    /// A texture below the model's folder in the zip (`Fetch`).
+    pub fn fetch(&mut self, comps: &[String], left: u64) -> Result<Vec<u8>, String> {
+        let mut k = self.dir.clone();
         k.extend(zip_key(comps.join("/").as_bytes()));
-        match index.get(&k) {
-            Some(&i) => read(&mut z, i, left),
-            None if odd_names => Err("file not found (the zip's file names are not Unicode; unpack it and import the .pmx file instead)".into()),
+        match self.index.get(&k) {
+            Some(&i) => read_entry(&mut self.z, i, left),
+            None if self.odd_names => Err("file not found (the zip's file names are not Unicode; unpack it and import the model file instead)".into()),
             None => Err("file not found".into()),
         }
-    })?;
-    let name = String::from_utf8_lossy(&raw_name).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
-    Ok((glb, name))
+    }
+}
+
+/// A zip entry, at most `left` bytes and exactly its declared size.
+fn read_entry(z: &mut zip::ZipArchive<std::fs::File>, i: usize, left: u64) -> Result<Vec<u8>, String> {
+    let e = z.by_index(i).map_err(|e| format!("cannot be read from the zip ({e})"))?;
+    let declared = e.size();
+    if declared > left {
+        return Err(OVER_TOTAL.into());
+    }
+    let buf = read_capped(e, declared, "its size in the zip is wrong")?;
+    if buf.len() as u64 != declared {
+        return Err("its size in the zip is wrong".into());
+    }
+    Ok(buf)
 }
 
 #[cfg(test)]
@@ -1227,7 +1263,14 @@ pub(crate) mod tests {
         d
     }
 
-    fn none(_: &[String], _: u64) -> Result<Vec<u8>, String> {
+    /// The converted model of a zip and its .pmx file's name (rig.rs does the same for the app).
+    fn from_zip(src: &Path) -> Result<(Vec<u8>, String), String> {
+        let mut z = Zipped::open(src)?;
+        let bytes = std::mem::take(&mut z.bytes);
+        Ok((convert(&bytes, &mut |c: &[String], l: u64| z.fetch(c, l))?, z.name.clone()))
+    }
+
+    pub(crate) fn none(_: &[String], _: u64) -> Result<Vec<u8>, String> {
         Err("file not found".into())
     }
 
@@ -1434,7 +1477,7 @@ pub(crate) mod tests {
             }
             z.finish().unwrap().into_inner()
         };
-        assert!(err(only(&[("readme.txt", b"hi".to_vec())])).contains("no .pmx model"));
+        assert!(err(only(&[("readme.txt", b"hi".to_vec())])).contains("no .pmx or .fbx model"));
         assert!(err(only(&[("rig.json", b"{}".to_vec())])).contains(".tbavatar"));
         assert!(err(only(&[("old/model.pmd", b"Pmd".to_vec())])).contains("PMD"));
         assert!(err(b"PK\x03\x04 not really".to_vec()).contains("not a readable zip"));

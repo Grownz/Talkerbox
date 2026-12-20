@@ -1,6 +1,6 @@
 <script lang="ts">
-  // "Edit model" for a 3D character: which model expression drives each mouth shape, blink and mood, light, outline,
-  // shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
+  // "Edit model" for a 3D character: which model expression drives each mouth shape, blink and mood, which joint is
+  // which bone (plain glTF models), light, outline, shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
   // lazily like in the avatar window) driven by the same PoseGen path. Saved as `look3d` in rig.json (look3d.ts).
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
@@ -9,12 +9,13 @@
   import { MOODS, type Mood } from './emotion'
   import { testEnvelope } from './envelope'
   import Icon from './Icon.svelte'
-  import { FRAMINGS, LIGHT_PRESETS, LIMITS, TARGETS, autoMap, defaultLook3d, normLook3d, resolveMap, type Look3d, type Target } from './look3d'
+  import { BONE_TARGETS, FRAMINGS, LIGHT_PRESETS, LIMITS, TARGETS, autoMap, defaultLook3d, normLook3d, resolveMap, type Look3d, type Target } from './look3d'
   import { missingExpressionPresets } from './pose3d'
   import { PoseGen } from './poseGen'
   import type { Rig } from './rig'
   import { notice3d } from './view3d'
   import { testVisemes } from './viseme'
+  import type { BoneTarget } from './look3d'
   import type { VrmPuppet } from './vrmPuppet'
 
   let { rig, settings, onClose, onSaved }: { rig: Rig; settings: Settings; onClose: () => void; onSaved: (r: Rig) => void } = $props()
@@ -42,6 +43,19 @@
     leftLowerArm: 'left forearm',
     rightLowerArm: 'right forearm',
   }
+  const BONE_NAMES: Record<BoneTarget, string> = {
+    hips: 'Hips',
+    spine: 'Spine',
+    chest: 'Chest',
+    neck: 'Neck',
+    head: 'Head',
+    leftUpperArm: 'Left upper arm',
+    leftLowerArm: 'Left forearm',
+    leftHand: 'Left hand',
+    rightUpperArm: 'Right upper arm',
+    rightLowerArm: 'Right forearm',
+    rightHand: 'Right hand',
+  }
 
   // svelte-ignore state_referenced_locally (the editor works on its own copy; the card reopens it for another character)
   let base = $state<Rig>(rig)
@@ -54,8 +68,8 @@
   let puppet = $state.raw<VrmPuppet | null>(null)
   let names = $state<string[]>([])
   let lookAt = $state(true)
-  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [] })
-  /** MMD models: textures that are missing or could not be converted (from the manifest). */
+  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null })
+  /** MMD and FBX models: textures that are missing or could not be converted (from the manifest). */
   let missingTextures = $state<string[]>([])
   let host: HTMLDivElement
   let dialog: HTMLDivElement
@@ -73,6 +87,19 @@
   const missing = $derived(loaded ? missingExpressionPresets(targets.filter((t) => resolved[t]), lookAt) : [])
 
   /** Select value of a target: `a:` detected, `n:` none, `e:<name>` a chosen expression. */
+  const jointLabel = (key: string | undefined) => (key === undefined ? 'none found' : (traits.skeleton?.joints.find((j) => j.key === key)?.label ?? key))
+  /** The Auto choice of a bone: its found joint, unless another bone was given that joint. */
+  function autoText(b: BoneTarget) {
+    const key = traits.skeleton?.auto[b]
+    const taken = BONE_TARGETS.find((o) => o !== b && draft.bones[o] === key)
+    return key !== undefined && taken ? `none: ${jointLabel(key).split(' ')[0]} is the ${BONE_NAMES[taken].toLowerCase()}` : jointLabel(key)
+  }
+  const guessed = $derived(Object.keys(traits.skeleton?.guessed ?? {}) as BoneTarget[])
+  function chooseBone(b: BoneTarget, v: string) {
+    if (v === '') delete draft.bones[b]
+    else draft.bones[b] = v
+  }
+
   const choice = (t: Target) => (draft.map[t] === undefined ? 'a:' : draft.map[t] === '' ? 'n:' : `e:${draft.map[t]}`)
   function choose(t: Target, v: string) {
     if (v === 'a:') delete draft.map[t]
@@ -84,6 +111,33 @@
     puppet?.setLook(look)
   })
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
+
+  // The preview: loaded at the start and again when the bone choices change (the humanoid is built at load).
+  let alive = true
+  let shownBones = ''
+  let reloads = 0
+  let bytes: Promise<ArrayBuffer> | null = null
+  async function loadPreview() {
+    const bones = $state.snapshot(draft.bones) as Look3d['bones']
+    shownBones = JSON.stringify(bones)
+    const token = ++reloads
+    const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
+    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones)
+    if (!alive || token !== reloads) return release(v.renderer, v.scene)
+    puppet?.destroy()
+    const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d)
+    names = p.expressions.names
+    lookAt = p.expressions.lookAt
+    traits = p.traits
+    puppet = p
+  }
+  $effect(() => {
+    if (loaded && JSON.stringify(draft.bones) !== shownBones)
+      loadPreview().catch((e) => {
+        failed = true
+        status = `The preview could not be reloaded: ${errText(e)}`
+      })
+  })
 
   function resetCamera() {
     const d = defaultLook3d()
@@ -144,7 +198,6 @@
   onMount(() => {
     const prev = document.activeElement as HTMLElement | null
     dialog.focus()
-    let alive = true
     let raf = 0
     const queue = new EnvelopeQueue()
     const now = () => performance.timeOrigin + performance.now()
@@ -169,14 +222,8 @@
         api.avatarModelInfo(rig.id).then((m) => (missingTextures = m.missingTextures ?? []), () => {})
         draft = normLook3d(fresh.look3d)
         clean = key()
-        const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-        const v = await loadVrm(() => api.avatarModel(rig.id))
-        if (!alive) return release(v.renderer, v.scene)
-        const p = new VrmPuppet(host, v, false, `Preview of ${fresh.name}`, $state.snapshot(draft) as Look3d)
-        names = p.expressions.names
-        lookAt = p.expressions.lookAt
-        traits = p.traits
-        puppet = p
+        await loadPreview()
+        if (!alive) return
         loaded = true
         raf = requestAnimationFrame(frame)
       } catch (e) {
@@ -279,11 +326,37 @@
           {/if}
           {#if traits.missingBones.length}
             <p class="warn" role="status">
-              <Icon name="alert" />No bone found for the {traits.missingBones.map((b) => BONE_LABELS[b] ?? b).join(', ')} (the skeleton's bone names are not
-              recognised): {traits.missingBones.length === 1 ? 'this part does' : 'these parts do'} not move.
+              <Icon name="alert" />No bone found for the {traits.missingBones.map((b) => BONE_LABELS[b] ?? b).join(', ')} (neither the skeleton's bone names nor
+              its shape show it): {traits.missingBones.length === 1 ? 'this part does' : 'these parts do'} not move. Choose the joints under Bones.
             </p>
           {/if}
         </section>
+
+        {#if traits.skeleton}
+          {@const sk = traits.skeleton}
+          <section aria-labelledby="m3-bones">
+            <h3 id="m3-bones">Bones</h3>
+            <p class="help">Which joint of the skeleton moves as each part. Auto takes the joint found by its name or, for skeletons without usable names, by the skeleton's shape.</p>
+            {#if guessed.length}
+              <p class="warn" role="status" title={guessed.map((b) => `${b}: ${jointLabel(sk.auto[b])}, ${Math.round((sk.guessed[b] ?? 0) * 100)} % sure`).join('\n')}>
+                <Icon name="alert" />Bones were guessed from the skeleton shape: {BONE_TARGETS.filter((b) => sk.auto[b] !== undefined)
+                  .map((b) => `${BONE_NAMES[b].toLowerCase()} = ${jointLabel(sk.auto[b]).split(' ')[0]}`)
+                  .join(', ')}. Check the preview and choose other joints below if a part moves wrongly.
+              </p>
+            {/if}
+            <div class="map">
+              {#each BONE_TARGETS as b (b)}
+                <label class="map-row" for="m3-bone-{b}"><span class="label">{BONE_NAMES[b]}</span></label>
+                <span class="select-wrap">
+                  <select id="m3-bone-{b}" value={draft.bones[b] ?? ''} disabled={!loaded} onchange={(e) => chooseBone(b, e.currentTarget.value)}>
+                    <option value="">Auto ({autoText(b)})</option>
+                    {#each sk.joints as j (j.key)}<option value={j.key}>{j.label}</option>{/each}
+                  </select><Icon name="chev-down" />
+                </span>
+              {/each}
+            </div>
+          </section>
+        {/if}
 
         <section aria-labelledby="m3-look">
           <h3 id="m3-look">Light and look</h3>

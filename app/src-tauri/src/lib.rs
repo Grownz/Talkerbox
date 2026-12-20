@@ -4,6 +4,7 @@ mod discovery;
 mod download;
 mod emotion;
 mod face;
+mod fbx;
 mod featured;
 mod hf;
 mod inpaint;
@@ -1470,6 +1471,8 @@ pub fn run() {
             rig::avatar_list,
             rig::avatar_import_image,
             rig::avatar_import_model,
+            rig::avatar_fbx_source,
+            rig::avatar_fbx_finish,
             rig::avatar_model_info,
             rig::avatar_load,
             rig::avatar_save,

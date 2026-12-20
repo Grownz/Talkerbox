@@ -71,10 +71,13 @@ test('stored looks are completed and clamped like in model3d.rs', () => {
     framing: 'bust',
     outline: false,
     map: { aa: 'A', happy: '', nose: 'x', blink: 'x'.repeat(MAX_EXPRESSION_CHARS + 1), sad: 'a\nb' } as never,
+    bones: { head: 'bone_5', leftHand: '#12', tail: 'bone_1', neck: '', hips: 'x'.repeat(MAX_EXPRESSION_CHARS + 1), chest: 7 } as never,
   })
   assert.deepEqual([l.zoom, l.pan, l.colliderRadius, l.lightAzimuth, l.ambient], [LIMITS.zoom[1], LIMITS.pan[0], LIMITS.colliderRadius[1], 27, 0])
   assert.deepEqual([l.light, l.framing, l.outline, l.shadow], ['neutral', 'bust', false, true])
   assert.deepEqual(l.map, { aa: 'A', happy: '' })
+  assert.deepEqual(l.bones, { head: 'bone_5', leftHand: '#12' }, 'unknown bones, empty, long or non-text joints are dropped')
+  assert.deepEqual(normLook3d({ bones: 'x' as never }).bones, {})
   // A saved look comes back unchanged (serialisation round trip).
   assert.deepEqual(normLook3d(JSON.parse(JSON.stringify(l))), l)
 })

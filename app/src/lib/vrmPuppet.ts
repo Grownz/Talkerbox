@@ -20,6 +20,7 @@ import {
   type VRMSpringBoneJoint,
 } from '@pixiv/three-vrm'
 import { ESSENTIAL_BONES, groupMorphs, resolveHumanoid, type HumanBone } from './humanoidMap.ts'
+import { jointKeys, shapeHumanoid } from './humanoidShape.ts'
 import type { Puppet } from './demoPuppet'
 import type { Pose } from './rigRender'
 import { adjustCamera, colliderRadius, defaultLook3d, framingFull, lighting, resolveMap, type Look3d, type Target } from './look3d.ts'
@@ -68,8 +69,10 @@ export interface Vrm3d {
   xz: number
   /** Left and right upper arm turn from the rest pose to hang (ARM_DOWN for VRM's T-pose; measured for plain glTF). */
   armDown: [number, number]
-  /** Plain glTF: essential humanoid bones not found by name (they do not move); empty for VRM. */
+  /** Plain glTF: essential humanoid bones not found (they do not move); empty for VRM. */
   missingBones: HumanBone[]
+  /** Plain glTF: the joints and how the bones were found (for the editor's Bones section); null for VRM. */
+  skeleton: Skeleton | null
   /** The model's expression names at load (presets and custom ones), for the expression choices. */
   names: string[]
   /** Spring-bone joints with the model's own stiffness and drag, which the global sliders scale; empty: a stiff model. */
@@ -149,24 +152,62 @@ export function release(renderer: Pick<THREE.WebGLRenderer, 'dispose' | 'forceCo
   renderer.domElement.remove()
 }
 
+/** A plain glTF model's joints and humanoid bones, for the editor. */
+export interface Skeleton {
+  /** Every joint in hierarchy order: its key (look3d.bones value, humanoidShape.jointKeys) and a label. */
+  joints: { key: string; label: string }[]
+  /** Bone -> joint key as found without the user's choices (by name, or by shape). */
+  auto: Partial<Record<HumanBone, string>>
+  /** Bones found from the skeleton's shape, with their confidence (0..1); empty when the names gave them. */
+  guessed: Partial<Record<HumanBone, number>>
+}
+
 /**
- * A three-vrm VRM for a plain rigged glTF model: the humanoid from the skeleton's node names (humanoidMap.ts; bones not
- * found do not move, `missing` lists the essential ones) and one expression per morph target name, bound to every mesh
- * that has it. No lookAt, spring bones or MToon. The model keeps its rest pose: VRMHumanoid measures it as it is.
+ * A three-vrm VRM for a plain rigged glTF model: the humanoid from the skeleton's node names (humanoidMap.ts), or from
+ * its shape when the names do not give the essential bones (humanoidShape.ts), then the user's choices (`bones`,
+ * look3d.bones; unknown joints are ignored). Bones not found do not move, `missing` lists the essential ones. One
+ * expression per morph target name, bound to every mesh that has it. No lookAt, spring bones or MToon. The model keeps
+ * its rest pose: VRMHumanoid measures it as it is.
  */
-export function glbVrm(gltf: GLTF): { vrm: VRM; missing: HumanBone[] } {
+export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {}): { vrm: VRM; missing: HumanBone[]; skeleton: Skeleton } {
   const scene = gltf.scene
   const nodes = (gltf.parser.json as { nodes?: { name?: unknown }[] }).nodes ?? []
   // The original names: GLTFLoader drops ':' and '.' from object names (mixamorig:Hips becomes mixamorigHips).
-  const bones: [THREE.Object3D, string][] = []
+  const joints: [THREE.Object3D, string][] = []
   scene.traverse((o) => {
     const name = nodes[gltf.parser.associations.get(o)?.nodes ?? -1]?.name
-    if ((o as THREE.Bone).isBone && typeof name === 'string') bones.push([o, name])
+    if ((o as THREE.Bone).isBone) joints.push([o, typeof name === 'string' ? name : ''])
   })
-  const map = resolveHumanoid(bones.map(([, n]) => n))
-  const human: Partial<VRMHumanBones> = {}
-  for (const [bone, name] of Object.entries(map)) human[bone as HumanBone] = { node: bones.find(([, n]) => n === name)![0] }
+  const names = joints.map(([, n]) => n)
+  const keys = jointKeys(names)
+  const pick: Partial<Record<HumanBone, number>> = {}
+  for (const [b, name] of Object.entries(resolveHumanoid(names))) pick[b as HumanBone] = names.indexOf(name)
+  let guessed: Skeleton['guessed'] = {}
   scene.updateMatrixWorld(true)
+  const found = (m: Partial<Record<HumanBone, number>>) => ESSENTIAL_BONES.filter((b) => m[b] !== undefined).length
+  if (found(pick) < ESSENTIAL_BONES.length) {
+    const g = shapeHumanoid(joints.map(([o]) => ({ parent: joints.findIndex(([p]) => p === o.parent), pos: o.getWorldPosition(new THREE.Vector3()).toArray() })))
+    if (g && found(g.bones) > found(pick)) {
+      for (const b of Object.keys(pick) as HumanBone[]) delete pick[b]
+      Object.assign(pick, g.bones)
+      guessed = g.confidence
+    }
+  }
+  const auto = Object.fromEntries(Object.entries(pick).map(([b, i]) => [b, keys[i]]))
+  for (const [b, key] of Object.entries(bones) as [HumanBone, string][]) {
+    const i = keys.indexOf(key)
+    if (i < 0) continue
+    // One joint is one bone: the user's choice takes it from the bone that had it.
+    for (const o of Object.keys(pick) as HumanBone[]) if (pick[o] === i) delete pick[o]
+    pick[b] = i
+  }
+  const human: Partial<VRMHumanBones> = {}
+  for (const [b, i] of Object.entries(pick)) human[b as HumanBone] = { node: joints[i][0] }
+  const label = (i: number) => {
+    const p = joints.findIndex(([o]) => o === joints[i][0].parent)
+    return `${names[i] || '(unnamed)'}${keys[i] !== names[i] ? ` ${keys[i]}` : ''}${p >= 0 ? ` (child of ${names[p] || keys[p]})` : ''}`
+  }
+  const skeleton: Skeleton = { joints: keys.map((key, i) => ({ key, label: label(i) })), auto, guessed }
   const humanoid = new VRMHumanoid(human as VRMHumanBones)
   // As VRMHumanoidLoaderPlugin does: the normalized bones move with the scene.
   scene.add(humanoid.normalizedHumanBonesRoot)
@@ -179,7 +220,7 @@ export function glbVrm(gltf: GLTF): { vrm: VRM; missing: HumanBone[] } {
     expressionManager.registerExpression(e)
   }
   const vrm = new VRM({ scene, humanoid, expressionManager, meta: { metaVersion: '1', name: '', authors: [], licenseUrl: '' } })
-  return { vrm, missing: ESSENTIAL_BONES.filter((b) => !map[b]) }
+  return { vrm, missing: ESSENTIAL_BONES.filter((b) => pick[b] === undefined), skeleton }
 }
 
 /**
@@ -187,7 +228,7 @@ export function glbVrm(gltf: GLTF): { vrm: VRM; missing: HumanBone[] } {
  * unavailable, runs in software (several CPU cores for one figure) or the model cannot be read; nothing is left
  * allocated then.
  */
-export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d> {
+export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<Record<HumanBone, string>> = {}): Promise<Vrm3d> {
   let renderer: THREE.WebGLRenderer
   try {
     renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true })
@@ -211,7 +252,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     })
     const gltf = await loader.parseAsync(await bytes(), '')
     // No VRM data: a plain glTF model (the import has checked it has a skeleton).
-    const glb = gltf.userData.vrm ? null : glbVrm(gltf)
+    const glb = gltf.userData.vrm ? null : glbVrm(gltf, bones)
     const vrm = glb?.vrm ?? (gltf.userData.vrm as VRM)
     scene = new THREE.Scene()
     scene.add(vrm.scene)
@@ -283,7 +324,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>): Promise<Vrm3d>
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY, xz, armDown, missingBones: glb?.missing ?? [], names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, box, headY, xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -463,9 +504,9 @@ export class VrmPuppet implements Puppet {
     return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
   }
 
-  /** For the editor: outlines exist (MToon) and spring bones, and which essential bones a plain glTF model lacks. */
+  /** For the editor: outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones. */
   get traits() {
-    return { outline: this.v.outlines.length > 0, springs: this.v.springs.length > 0, missingBones: this.v.missingBones }
+    return { outline: this.v.outlines.length > 0, springs: this.v.springs.length > 0, missingBones: this.v.missingBones, skeleton: this.v.skeleton }
   }
 
   /** The global spring sliders (percent, 100 = the model's own); applied live, always from the model's values. */

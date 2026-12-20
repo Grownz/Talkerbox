@@ -322,8 +322,24 @@ export const api = {
   avatarList: () => invoke<Rig[]>('avatar_list'),
   /** Copies a PNG/JPEG/WebP (max 20 MB, 8192 px per side) picked in the open dialog into a new character. */
   avatarImportImage: (path: string) => invoke<Rig>('avatar_import_image', { path }),
-  /** Copies a VRM model (max 200 MB, checked in Rust, no compressed models) picked or dropped into a new 3D character. */
-  avatarImportModel: (path: string) => invoke<Rig>('avatar_import_model', { path }),
+  /**
+   * Copies a 3D model (VRM, GLB, MMD or FBX; max 200 MB, checked in Rust, no compressed models) picked or dropped into a
+   * new 3D character. FBX takes a round trip: Rust checks the file and hands it back, fbxConvert.ts (loaded here on
+   * demand) turns it into glTF, and Rust adds the textures and stores it; a failed conversion cancels the import.
+   */
+  avatarImportModel: async (path: string) => {
+    const r = await invoke<Rig | { fbx: string }>('avatar_import_model', { path })
+    if (!('fbx' in r)) return r
+    let glb: ArrayBuffer
+    try {
+      const { fbxToGlb } = await import('./fbxConvert.ts')
+      glb = await fbxToGlb(await invoke<ArrayBuffer>('avatar_fbx_source'))
+    } catch (e) {
+      await invoke('avatar_fbx_finish', new Uint8Array()).catch(() => {})
+      throw `The FBX model could not be read: ${e instanceof Error ? e.message : String(e)}`
+    }
+    return invoke<Rig>('avatar_fbx_finish', new Uint8Array(glb))
+  },
   /** Licence data and statistics of a 3D character. */
   avatarModelInfo: (id: string) => invoke<ModelManifest>('avatar_model_info', { id }),
   avatarLoad: (id: string) => invoke<Rig>('avatar_load', { id }),

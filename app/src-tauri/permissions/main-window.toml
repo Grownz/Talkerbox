@@ -80,6 +80,8 @@ permissions = [
   "allow-avatar-list",
   "allow-avatar-import-image",
   "allow-avatar-import-model",
+  "allow-avatar-fbx-source",
+  "allow-avatar-fbx-finish",
   "allow-avatar-model-info",
   "allow-avatar-load",
   "allow-avatar-save",

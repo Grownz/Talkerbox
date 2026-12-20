@@ -38,12 +38,12 @@ const RIGIFY_SPINE: (HumanBone | undefined)[] = ['hips', 'spine', 'chest', 'uppe
 
 /**
  * A node name split into side, base word and trailing number: namespaces (`mixamorig:`, `Armature|`) and the prefixes
- * `mixamorig1`, `J_Bip_`, `Bip01 ` and `DEF-` are dropped; the side comes from a `Left`/`Right` or `L`/`R` prefix or
+ * `mixamorig1`, `J_Bip_`, `Bip01 `/`Bip001 ` (3ds Max Biped), `Character1_` (HumanIK) and `DEF-` are dropped; the side comes from a `Left`/`Right` or `L`/`R` prefix or
  * suffix (`LeftArm`, `L_Arm`, `upperarm_l`, `upper_arm.L`, `ArmLeft`); case and separators are ignored.
  */
 export function parseBoneName(name: string): { side: 'left' | 'right' | null; word: string; num: number; rigify: boolean } {
   let n = name.replace(/^.*[:|]/, '').trim()
-  n = n.replace(/^mixamorig\d*[_]?/i, '').replace(/^bip0?1[\s_]/i, '').replace(/^J_Bip_/i, '')
+  n = n.replace(/^mixamorig\d*[_]?/i, '').replace(/^bip0*1[\s_]/i, '').replace(/^J_Bip_/i, '').replace(/^Character\d*_/i, '')
   const rigify = /^DEF[-_]/i.test(n)
   if (rigify) n = n.slice(4)
   let side: 'left' | 'right' | null = null

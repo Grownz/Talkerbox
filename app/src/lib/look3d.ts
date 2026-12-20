@@ -1,19 +1,29 @@
 // Per-character settings of a 3D character (`look3d` in rig.json, edited in Model3dEditor.svelte): which model
-// expression drives each animation target, light, outline, shadow, camera and the spring-bone collider size. Pure and
+// expression drives each animation target, which joint is which bone (plain glTF models), light, outline, shadow, camera
+// and the spring-bone collider size. Pure and
 // without three.js, so it is unit-tested in node (tests/look3d.test.ts); vrmPuppet.ts applies the result. The limits
 // are the same as in `Look3d` in src-tauri/src/model3d.rs, which clamps what is stored.
+import type { HumanBone } from './humanoidMap.ts'
 import { NEEDED_PRESETS } from './pose3d.ts'
 import { FOV, fullBody } from './view3d.ts'
 
 /** Animation targets a model expression can be chosen for (pose3d.ts); lookUp only matters without lookAt bones. */
 export type Target = (typeof NEEDED_PRESETS)[number]
 export const TARGETS: readonly Target[] = NEEDED_PRESETS
+/** Humanoid bones the editor lets the user assign to a joint of a plain glTF model (VRM models name their own). */
+export const BONE_TARGETS = ['hips', 'spine', 'chest', 'neck', 'head', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand'] as const satisfies readonly HumanBone[]
+export type BoneTarget = (typeof BONE_TARGETS)[number]
 export type LightPreset = 'neutral' | 'warm' | 'cool' | 'dim'
 export type Framing = 'auto' | 'bust' | 'full'
 
 export interface Look3d {
   /** Target -> expression name of the model; '' = none. A target without an entry is detected (autoMap). */
   map: Partial<Record<Target, string>>
+  /**
+   * Bone -> joint of the model (its node name, or `#<n>` for the n-th joint when the name is empty or not unique,
+   * vrmPuppet.jointKeys). A bone without an entry is found by name or by the skeleton's shape; unknown joints are ignored.
+   */
+  bones: Partial<Record<BoneTarget, string>>
   light: LightPreset
   /** Direction of the key light, degrees: azimuth (0 = from the camera, + from the figure's left) and elevation. */
   lightAzimuth: number
@@ -52,6 +62,7 @@ export const MAX_EXPRESSION_CHARS = 64
 
 export const defaultLook3d = (): Look3d => ({
   map: {},
+  bones: {},
   light: 'neutral',
   lightAzimuth: 27,
   lightElevation: 34,
@@ -86,6 +97,9 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
   const map = raw.map && typeof raw.map === 'object' ? raw.map : {}
   out.map = {}
   for (const t of TARGETS) if (validName(map[t])) out.map[t] = map[t]
+  const bones = raw.bones && typeof raw.bones === 'object' ? raw.bones : {}
+  out.bones = {}
+  for (const b of BONE_TARGETS) if (validName(bones[b]) && bones[b] !== '') out.bones[b] = bones[b]
   return out
 }
 

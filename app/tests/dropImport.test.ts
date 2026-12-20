@@ -13,7 +13,7 @@ test('images and character files are told apart by extension, in any case and wi
   // Passed on so the backend can explain that only self-contained .glb files work.
   assert.equal(dropKind('robo.GLTF'), 'model')
   // MMD: a .pmx or a .zip (the backend looks for the .pmx inside); older MMD files go on so the backend says why not.
-  for (const f of ['D:\\mmd\\Miku.PMX', 'figure.zip', 'old.pmd', 'dance.vmd', 'pose.vpd']) assert.equal(dropKind(f), 'model', f)
+  for (const f of ['D:\\mmd\\Miku.PMX', 'figure.zip', 'C:\\rigs\\Robot.FBX', 'old.pmd', 'dance.vmd', 'pose.vpd']) assert.equal(dropKind(f), 'model', f)
 })
 
 test('anything else, and files without a real extension, are not importable', () => {
@@ -32,8 +32,9 @@ test('a mixed drop keeps the importable files in order and names the rest', () =
     { path: 'C:\\b.tbavatar', kind: 'package' },
     { path: 'C:\\c.vrm', kind: 'model' },
     { path: 'C:\\d.glb', kind: 'model' },
+    { path: 'C:\\e.fbx', kind: 'model' },
   ])
-  assert.deepEqual(r.skipped, ['doc.pdf', 'C:\\dir\\', 'e.fbx'])
+  assert.deepEqual(r.skipped, ['doc.pdf', 'C:\\dir\\'])
 })
 
 test('the drop position is physical px, the card rectangle CSS px', () => {

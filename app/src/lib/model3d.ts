@@ -17,9 +17,9 @@ export interface ModelMeta {
   licenseName?: string
   /** VRM 0.x only. */
   otherPermissionUrl?: string
-  /** Plain glTF only: the tool that wrote the file. */
+  /** Plain glTF and FBX only: the tool that wrote the file. */
   generator?: string
-  /** MMD only: the model's comment, where MMD models state their terms of use as free text (plain text, never HTML). */
+  /** MMD and FBX only: the model's comment, where MMD models state their terms of use as free text (plain text, never HTML). */
   comment?: string
   avatarPermission: string
   commercialUsage: string
@@ -34,25 +34,25 @@ export interface ModelMeta {
 
 export interface ModelManifest {
   version: number
-  /** `vrm`, `glb` for a plain rigged glTF model, or `pmx` for an MMD model (converted to glTF at import). */
-  format: 'vrm' | 'glb' | 'pmx'
-  /** `model.vrm`, `model.glb` or `mmd.glb`. */
+  /** `vrm`, `glb` for a plain rigged glTF model, `pmx` for an MMD model or `fbx` (both converted to glTF at import). */
+  format: 'vrm' | 'glb' | 'pmx' | 'fbx'
+  /** `model.vrm`, `model.glb`, `mmd.glb` or `fbx.glb`. */
   file: string
   originalName: string
   bytes: number
-  /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`); MMD: its PMX version (`2.0` or `2.1`). */
+  /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`); MMD: its PMX version (`2.0` or `2.1`); FBX: `7.1` to `7.7`. */
   specVersion: string
   stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number; springChains: number | null }
   /** The character image is the model's own thumbnail (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
-  /** MMD only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */
+  /** MMD and FBX only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */
   missingTextures?: string[]
 }
 
-/** Short description of the model file for the character list: `VRM 1.0`, `GLB (glTF 2.0)` or `MMD (PMX 2.0)`. */
+/** Short description of the model file for the character list: `VRM 1.0`, `GLB (glTF 2.0)`, `MMD (PMX 2.0)` or `FBX 7.4`. */
 export const formatText = (m: Pick<ModelManifest, 'format' | 'specVersion'>) =>
-  m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : m.format === 'pmx' ? `MMD (PMX ${m.specVersion})` : `VRM ${m.specVersion}`
+  m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : m.format === 'pmx' ? `MMD (PMX ${m.specVersion})` : `${m.format.toUpperCase()} ${m.specVersion}`
 
 const NOT_STATED = 'Not stated'
 const WHO: Record<string, string> = {

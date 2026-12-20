@@ -615,15 +615,41 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
     Ok((rig, image))
 }
 
-/// Copies a VRM or plain glTF model into a new 3D character (`model.vrm` or `model.glb`, `model3d.json`, the thumbnail
-/// or a placeholder as the image); an MMD model (a `.pmx` file with its textures, or a `.zip` holding one) is converted
-/// into a glTF model first (pmx.rs) and stored as `mmd.glb`. The model is checked by `model3d::parse`; its name is the
-/// model's own name, else the file name.
-pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
+/// What a model import gave: a new 3D character, or an FBX model that the main window converts first (fbx.rs).
+#[derive(Debug)]
+pub enum Imported {
+    Rig(Box<Rig>),
+    Fbx(Box<crate::fbx::Prepared>),
+}
+
+#[cfg(test)]
+impl Imported {
+    fn rig(self) -> Rig {
+        match self {
+            Imported::Rig(r) => *r,
+            Imported::Fbx(_) => panic!("an FBX model is not stored before its conversion"),
+        }
+    }
+}
+
+/// Copies a VRM or plain glTF model into a new 3D character (`store_model`); an MMD model (a `.pmx` file with its
+/// textures, or a `.zip` holding one) is converted into a glTF model first (pmx.rs) and stored as `mmd.glb`. An FBX
+/// model (an `.fbx` file or a `.zip` holding one) is checked and its textures read (`fbx::prepare`); the main window
+/// converts it and `avatar_fbx_finish` stores it as `fbx.glb`.
+pub fn import_model(root: &Path, src: &Path) -> Result<Imported, String> {
+    Ok(match model_source(src)? {
+        Source::Glb(bytes, file_name) => Imported::Rig(Box::new(store_model(root, &bytes, &file_name)?)),
+        Source::Fbx(p) => Imported::Fbx(Box::new(p)),
+    })
+}
+
+/// Stores a glTF model as a new 3D character (`model.vrm`, `model.glb`, `mmd.glb` or `fbx.glb`, `model3d.json`, the
+/// thumbnail or a placeholder as the image). The model is checked by `model3d::parse`; its name is the model's own
+/// name, else the file name.
+fn store_model(root: &Path, bytes: &[u8], file_name: &str) -> Result<Rig, String> {
     use crate::model3d;
-    let (bytes, file_name) = model_source(src)?;
-    let parsed = model3d::parse(&bytes, &file_name)?;
-    let stem = Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let parsed = model3d::parse(bytes, file_name)?;
+    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let name = [parsed.manifest.meta.name.clone().unwrap_or_default(), stem]
         .iter()
         .find_map(|n| clean_name(&n.chars().take(MAX_NAME_CHARS).collect::<String>()).ok())
@@ -632,29 +658,41 @@ pub fn import_model(root: &Path, src: &Path) -> Result<Rig, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     rig.id = crate::packs::unique_id(&rig.name, |c| root.join(c).exists());
     let manifest = serde_json::to_vec_pretty(&parsed.manifest).map_err(|e| e.to_string())?;
-    store_new(root, &rig, &[(&rig.image.file, &image), (model3d::MANIFEST_FILE, &manifest), (&parsed.manifest.file, &bytes)])?;
+    store_new(root, &rig, &[(&rig.image.file, &image), (model3d::MANIFEST_FILE, &manifest), (&parsed.manifest.file, bytes)])?;
     Ok(rig)
 }
 
-/// The glTF bytes of the model at `src` and the file name to show: told by the content, a zip holds an MMD model, a
-/// PMX file is converted with its textures from its folder, the older MMD formats get a clear refusal, and anything
-/// else is read as it is (a VRM or glTF model, or refused by `model3d::parse`).
-fn model_source(src: &Path) -> Result<(Vec<u8>, String), String> {
+/// A model file as it is read: glTF bytes with the file name to show, or a prepared FBX model.
+enum Source {
+    Glb(Vec<u8>, String),
+    Fbx(crate::fbx::Prepared),
+}
+
+/// The model at `src`, told by the content: a zip holds an MMD or FBX model, a PMX file is converted with its textures
+/// from its folder, an FBX file is prepared with them, the older MMD formats get a clear refusal, and anything else is
+/// read as it is (a VRM or glTF model, or refused by `model3d::parse`).
+fn model_source(src: &Path) -> Result<Source, String> {
     use std::io::Read;
     let file_name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut head = Vec::new();
     std::fs::File::open(src).and_then(|f| f.take(32).read_to_end(&mut head)).map_err(|e| format!("Cannot read the model: {e}"))?;
     if head.starts_with(b"PK\x03\x04") {
-        return crate::pmx::from_zip(src);
+        let mut z = crate::pmx::Zipped::open(src)?;
+        let (bytes, name, fbx) = (std::mem::take(&mut z.bytes), z.name.clone(), z.fbx);
+        let fetch = &mut |c: &[String], left: u64| z.fetch(c, left);
+        return Ok(if fbx { Source::Fbx(crate::fbx::prepare(bytes, name, fetch)?) } else { Source::Glb(crate::pmx::convert(&bytes, fetch)?, name) });
     }
     if let Some(why) = crate::pmx::not_pmx(&head) {
         return Err(why.into());
     }
     let bytes = read_model(src)?;
     if head.starts_with(b"PMX ") {
-        return Ok((crate::pmx::from_folder(&bytes, src)?, file_name));
+        return Ok(Source::Glb(crate::pmx::from_folder(&bytes, src)?, file_name));
     }
-    Ok((bytes, file_name))
+    if crate::fbx::sniff(&head) {
+        return Ok(Source::Fbx(crate::fbx::prepare(bytes, file_name, &mut *crate::pmx::folder_fetch(src)?)?));
+    }
+    Ok(Source::Glb(bytes, file_name))
 }
 
 /// Licence data and statistics of a 3D character.
@@ -915,11 +953,64 @@ pub async fn avatar_import_image(app: AppHandle, path: String) -> Result<Rig, St
     tauri::async_runtime::spawn_blocking(move || import(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
 }
 
+/// What `avatar_import_model` gives the UI: the new character, or `{ fbx: <file name> }` when an FBX model waits for its
+/// conversion in the main window (`avatar_fbx_source`, then `avatar_fbx_finish`).
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Started {
+    Rig(Box<Rig>),
+    Fbx { fbx: String },
+}
+
+/// The FBX model between `avatar_import_model` and `avatar_fbx_finish`. The UI imports one file at a time; a new import
+/// replaces one that was not finished.
+static FBX_PENDING: std::sync::Mutex<Option<crate::fbx::Prepared>> = std::sync::Mutex::new(None);
+const NO_FBX: &str = "No FBX import is in progress";
+
+fn fbx_pending() -> std::sync::MutexGuard<'static, Option<crate::fbx::Prepared>> {
+    FBX_PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// `path` is the model the user picked or dropped; only its bytes are used (checked by `model3d::parse`).
 #[tauri::command]
-pub async fn avatar_import_model(app: AppHandle, path: String) -> Result<Rig, String> {
+pub async fn avatar_import_model(app: AppHandle, path: String) -> Result<Started, String> {
     let root = root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || import_model(&root, Path::new(&path))).await.map_err(|e| e.to_string())?
+    let imported = tauri::async_runtime::spawn_blocking(move || import_model(&root, Path::new(&path))).await.map_err(|e| e.to_string())??;
+    Ok(match imported {
+        Imported::Rig(rig) => Started::Rig(rig),
+        Imported::Fbx(p) => {
+            let fbx = p.name.clone();
+            *fbx_pending() = Some(*p);
+            Started::Fbx { fbx }
+        }
+    })
+}
+
+/// The checked FBX file of the pending import, once, for the conversion in the main window (src/lib/fbxConvert.ts).
+#[tauri::command]
+pub fn avatar_fbx_source() -> Result<Response, String> {
+    let bytes = fbx_pending().as_mut().map(|p| std::mem::take(&mut p.fbx)).filter(|b| !b.is_empty()).ok_or(NO_FBX)?;
+    Ok(Response::new(bytes))
+}
+
+/// Stores the pending FBX import (raw body: the converted model as binary glTF) with its textures and metadata as a new
+/// character; an empty body cancels it.
+#[tauri::command]
+pub async fn avatar_fbx_finish(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Rig, String> {
+    let tauri::ipc::InvokeBody::Raw(glb) = request.body() else {
+        return Err("Expected raw glTF bytes".into());
+    };
+    let p = fbx_pending().take().ok_or(NO_FBX)?;
+    if glb.is_empty() {
+        return Err("The FBX import was cancelled".into());
+    }
+    let (root, glb) = (root(&app)?, glb.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = p.name.clone();
+        store_model(&root, &crate::fbx::finish(p, &glb)?, &name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Licence data and statistics of a 3D character (`model3d.json`).
@@ -1431,7 +1522,7 @@ mod tests {
     fn import_vrm(root: &Path, file: &str, meta: serde_json::Value) -> Rig {
         let src = root.join(file);
         std::fs::write(&src, crate::model3d::tests::vrm1(meta)).unwrap();
-        import_model(&root.join("avatars"), &src).unwrap()
+        import_model(&root.join("avatars"), &src).unwrap().rig()
     }
 
     #[test]
@@ -1486,7 +1577,7 @@ mod tests {
         let avatars = root.join("avatars");
         let src = root.join("Robo Model.glb");
         std::fs::write(&src, rigged_glb(serde_json::json!({ "extras": { "license": "CC-BY-4.0" } }))).unwrap();
-        let rig = import_model(&avatars, &src).unwrap();
+        let rig = import_model(&avatars, &src).unwrap().rig();
         // Named after the file (no title), the placeholder as its image, stored as model.glb.
         assert_eq!((rig.name.as_str(), rig.engine, rig.image.width), ("Robo Model", Engine::Model, 1));
         assert_eq!(image(&avatars, &rig.id).unwrap(), PLACEHOLDER_PNG);
@@ -1506,7 +1597,7 @@ mod tests {
         assert_eq!(model(&avatars, &back.id).unwrap(), std::fs::read(&src).unwrap());
         // Without a licence: export only after confirmation.
         std::fs::write(&src, rigged_glb(serde_json::json!({}))).unwrap();
-        let plain = import_model(&avatars, &src).unwrap();
+        let plain = import_model(&avatars, &src).unwrap().rig();
         assert_eq!(export_bytes(&avatars, &plain.id, false).unwrap_err(), RIGHTS_NOT_CONFIRMED);
         assert!(export_bytes(&avatars, &plain.id, true).is_ok());
         // A package whose model.glb is really a VRM stores it as model.vrm; a hand-edited manifest naming another
@@ -1537,7 +1628,7 @@ mod tests {
         let root = tmp_root("pmx");
         let avatars = root.join("avatars");
         let src = crate::pmx::tests::folder(&root);
-        let rig = import_model(&avatars, &src).unwrap();
+        let rig = import_model(&avatars, &src).unwrap().rig();
         assert_eq!((rig.name.as_str(), rig.engine, rig.image.width), ("テスト人形", Engine::Model, 1));
         let info = model_info(&avatars, &rig.id).unwrap();
         assert_eq!((info.format, info.file.as_str(), info.original_name.as_str()), (Format::Pmx, "mmd.glb", "model.pmx"));
@@ -1555,7 +1646,7 @@ mod tests {
         // From a zip: the .pmx file's name is shown.
         let zip = root.join("figure.zip");
         std::fs::write(&zip, crate::pmx::tests::zipped("Figure/", &[])).unwrap();
-        let z = import_model(&avatars, &zip).unwrap();
+        let z = import_model(&avatars, &zip).unwrap().rig();
         let zi = model_info(&avatars, &z.id).unwrap();
         assert_eq!((zi.format, zi.original_name.as_str(), zi.stats.images), (Format::Pmx, "Figure.pmx", 2));
         // Older MMD formats and motion files are refused by their content, whatever the name; nothing is left behind.
@@ -1566,8 +1657,40 @@ mod tests {
             assert!(import_model(&avatars, &f).unwrap_err().contains(why), "{why}");
         }
         std::fs::write(&zip, package(&[("readme.txt", b"hi".to_vec())])).unwrap();
-        assert!(import_model(&avatars, &zip).unwrap_err().contains("no .pmx model"));
+        assert!(import_model(&avatars, &zip).unwrap_err().contains("no .pmx or .fbx model"));
         assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), before);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fbx_import_export_roundtrip() {
+        use crate::model3d::{Allow, Format};
+        let root = tmp_root("fbx");
+        let avatars = root.join("avatars");
+        let src = crate::fbx::tests::folder(&root);
+        // Checked and its textures read; nothing is stored until the converted model comes back.
+        let Imported::Fbx(p) = import_model(&avatars, &src).unwrap() else { panic!("an FBX model is converted first") };
+        assert_eq!((p.name.as_str(), p.fbx.len()), ("figure.fbx", std::fs::read(&src).unwrap().len()));
+        assert!(!avatars.exists());
+        let rig = store_model(&avatars, &crate::fbx::finish(*p, &crate::fbx::tests::converted()).unwrap(), "figure.fbx").unwrap();
+        assert_eq!((rig.name.as_str(), rig.engine), ("Box Figure", Engine::Model));
+        let info = model_info(&avatars, &rig.id).unwrap();
+        assert_eq!((info.format, info.file.as_str(), info.original_name.as_str(), info.spec_version.as_str()), (Format::Fbx, "fbx.glb", "figure.fbx", "7.4"));
+        assert_eq!((info.meta.allow_redistribution, info.missing_textures.len(), info.stats.images), (Allow::Unknown, 1, 4));
+        assert!(avatars.join(&rig.id).join("fbx.glb").is_file() && model(&avatars, &rig.id).unwrap().starts_with(b"glTF"));
+        // No licence fields: export asks first; the package brings the format and the missing textures back.
+        assert_eq!(export_bytes(&avatars, &rig.id, false).unwrap_err(), RIGHTS_NOT_CONFIRMED);
+        let file = root.join("figure.tbavatar");
+        export_file(&avatars, &rig.id, true, &file).unwrap();
+        let back = import_package(&avatars, &file).unwrap();
+        assert_eq!(model_info(&avatars, &back.id).unwrap(), info);
+        // From a zip: the .fbx file's name; an ASCII FBX is refused by its content, whatever its name.
+        let zip = root.join("figure.zip");
+        std::fs::write(&zip, crate::fbx::tests::zipped(&[])).unwrap();
+        assert!(matches!(import_model(&avatars, &zip).unwrap(), Imported::Fbx(p) if p.name == "figure.fbx"));
+        let ascii = root.join("thing.glb");
+        std::fs::write(&ascii, "; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n").unwrap();
+        assert!(import_model(&avatars, &ascii).unwrap_err().contains("ASCII"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1642,6 +1765,7 @@ mod tests {
         // Saved values are clamped, not refused.
         let mut look = Look3d { zoom: 999.0, collider_radius: 120.0, outline: false, ..Look3d::default() };
         look.map.insert("aa".into(), "A".into());
+        look.bones.insert("head".into(), "bone_5".into());
         let saved = save(&avatars, Rig { look3d: Some(look.clone()), ..rig.clone() }).unwrap();
         let want = Look3d { zoom: crate::model3d::ZOOM_PCT[1], ..look.clone() };
         assert_eq!(saved.look3d.as_ref(), Some(&want));
