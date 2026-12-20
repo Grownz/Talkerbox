@@ -5,7 +5,7 @@
 // are the same as in `Look3d` in src-tauri/src/model3d.rs, which clamps what is stored.
 import type { HumanBone } from './humanoidMap.ts'
 import { NEEDED_PRESETS } from './pose3d.ts'
-import { FOV, fullBody } from './view3d.ts'
+import { FOV, frameCamera, fullBody } from './view3d.ts'
 
 /** Animation targets a model expression can be chosen for (pose3d.ts); lookUp only matters without lookAt bones. */
 export type Target = (typeof NEEDED_PRESETS)[number]
@@ -13,6 +13,24 @@ export const TARGETS: readonly Target[] = NEEDED_PRESETS
 /** Humanoid bones the editor lets the user assign to a joint of a plain glTF model (VRM models name their own). */
 export const BONE_TARGETS = ['hips', 'spine', 'chest', 'neck', 'head', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand'] as const satisfies readonly HumanBone[]
 export type BoneTarget = (typeof BONE_TARGETS)[number]
+/**
+ * Face landmarks the editor lets the user place on a model without expressions (the figure's left and right): from
+ * them face3d.ts generates the expressions `tb_<target>` at load. The eyes and the lips (`lipU`/`lipL`: the outer edge
+ * of the upper and the lower lip in the middle) are needed; brows are assumed above the eyes, the mouth corners beside
+ * the middle and the mouth centre (where the lips meet) between the lips when missing. Faces stored before the lips
+ * existed (eyes and mouth centre) still count as complete.
+ */
+export const FACE_ROLES = ['eyeL', 'eyeR', 'browL', 'browR', 'lipU', 'lipL', 'mouthL', 'mouthR', 'mouth'] as const
+export type FaceRole = (typeof FACE_ROLES)[number]
+export const FACE_REQUIRED: readonly FaceRole[] = ['eyeL', 'eyeR', 'lipU', 'lipL']
+/** Head-bone-local position at rest, in the model's own units. */
+export type Vec3 = [number, number, number]
+export type Face = Partial<Record<FaceRole, Vec3>>
+/** Largest stored landmark coordinate (`MAX_FACE_COORD` in model3d.rs): room for models in millimetres. */
+export const MAX_FACE_COORD = 10000
+/** Prefix of the generated expressions; targets with one (every target but lookUp). */
+export const FACE_PREFIX = 'tb_'
+export const FACE_TARGETS = NEEDED_PRESETS.filter((t) => t !== 'lookUp')
 export type LightPreset = 'neutral' | 'warm' | 'cool' | 'dim'
 export type Framing = 'auto' | 'bust' | 'full'
 
@@ -24,6 +42,8 @@ export interface Look3d {
    * vrmPuppet.jointKeys). A bone without an entry is found by name or by the skeleton's shape; unknown joints are ignored.
    */
   bones: Partial<Record<BoneTarget, string>>
+  /** Face landmarks for generated expressions (models without their own); empty = none. */
+  face: Face
   light: LightPreset
   /** Direction of the key light, degrees: azimuth (0 = from the camera, + from the figure's left) and elevation. */
   lightAzimuth: number
@@ -33,7 +53,7 @@ export interface Look3d {
   ambient: number
   outline: boolean
   shadow: boolean
-  /** Percent darkness of the shadow under the feet. */
+  /** Percent darkness of the shadow under the feet and of the self-shadow (shadowLevel). */
   shadowStrength: number
   framing: Framing
   /** Percent: 200 = twice as close. */
@@ -42,6 +62,11 @@ export interface Look3d {
   pan: number
   /** Percent of the model's own spring-bone collider radii; larger lifts hair and clothes off the body. */
   colliderRadius: number
+  /**
+   * Smooth shading of plain glTF, FBX and MMD models: normals averaged across edges up to this angle (degrees), so a
+   * faceted mesh looks round while sharper edges stay hard; 0 = the model's own normals. VRM models keep theirs.
+   */
+  smooth: number
 }
 
 /** [min, max] of each number; the defaults match the fixed look before the editor (key light at about 27/34 degrees). */
@@ -54,6 +79,7 @@ export const LIMITS = {
   zoom: [50, 200],
   pan: [-50, 50],
   colliderRadius: [100, 125],
+  smooth: [0, 90],
 } as const satisfies Partial<Record<keyof Look3d, readonly [number, number]>>
 export const LIGHT_PRESETS: readonly LightPreset[] = ['neutral', 'warm', 'cool', 'dim']
 export const FRAMINGS: readonly Framing[] = ['auto', 'bust', 'full']
@@ -63,6 +89,7 @@ export const MAX_EXPRESSION_CHARS = 64
 export const defaultLook3d = (): Look3d => ({
   map: {},
   bones: {},
+  face: {},
   light: 'neutral',
   lightAzimuth: 27,
   lightElevation: 34,
@@ -75,6 +102,7 @@ export const defaultLook3d = (): Look3d => ({
   zoom: 100,
   pan: 0,
   colliderRadius: 100,
+  smooth: 60,
 })
 
 const validName = (v: unknown): v is string =>
@@ -100,8 +128,24 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
   const bones = raw.bones && typeof raw.bones === 'object' ? raw.bones : {}
   out.bones = {}
   for (const b of BONE_TARGETS) if (validName(bones[b]) && bones[b] !== '') out.bones[b] = bones[b]
+  out.face = normFace(raw.face)
   return out
 }
+
+/** Known roles with three finite numbers, clamped to MAX_FACE_COORD; anything else is dropped. */
+export function normFace(raw: unknown): Face {
+  const out: Face = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const r of FACE_ROLES) {
+    const v = (raw as Record<string, unknown>)[r]
+    if (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x)))
+      out[r] = v.map((x: number) => Math.min(MAX_FACE_COORD, Math.max(-MAX_FACE_COORD, x))) as Vec3
+  }
+  return out
+}
+
+/** The landmarks to generate expressions from, or null while a needed one is missing. */
+export const faceReady = (f: Face): Face | null => (f.eyeL && f.eyeR && ((f.lipU && f.lipL) || f.mouth) ? f : null)
 
 /**
  * Names that stand for each target in other conventions, tried in this order after the exact VRM 1.0 preset: VRM 0.x
@@ -110,6 +154,7 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
  * names (あ い う え お, まばたき, 笑い, 悲しい/困る, 怒り, びっくり/驚き, and `smile` of English names). Matching ignores case;
  * a name with a mesh prefix (`Face.Fcl_MTH_A`, as morph targets of exported models are often called) counts last.
  * No mixes: a target with no 1:1 counterpart stays unmapped (ARKit's eyeBlinkLeft/Right are two separate choices).
+ * The expressions generated from face landmarks (`tb_aa` ...) are tried last.
  */
 const CANDIDATES: Record<Target, string[]> = {
   aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen', 'Fcl_MTH_A', 'あ'],
@@ -124,6 +169,8 @@ const CANDIDATES: Record<Target, string[]> = {
   surprised: ['surprised', 'surprise', 'Fcl_ALL_Surprised', 'びっくり', '驚き'],
   lookUp: ['lookUp'],
 }
+// Generated expressions (face3d.ts) come last: a model's own expression always wins.
+for (const t of FACE_TARGETS) CANDIDATES[t].push(FACE_PREFIX + t)
 
 /** The model expression each target would use without a stored choice; null when nothing matches. */
 export function autoMap(names: readonly string[]): Record<Target, string | null> {
@@ -186,8 +233,40 @@ export function lighting(l: Look3d): { ambient: { color: number; intensity: numb
   }
 }
 
+/**
+ * How dark the shadows are (0..1): the contact shadow under the feet and the shadow the model casts on itself (the
+ * key light's shadow intensity) follow the same slider; 0 when shadows are off (no shadow map is rendered then).
+ */
+export const shadowLevel = (l: Pick<Look3d, 'shadow' | 'shadowStrength'>) => (l.shadow && l.shadowStrength > 0 ? Math.min(1, l.shadowStrength / 100) : 0)
+
 /** Whole figure for `framing` in a view of `w` x `h` px; auto picks by the shape of the view (view3d.fullBody). */
 export const framingFull = (framing: Framing, w: number, h: number) => (framing === 'auto' ? fullBody(w, h) : framing === 'full')
+
+/** Side (px) of the preview image rendered for a 3D character without one (rig.rs allows up to 1024). */
+export const THUMB_SIZE = 256
+
+/**
+ * The look of a rendered preview image (a square view): the character's light and expressions, with the bust framing
+ * (view3d.frameCamera, `view` high) zoomed and panned onto head and shoulders: from the top of the figure `maxY` (a
+ * little room above) down to 0.385 `view` below the head bone, 0.46 to 1 `view` in all (0.25, 0.3 and 0.65 m for a
+ * figure of 1.6 m); the figure reaches down to `minY`.
+ */
+export function thumbLook(look: Look3d, minY: number, maxY: number, headY: number): Look3d {
+  const bust = frameCamera(false, minY, maxY, 0, headY, 1)
+  const view = 2 * bust.dist * Math.tan((FOV / 2) * RAD)
+  const span = maxY - headY + 0.385 * view
+  const h = Number.isFinite(span) ? Math.min(view, Math.max(0.46 * view, span)) : view
+  const y = maxY - 0.46 * h
+  const zoom = Math.min(LIMITS.zoom[1], Math.max(LIMITS.zoom[0], (100 * view) / h))
+  const pan = Math.min(LIMITS.pan[1], Math.max(LIMITS.pan[0], ((y - bust.y) / ((view * 100) / zoom)) * 100))
+  return { ...look, framing: 'bust', zoom: Number.isFinite(zoom) ? zoom : 100, pan: Number.isFinite(pan) ? pan : 0 }
+}
+
+/** Pixel size of a `w` x `h` picture scaled down (never up) to at most `side` px per side. */
+export function fitSide(w: number, h: number, side: number): [number, number] {
+  const k = Math.min(1, side / Math.max(w, h, 1))
+  return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))]
+}
 
 /** The framed camera (view3d.frameCamera) moved by zoom (closer) and pan (up, a share of the view height there). */
 export function adjustCamera(c: { y: number; dist: number }, zoom: number, pan: number) {

@@ -12,7 +12,9 @@ import {
   MIN_DAMPING_PCT,
   NUDGE,
   View3dError,
+  addReach,
   frameCamera,
+  shadowFrustum,
   fullBody,
   isSoftwareRenderer,
   notice3d,
@@ -34,7 +36,10 @@ test('the camera fits the figure: full body by height or width, bust around the 
   // 1.6 m tall, 0.5 m wide, in a tall view: the height decides.
   const tall = frameCamera(true, 0, 1.6, 0.5, 1.45, 0.6)
   assert.equal(tall.y, 0.8)
-  assert.ok(Math.abs(tall.dist - (1.6 * 1.08) / 2 / tan) < 1e-9)
+  assert.ok(Math.abs(tall.dist - (1.6 * 1.04) / 2 / tan) < 1e-9)
+  // A figure reaching 0.2 m towards the camera stays that much farther away (and the bust is not affected).
+  assert.ok(Math.abs(frameCamera(true, 0, 1.6, 0.5, 1.45, 0.6, 0.2).dist - tall.dist - 0.2) < 1e-9)
+  assert.equal(frameCamera(false, 0, 1.6, 0.5, 1.45, 1, 0.2).dist, frameCamera(false, 0, 1.6, 0.5, 1.45, 1).dist)
   // A very narrow view: the width decides and the camera moves back.
   assert.ok(frameCamera(true, 0, 1.6, 0.5, 1.45, 0.1).dist > tall.dist)
   const bust = frameCamera(false, 0, 1.6, 0.5, 1.45, 1)
@@ -238,4 +243,66 @@ test('spring slider bounds agree with config.rs', () => {
   const rs = readFileSync(new URL('../src-tauri/src/config.rs', import.meta.url), 'utf8')
   assert.match(rs, new RegExp(`const MAX_SPRING_PCT: u32 = ${MAX_SPRING_PCT};`))
   assert.match(rs, new RegExp(`const MIN_DAMPING_PCT: u32 = ${MIN_DAMPING_PCT};`))
+})
+
+test('the whole figure is framed by how it reaches towards the camera: the same small margin above and below', () => {
+  const tan = Math.tan(((FOV / 2) * Math.PI) / 180)
+  // A 2 m figure centred on 0 (as some generated models are) whose feet and tail reach 0.45 m forward and back, its
+  // ears at the top level with the face: the box would centre on 0 and keep 0.45 m more distance for the whole height.
+  const pts: [number, number][] = [[1, 0], [0.95, 0.1], [-1, 0.45], [-0.98, 0.3], [0, -0.45], [0.2, 0.3]]
+  const r = { up: -Infinity, down: -Infinity }
+  for (const [y, z] of pts) addReach(r, y, z)
+  const c = frameCamera(true, -1, 1, 0.8, 0.65, 0.6, 0.45, r)
+  // Seen from the camera, the highest and the lowest point are the same share of the half view from its edge.
+  const seen = pts.map(([y, z]) => (y - c.y) / (c.dist - z) / tan)
+  const [top, bottom] = [Math.max(...seen), -Math.min(...seen)]
+  assert.ok(Math.abs(top - bottom) < 1e-9, `${top} ${bottom}`)
+  assert.ok(Math.abs(top - 1 / 1.04) < 1e-9, 'about 2 % room on each side')
+  // Closer than the box framing, which leaves more room (uneven: the feet reach forward).
+  assert.ok(c.dist < frameCamera(true, -1, 1, 0.8, 0.65, 0.6, 0.45).dist)
+  // A narrow view: the width still decides; without vertices (none read) the box framing stays.
+  assert.ok(frameCamera(true, -1, 1, 0.8, 0.65, 0.1, 0.45, r).dist > c.dist)
+  assert.deepEqual(frameCamera(true, -1, 1, 0.8, 0.65, 0.6, 0.45, { up: -Infinity, down: -Infinity }), frameCamera(true, -1, 1, 0.8, 0.65, 0.6, 0.45))
+})
+
+test('the head-and-chest framing scales with the figure and always shows the top of the head', () => {
+  const tan = Math.tan(((FOV / 2) * Math.PI) / 180)
+  const view = (c: { dist: number }) => 2 * c.dist * tan
+  // A 1.6 m figure: 0.65 m around 0.12 m below the head bone, as before.
+  const b = frameCamera(false, 0, 1.6, 0.5, 1.45, 1)
+  assert.ok(Math.abs(view(b) - 0.65) < 1e-9 && Math.abs(b.y - 1.33) < 1e-9)
+  // A 2 m figure centred on 0 with tall ears (top 0.35 m above the head bone): larger, moved up to show the ears.
+  const big = frameCamera(false, -1, 1, 0.8, 0.65, 1)
+  assert.ok(Math.abs(view(big) - 0.65 * 1.25) < 1e-9)
+  assert.ok(big.y + view(big) / 2 >= 1, `top ${big.y + view(big) / 2}`)
+  // A small (1 m) figure gets a smaller window.
+  assert.ok(view(frameCamera(false, 0, 1, 0.4, 0.8, 1)) < 0.65)
+})
+
+test('the shadow camera of the key light fits the figure (padded) from any light direction, tightly', () => {
+  const min = [-0.4, 0, -0.2]
+  const max = [0.4, 1.7, 0.25]
+  for (const dir of [[1.2, 1.4, 2.1], [-2.7, 0.2, 0.1], [0, 2.6, 0.3], [0.5, -0.9, -2]]) {
+    const f = shadowFrustum(min, max, dir)!
+    const cam = new THREE.OrthographicCamera(f.left, f.right, f.top, f.bottom, f.near, f.far)
+    cam.position.set(...(f.position as [number, number, number]))
+    cam.lookAt(...(f.target as [number, number, number]))
+    cam.updateMatrixWorld()
+    // Every corner of the box grown by 15 % lies inside, and some reach the edges (no wasted texels).
+    let edge = 0
+    for (const x of [-0.52, 0.52]) for (const y of [-0.255, 1.955]) for (const z of [-0.2675, 0.3175]) {
+      const p = new THREE.Vector3(x, y, z).project(cam)
+      for (const c of [p.x, p.y, p.z]) assert.ok(c >= -1 - 1e-9 && c <= 1 + 1e-9, `${dir}: ${p.toArray()}`)
+      edge = Math.max(edge, Math.abs(p.x), Math.abs(p.y))
+    }
+    assert.ok(edge > 0.999, `${dir}: ${edge}`)
+    // The light shines from `dir`: the camera sits on that side of the figure.
+    const toLight = new THREE.Vector3(...(f.position as [number, number, number])).sub(new THREE.Vector3(...(f.target as [number, number, number]))).normalize()
+    assert.ok(toLight.angleTo(new THREE.Vector3(...dir)) < 1e-6)
+    // About 1.5 texels of a 1024 map as normal bias: a few millimetres here.
+    assert.ok(f.normalBias > 0.001 && f.normalBias < 0.01, `${f.normalBias}`)
+  }
+  assert.equal(shadowFrustum(min, max, [0, 0, 0]), null)
+  assert.equal(shadowFrustum([0, 0, 0], [0, 0, 0], [1, 1, 1]), null)
+  assert.equal(shadowFrustum([0, 0, 0], [NaN, 1, 1], [1, 1, 1]), null)
 })

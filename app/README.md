@@ -243,7 +243,21 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the name of its format, else the manifest is refused), `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`; `glb`:
   the glTF version; `pmx`: `2.0`/`2.1`; `fbx`: `7.1` … `7.7`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
   `meta`, and for MMD and FBX `missingTextures`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
-  the image checks) or a 1 x 1 placeholder PNG. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
+  the image checks) or a 1 x 1 placeholder PNG.
+  **Preview image**: a model without a thumbnail of its own (plain glTF, FBX, MMD, a VRM without one) gets one
+  rendered by the main window right after the import (also of a `.tbavatar` package): `vrmPuppet.modelThumbnail` loads
+  the model the same way as the 3D view, in a hidden 256 x 256 px host, frames head and shoulders (`look3d.thumbLook`:
+  the bust framing zoomed and panned from the top of the figure to 0.25 m below the head bone, for a 1.6 m
+  figure; scaled with its height), renders one frame in
+  the rest pose with a neutral face on a transparent background, encodes a PNG and frees the renderer and its GL
+  context again. `avatar_set_thumbnail` (raw PNG body, header `x-id`; a main-window command, not in the avatar
+  window's capability) accepts only a PNG of at most 4 MB and 1024 px per side for an existing 3D character, writes
+  it as `image.png` (atomically; a former JPEG or WebP thumbnail is deleted), updates the rig's image and
+  `updatedAt` and sets `thumbnail: true` in `model3d.json`; a `.tbavatar` export carries it as the character image.
+  If the preview cannot be made (no WebGL, software rendering, a load error) the placeholder stays and the import
+  still succeeds, without a message. "Update preview image" in Edit model stores the preview as it is shown at that
+  moment (pose, camera, sliders; landmark dots left out), scaled to at most 256 px per side. The Characters list
+  loads a thumbnail again when the character's `updatedAt` changes. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
   2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
   texts (`name`, `version`, `authors`, `copyrightInformation`, `contactInformation`, `references`, `licenseUrl`,
   `otherLicenseUrl`, and for 0.x `licenseName`, `otherPermissionUrl`; cut to 2,000 characters) and the permissions
@@ -284,7 +298,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
 
   **Plain glTF models (`glb`)** must have a skin whose joints are nodes and a mesh node using a skin ("The model has
   no skeleton (skin); only rigged models can be used"); every other check and limit is the same as for VRM. They have
-  no thumbnail (the placeholder is shown) and no spring bones (`springChains: 0`). Their `meta` comes from
+  no thumbnail (a preview image is rendered, see above) and no spring bones (`springChains: 0`). Their `meta` comes from
   `asset.copyright`, `asset.generator` (`meta.generator`, "Made with" in the Licence panel) and `title`, `author`
   (`artist`, `creator`), `license`, `licenseUrl` and `source` in `asset.extras` (Sketchfab), the scene's `extras`
   (Blender custom properties) or the top-level `extras`, in that order; the name falls back to the scene name (not the
@@ -419,9 +433,20 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   are turned with `VRMUtils.rotateVRM0` (not yet tried with a real 0.x model). The arms are lowered from the T-pose
   (upper arms about 70 degrees); the rest-pose bounds (skinned, `Box3.setFromObject(…, true)`) and the head height
   frame a 25 degree camera: full body when the view is at least 1.2 times taller than wide, else head and chest.
+  The full body is framed by how the skinned vertices reach as the camera sees them (`view3d.addReach`: the largest
+  `y + t z` and `t z - y`, t = tan 12.5 degrees / 1.04), so the camera height and distance fit every vertex with the
+  same room above and below (about 2 %), also when the feet or a tail reach far towards or away from the camera or
+  the model is not centred on its feet; the width uses the bounds (with their front depth). Head and chest is 0.65 m
+  high for a 1.6 m figure and scales with the figure's height (0.5 to 2 times), centred 0.12 m (scaled) below the
+  head bone but never lower than needed to show the top of the head. The contact shadow lies at the lowest point of
+  the bounds.
   Three directional lights (key, fill, rim) and an ambient light are set from the character's `look3d` (below; the
-  defaults are the earlier fixed light); the shadow is a radial-gradient canvas texture on a plane (no shadow maps,
-  fine on a transparent window). VRM 0.x normalized bones face -z, so their x and z rotations are
+  defaults are the earlier fixed light); the shadow under the feet is a radial-gradient canvas texture on a plane
+  (fine on a transparent window). The model shadows itself from the key light: a 1024 px PCF shadow map whose
+  orthographic camera fits the figure's bounds (grown by 15 %) from the key light's direction, so its resolution does
+  not depend on the window (`view3d.shadowFrustum`, tested); the generated mouth and lid meshes neither cast nor
+  receive it. `shadowStrength` darkens both shadows (three's `shadow.intensity`); with `shadow` off or a strength of 0
+  no shadow map is rendered. MToon materials (three-vrm) receive it too and darken towards the model's shade colour. VRM 0.x normalized bones face -z, so their x and z rotations are
   negated (`xz`). The Pose is mapped by `src/lib/pose3d.ts` (pure, tested; no extra smoothing or emotion gain, PoseGen
   already applies both): `mouth`/`wide` (which already include the viseme hiss and lip closure) split into
   `aa` (open x (1 - |wide|)), `ih`/`ee` (wide share, `ih` barely open, `ee` open) and `ou`/`oh` (round share), adding up
@@ -468,8 +493,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
 - **Model editor** ("Edit model" on a 3D character, `src/lib/Model3dEditor.svelte`, pure helpers in
   `src/lib/look3d.ts`; the 2D mask, parts and fill editors are not offered for 3D characters): a live preview of the
   real 3D view (`VrmPuppet`, loaded lazily like in the avatar window) fed by its own `EnvelopeQueue` + `PoseGen`
-  (Talk repeats the silent test sentence of "Test speech", Mood holds one mood at a chosen strength; the Avatar card's
-  expression strengths and the global stiffness/damping apply), and the settings stored as `look3d` in `rig.json`
+  (Talk repeats the silent test sentence of "Test speech"; a Blink slider and one slider per mood, 0..100 % like the
+  parts editor's preview, set the Pose directly; the global stiffness/damping apply), and the settings stored as `look3d` in `rig.json`
   (3D characters only; absent = defaults, so older characters are unchanged; 2D rigs drop it on save):
   `map` (target `aa`/`ih`/`ee`/`oh`/`ou`/`blink`/`happy`/`sad`/`angry`/`surprised`/`lookUp` -> expression name, `""` =
   none, missing = auto; `lookUp` is only listed for models without `lookAt`), `bones` (plain glTF, MMD and FBX models:
@@ -477,11 +502,17 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   when it is unique and not empty, else `#<n>` for the n-th joint (`humanoidShape.jointKeys`); missing = auto, an unknown
   joint is ignored, a joint chosen for one bone is taken from the bone that had it; at most `MAX_EXPRESSION_CHARS`
   characters, no control characters, checked like `map` in Rust and TypeScript; changing it reloads the preview,
-  because the humanoid is built at load), `light` (`neutral`, `warm`, `cool`,
+  because the humanoid is built at load), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
-  `ambient` (0..200 %, default 100), `outline` and `shadow` (default on), `shadowStrength` (0..100 %, default 100),
+  `ambient` (0..200 %, default 100), `outline` and `shadow` (default on; the shadow under the feet and the self-shadow), `shadowStrength` (0..100 %, default 100; both shadows),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
-  the view height, default 0) and `colliderRadius` (100..125 %, default 100). Auto detection (`autoMap`) tries the
+  the view height, default 0; outside the editor only the head and chest framing uses zoom and pan, the whole figure always
+  fills the view as far as it fits), `colliderRadius` (100..125 %, default 100) and `smooth` (0..90 degrees, default 60;
+  plain glTF, FBX and MMD models only: `smoothNormals.creasedNormals` gives every vertex the area-weighted normal of
+  all triangles at its position, so UV seams and the per-polygon vertices of FBX files no longer shade each triangle
+  on its own, except across edges sharper than the angle, which stay hard; 0 = the model's own normals, which are
+  kept on the geometry and restored; the normals are rewritten in place, so the slider in Edit model applies live;
+  above 1 million triangles a model keeps its own; VRM models always keep their authored normals). Auto detection (`autoMap`) tries the
   VRM 1.0 preset, then VRM 0.x names (A, I, U, E, O, Blink, Joy, Sorrow, Angry), Oculus visemes (`viseme_aa`,
   `viseme_I`, `viseme_E`, `viseme_O`, `viseme_U`) and single ARKit-style names with a clear 1:1 meaning (`jawOpen`,
   `mouthOpen`, `mouthFunnel` for oh, `mouthPucker` for ou, `eyeBlink`, `eyesClosed`, `mouthSmile`) and VRoid morph
@@ -498,6 +529,54 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   packages without them import unchanged). Every change shows at once in the preview; Save writes `rig.json` and
   the avatar window and the docked view reload the character (`avatar.rev`). Reset camera, Reset to defaults (saved
   with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms.
+  **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
+  or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
+  a raycast on the skinned meshes; markers are dots on top of the model in the editor only and can be dragged or
+  hidden; after a needed one the next missing needed one is armed): `eyeL`, `eyeR`, `lipU` and `lipL` (the middle
+  of the outer edge of the upper and the lower lip) are needed, `browL`/`browR` (else assumed above the eyes, as in
+  2D), `mouthL`/`mouthR` (else 0.75 eye distances wide) and `mouth` (where the lips meet, else 0.45 of the way from
+  the upper to the lower lip) are optional; faces stored with `mouth` but without lips still load and work (no real
+  opening: the editor asks for the lips); left/right are the figure's. Each is stored
+  head-bone-local at rest in the model's units (`look3d.face`, three finite numbers, clamped to +-`MAX_FACE_COORD`
+  10000 in Rust and TypeScript, unknown roles dropped). At load (`loadVrm`, 3D chunk only) `src/lib/face3d.ts` builds
+  a frame (x from the right eye to the left, y up from the mouth orthogonalised, z out of the face; eyes given for the
+  wrong sides are swapped by the model's facing), projects every vertex onto that front plane (eyes 100 px apart,
+  eye width `EYE_WIDTH` 0.45 of the eye distance) and moves it by what the 2D warps would do there: `exprWarp.ts`
+  (`exprGeometry`/`exprDisplace`, the per-mood brow, tilt, pull, lid and cheek coefficients, plus the mood's
+  `moodSmile`) and `mouthWarp.ts` (`mouthGeometry` with lip outlines through the corners, the lip edges and the point
+  where they meet, `mouthMotion`/`displace` at face warp 0.5; aa = open 1, ih = 0.5 wide, ee = 1 wide, oh = 1 round,
+  ou = 0.5 round). The blink closes the eye completely: skin up to 0.45 and down to 0.35 of the eye-to-brow distance
+  (the placed brow, else 0.75 eye widths) comes straight down or up (never sideways, so the painted eye is not
+  smeared) onto a lid line that sags 0.06 eye widths below the eye centre, fading out by 0.85 (the brow stays). As a
+  painted eye has no lid of its own, a thin dark arc (`face3d.lidLines`, 0.1 eye widths thick in the middle, a child
+  of the head bone in front of the surface) grows on that line with the blink and draws the closed lid.
+  Lips part instead of stretching: `vrmPuppet.splitLips` cuts the mesh along the lip line from corner to corner.
+  Every triangle near the mouth (within 1.3 half mouth widths along it and 1.3 lip thicknesses across, `face3d.lipPos`)
+  belongs to the upper or the lower lip by the side of the line its centre lies on; every vertex between the corners
+  that both kinds share gets a copy for the lower lip's triangles (every attribute and morph attribute copied, the
+  index widened to 32 bit when needed). The cut follows the mesh edges nearest to the line (a staircase on a coarse
+  mesh, wherever the line runs between vertex rows), so it is closed along the whole mouth; each vertex moves with the
+  lip whose triangles use it, the lower one with the jaw, and the motion tapers to nothing at the corners, where the
+  lips stay joined. Behind the opening a pocket (`face3d.mouthInterior`, 25 x 7 vertices, a child of the head bone,
+  unlit vertex colours from a dark lip red at its edges to near black in the middle) starts a little behind the
+  surface at the lip line (found from the face's vertices, else from the landmarks), reaches one lip thickness above
+  and below it behind the lips, narrows to a point a little past each corner (tucked further back there, behind the skin) and lies up to 0.6
+  half mouth widths deeper in the middle; its upper rows move with the upper lip and its lower rows with the lower lip, so through the opening it
+  reads as a rounded dark cavity and while the mouth is closed (or seen from the side) the lips hide it. Teeth inside
+  the head move with the same field (upper teeth with the upper lip, lower teeth with the jaw) and show in front of
+  the pocket's deep middle; before the split
+  they could show through the stretched skin of the lip line. A depth gate (0.3-0.7 eye distances behind the surface), a sphere behind each
+  eye (the eyeball) and a radius (fade from 1.5 to `REACH` 2 eye distances from the face centre) keep ears, the back
+  of the head and hair still; no vertex moves more than `MAX_SHIFT` 0.35 eye distances. `vrmPuppet.addFaceMorphs`
+  appends the morph targets `tb_aa` … `tb_surprised` (after a mesh's own; zero entries for normal/colour morphs;
+  geometries with absolute morphs are skipped; at most `MAX_FACE_VERTICES` 100,000 face vertices) and registers one
+  expression each; morphs apply before skinning, so each head-space delta is taken back through the vertex's own
+  linear blend skinning, whose linear part three probes give exactly in the load pose (the face then turns with the
+  head bone it follows). `autoMap` tries the `tb_*` names last, so the mapping, warnings and Pose path work
+  unchanged. A complete set of landmarks reloads the preview when it changes (on releasing a drag). Thinking stays
+  head tilt and look up. Limits: quality depends on the mesh density around the face (a face with few vertices barely
+  moves); a mesh without a vertex row on the lip line cannot be split and still stretches there; separate eyeballs
+  larger than half an eye width may be squeezed by the blink.
 - **Mask editor** ("Edit mask" on a character, `src/lib/MaskEditor.svelte`, geometry in `src/lib/maskGeometry.ts`):
   outline the figure so the avatar window shows a cut-out (it renders the image clipped to the outline, which makes
   green-screen and transparent mode useful). Tools: **Polygon** (click to add points; click the first point,
@@ -1014,7 +1093,7 @@ to `puppet.json`.
 src/                 Svelte UI (App shell, Chat, Models/Speech, Avatar page, path dialog, theme, fit toolbars, speaker queue,
                      typed API wrappers); avatar: MaskEditor/PartEditor, rig*.ts, mouthWarp, viseme, poseGen,
                      smartSelect/smartSession (shared smart select), puppet window (puppet.html, PuppetView),
-                     3D view (vrmPuppet, view3d, pose3d)
+                     3D view (vrmPuppet, view3d, pose3d, face3d)
 tests/               node --test unit tests for the pure modules
 src-tauri/src/
   lib.rs             Tauri commands, app state, process handling

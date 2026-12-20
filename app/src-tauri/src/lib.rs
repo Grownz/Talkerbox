@@ -1482,6 +1482,7 @@ pub fn run() {
             rig::avatar_fill,
             rig::avatar_model,
             rig::avatar_save_fill,
+            rig::avatar_set_thumbnail,
             rig::avatar_export,
             rig::avatar_import_package,
             links::open_link,

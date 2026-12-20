@@ -726,6 +726,43 @@ pub fn save(root: &Path, mut rig: Rig) -> Result<Rig, String> {
     Ok(rig)
 }
 
+/// A rendered preview of a 3D character (`save_thumbnail`): PNG, at most this many bytes and pixels per side.
+pub const MAX_THUMBNAIL_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_THUMBNAIL_SIDE: u32 = 1024;
+
+/// Stores a preview the main window rendered of a 3D character as its image (`image.png`, replacing the placeholder
+/// or the model's own thumbnail) and marks it in `model3d.json`, so the list and a `.tbavatar` export carry it.
+pub fn save_thumbnail(root: &Path, id: &str, png: &[u8]) -> Result<Rig, String> {
+    let mut rig = load(root, id)?;
+    if rig.engine != Engine::Model {
+        return Err("This character has no 3D model".into());
+    }
+    if png.len() > MAX_THUMBNAIL_BYTES {
+        return Err("The preview image is too large".into());
+    }
+    let (ext, width, height) = sniff_image(png)?;
+    if ext != "png" {
+        return Err("The preview image must be a PNG".into());
+    }
+    if width > MAX_THUMBNAIL_SIDE || height > MAX_THUMBNAIL_SIDE {
+        return Err(format!("The preview image may be at most {MAX_THUMBNAIL_SIDE} px per side"));
+    }
+    let dir = root.join(id);
+    let mut manifest = crate::model3d::read_manifest(&dir)?;
+    let file = "image.png";
+    crate::config::write_atomic(&dir.join(file), png)?;
+    let old = std::mem::replace(&mut rig.image, Image { file: file.into(), width, height });
+    rig.updated_at = now_ms().max(rig.updated_at + 1);
+    write_rig(&dir, &rig)?;
+    if old.file != file {
+        let _ = std::fs::remove_file(dir.join(&old.file)); // the model's own JPEG or WebP thumbnail
+    }
+    manifest.thumbnail = true;
+    let json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    crate::config::write_atomic(&dir.join(crate::model3d::MANIFEST_FILE), &json)?;
+    Ok(rig)
+}
+
 /// Stores the AI fill image of a character (`fill.png`, written atomically). PNG only, same limits as the image.
 pub fn save_fill(root: &Path, id: &str, png: &[u8]) -> Result<(), String> {
     load(root, id)?;
@@ -1084,6 +1121,17 @@ pub async fn avatar_save_fill(app: AppHandle, request: tauri::ipc::Request<'_>) 
     let id = request.headers().get("x-id").and_then(|v| v.to_str().ok()).ok_or("Missing header x-id")?.to_string();
     let (root, png) = (root(&app)?, png.clone());
     tauri::async_runtime::spawn_blocking(move || save_fill(&root, &id, &png)).await.map_err(|e| e.to_string())?
+}
+
+/// Stores a rendered preview of a 3D character as its image (raw body: PNG bytes; header `x-id`); returns the rig.
+#[tauri::command]
+pub async fn avatar_set_thumbnail(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Rig, String> {
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
+        return Err("Expected raw PNG bytes".into());
+    };
+    let id = request.headers().get("x-id").and_then(|v| v.to_str().ok()).ok_or("Missing header x-id")?.to_string();
+    let (root, png) = (root(&app)?, png.clone());
+    tauri::async_runtime::spawn_blocking(move || save_thumbnail(&root, &id, &png)).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -1545,11 +1593,32 @@ mod tests {
         let plain = import_vrm(&root, "Plain.vrm", serde_json::json!({ "name": "", "thumbnailImage": null }));
         assert_eq!((plain.name.as_str(), plain.image.width), ("Plain", 1));
         assert!(!model_info(&avatars, &plain.id).unwrap().thumbnail);
+        // A rendered preview replaces the placeholder and is marked in the manifest; it travels in an export.
+        let saved = save_thumbnail(&avatars, &plain.id, &tpng(256, 256)).unwrap();
+        assert_eq!(saved.image, Image { file: "image.png".into(), width: 256, height: 256 });
+        assert!(saved.updated_at > plain.updated_at);
+        assert_eq!(load(&avatars, &plain.id).unwrap().image, saved.image);
+        assert_eq!(image(&avatars, &plain.id).unwrap(), tpng(256, 256));
+        assert!(model_info(&avatars, &plain.id).unwrap().thumbnail);
+        // Refused: not a PNG, too large (bytes or pixels), no such character, a 2D character; nothing changes.
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0];
+        jpeg.resize(64, 0);
+        assert!(save_thumbnail(&avatars, &plain.id, &jpeg).is_err());
+        assert!(save_thumbnail(&avatars, &plain.id, b"not an image").is_err());
+        let mut big = tpng(8, 8);
+        big.resize(MAX_THUMBNAIL_BYTES + 1, 0);
+        assert!(save_thumbnail(&avatars, &plain.id, &big).unwrap_err().contains("too large"));
+        assert!(save_thumbnail(&avatars, &plain.id, &tpng(MAX_THUMBNAIL_SIDE + 1, 8)).unwrap_err().contains("px per side"));
+        assert!(save_thumbnail(&avatars, "missing", &tpng(8, 8)).is_err());
+        assert!(save_thumbnail(&avatars, "../x", &tpng(8, 8)).is_err());
+        assert_eq!(load(&avatars, &plain.id).unwrap().image, saved.image);
         // Rename keeps the engine even if the UI sends a 2D rig; parts cannot be added; 2D characters have no info.
         assert_eq!(save(&avatars, Rig { name: "Zed".into(), engine: Engine::Flat, ..rig.clone() }).unwrap().engine, Engine::Model);
         assert!(save(&avatars, Rig { parts: vec![part("a", Role::Head)], ..rig.clone() }).unwrap_err().contains("3D"));
         let flat = import_png(&root, "Anna.png", 10, 10);
         assert!(model_info(&avatars, &flat.id).is_err());
+        assert!(save_thumbnail(&avatars, &flat.id, &tpng(8, 8)).unwrap_err().contains("3D"), "a 2D character keeps its image");
+        assert_eq!(load(&avatars, &flat.id).unwrap().image, flat.image);
         // Not a model, too large: nothing is left behind.
         let bad = root.join("bad.vrm");
         std::fs::write(&bad, b"glTF nonsense").unwrap();

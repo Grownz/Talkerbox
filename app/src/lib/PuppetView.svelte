@@ -98,7 +98,7 @@
             // A separate chunk (three.js, three-vrm), loaded only now.
             const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
             const look = normLook3d(rig.look3d)
-            const v = await loadVrm(() => api.avatarModel(id), look.bones)
+            const v = await loadVrm(() => api.avatarModel(id), look.bones, look.face)
             if (token === loading) next = new VrmPuppet(host, v, docked, rig.name, look)
             else release(v.renderer, v.scene)
           } else {

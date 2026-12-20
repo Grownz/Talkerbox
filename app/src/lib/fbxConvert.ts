@@ -61,8 +61,64 @@ export function placement(root: THREE.Object3D, unitScaleFactor: number): { scal
 }
 
 /**
+ * Gives vertices that lie at (nearly) the same spot the average of their skin weights. Models cut into texture shells
+ * have one vertex per shell along every seam; with different weights the shells part when a bone turns (the relaxed
+ * arms) and show dark gaps. Neighbours within `radius` of a vertex are averaged (the catgirl models of catcar-mods use
+ * 0.006 m on a figure of about 1.7 m); the four strongest influences are kept and renormalised.
+ */
+export function weldSkinWeights(geometry: THREE.BufferGeometry, radius: number): void {
+  const pos = geometry.getAttribute('position')
+  const idx = geometry.getAttribute('skinIndex')
+  const wgt = geometry.getAttribute('skinWeight')
+  if (!pos || !idx || !wgt || !(radius > 0)) return
+  const cell = (v: number) => Math.floor(v / radius)
+  const grid = new Map<string, number[]>()
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`
+  for (let i = 0; i < pos.count; i++) {
+    const k = key(cell(pos.getX(i)), cell(pos.getY(i)), cell(pos.getZ(i)))
+    const l = grid.get(k)
+    if (l) l.push(i)
+    else grid.set(k, [i])
+  }
+  const outIdx = new Float32Array(pos.count * 4)
+  const outWgt = new Float32Array(pos.count * 4)
+  const r2 = radius * radius
+  for (let i = 0; i < pos.count; i++) {
+    const [x, y, z] = [pos.getX(i), pos.getY(i), pos.getZ(i)]
+    const sum = new Map<number, number>()
+    let n = 0
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++)
+          for (const j of grid.get(key(cell(x) + dx, cell(y) + dy, cell(z) + dz)) ?? []) {
+            if ((pos.getX(j) - x) ** 2 + (pos.getY(j) - y) ** 2 + (pos.getZ(j) - z) ** 2 > r2) continue
+            n++
+            for (let c = 0; c < 4; c++) {
+              const w = wgt.getComponent(j, c)
+              if (w > 0) sum.set(idx.getComponent(j, c), (sum.get(idx.getComponent(j, c)) ?? 0) + w)
+            }
+          }
+    const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, 4)
+    const total = top.reduce((a, [, w]) => a + w, 0)
+    if (!(n > 0 && total > 0)) {
+      for (let c = 0; c < 4; c++) {
+        outIdx[i * 4 + c] = idx.getComponent(i, c)
+        outWgt[i * 4 + c] = wgt.getComponent(i, c)
+      }
+      continue
+    }
+    top.forEach(([bone, w], c) => {
+      outIdx[i * 4 + c] = bone
+      outWgt[i * 4 + c] = w / total
+    })
+  }
+  geometry.setAttribute('skinIndex', new THREE.BufferAttribute(outIdx, 4))
+  geometry.setAttribute('skinWeight', new THREE.BufferAttribute(outWgt, 4))
+}
+
+/**
  * The FBX file as a binary glTF: skinned meshes with their skeleton and blend shapes (morph targets), materials as
- * PBR materials (colour, opacity, sides; no emission, so no glow where an exporter wrote white emissive colour) that
+ * PBR materials (colour, opacity, drawn on both sides so a shell that opens in motion shows cloth, not the inside; no emission, so no glow where an exporter wrote white emissive colour) that
  * name their textures for Rust, no lights, cameras or animation clips. Throws what FBXLoader throws for files it
  * cannot read.
  */
@@ -88,7 +144,7 @@ export async function fbxToGlb(fbx: ArrayBuffer): Promise<ArrayBuffer> {
     let s = materials.get(m)
     if (!s) {
       const p = m as THREE.MeshPhongMaterial & { map?: { ID?: number } | null; normalMap?: { ID?: number } | null }
-      s = new THREE.MeshStandardMaterial({ name: m.name, color: p.color, opacity: m.opacity, transparent: m.transparent, alphaTest: m.alphaTest, side: m.side, vertexColors: m.vertexColors, roughness: 1, metalness: 0 })
+      s = new THREE.MeshStandardMaterial({ name: m.name, color: p.color, opacity: m.opacity, transparent: m.transparent, alphaTest: m.alphaTest, side: THREE.DoubleSide, vertexColors: m.vertexColors, roughness: 1, metalness: 0 })
       s.userData = { [TEXTURE_KEY]: { base: p.map?.ID, normal: p.normalMap?.ID } }
       materials.set(m, s)
       m.dispose()
@@ -110,6 +166,10 @@ export async function fbxToGlb(fbx: ArrayBuffer): Promise<ArrayBuffer> {
     // glTF's v runs down the image, FBX's (and three's) up. GLTFExporter would flip the images instead, but Rust puts
     // the original images in, so the texture coordinates are flipped here.
     for (const [name, uv] of Object.entries(geometry.attributes)) if (/^uv\d*$/.test(name)) for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i))
+    geometry.computeBoundingBox()
+    const size = geometry.boundingBox?.getSize(new THREE.Vector3()).length() ?? 0
+    // 0.006 m on a figure about 2 m across the box: 0.3 % of the diagonal.
+    weldSkinWeights(geometry, 0.003 * size)
     mesh.geometry = geometry
     const dict = mesh.morphTargetDictionary
     if (dict) {

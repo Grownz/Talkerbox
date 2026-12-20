@@ -177,7 +177,7 @@ pub struct Manifest {
     /// version (`2.0`, `2.1`); FBX: the FBX version (`7.1` to `7.7`).
     pub spec_version: String,
     pub stats: Stats,
-    /// The character image is the model's own thumbnail (else a placeholder).
+    /// The character image is the model's own thumbnail or a preview rendered by the app (`rig::save_thumbnail`); else a placeholder.
     pub thumbnail: bool,
     pub meta: Meta,
     /// MMD and FBX only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
@@ -189,6 +189,10 @@ pub struct Manifest {
 pub const LOOK_TARGETS: [&str; 11] = ["aa", "ih", "ee", "oh", "ou", "blink", "happy", "sad", "angry", "surprised", "lookUp"];
 /// Bones a joint can be chosen for in "Edit model" (`BONE_TARGETS` in src/lib/look3d.ts).
 pub const BONE_TARGETS: [&str; 11] = ["hips", "spine", "chest", "neck", "head", "leftUpperArm", "leftLowerArm", "leftHand", "rightUpperArm", "rightLowerArm", "rightHand"];
+/// Face landmarks for generated expressions (`FACE_ROLES` in src/lib/look3d.ts).
+pub const FACE_ROLES: [&str; 9] = ["eyeL", "eyeR", "browL", "browR", "lipU", "lipL", "mouthL", "mouthR", "mouth"];
+/// Largest landmark coordinate, head-bone space in the model's units (`MAX_FACE_COORD` in src/lib/look3d.ts).
+pub const MAX_FACE_COORD: f64 = 10000.0;
 /// Longest stored expression or joint name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
 pub const MAX_EXPRESSION_CHARS: usize = 64;
 const LIGHT_PRESETS: [&str; 4] = ["neutral", "warm", "cool", "dim"];
@@ -202,6 +206,8 @@ pub const ZOOM_PCT: [f64; 2] = [50.0, 200.0];
 pub const PAN_PCT: [f64; 2] = [-50.0, 50.0];
 /// Larger collider radii lift hair and clothes off the body; above 125 % they start to stand off from the head.
 pub const COLLIDER_PCT: [f64; 2] = [100.0, 125.0];
+/// Crease angle of the smooth shading of plain glTF models, degrees; 0 keeps the model's own normals.
+pub const SMOOTH_DEG: [f64; 2] = [0.0, 90.0];
 
 /// Per-character settings of a 3D character (`look3d` in rig.json, edited in "Edit model"). Every field has a default,
 /// so older or partial files read; `clamp` brings hand-edited or packaged values back into range.
@@ -212,6 +218,8 @@ pub struct Look3d {
     pub map: std::collections::BTreeMap<String, String>,
     /// Bone (`BONE_TARGETS`) -> joint of the model (node name or `#<n>`); a missing bone is found by the UI.
     pub bones: std::collections::BTreeMap<String, String>,
+    /// Role (`FACE_ROLES`) -> landmark in head-bone space at rest; the UI generates expressions from it. Empty = none.
+    pub face: std::collections::BTreeMap<String, [f64; 3]>,
     /// `neutral`, `warm`, `cool` or `dim`.
     pub light: String,
     pub light_azimuth: f64,
@@ -226,6 +234,7 @@ pub struct Look3d {
     pub zoom: f64,
     pub pan: f64,
     pub collider_radius: f64,
+    pub smooth: f64,
 }
 
 impl Default for Look3d {
@@ -233,6 +242,7 @@ impl Default for Look3d {
         Self {
             map: Default::default(),
             bones: Default::default(),
+            face: Default::default(),
             light: "neutral".into(),
             light_azimuth: 27.0,
             light_elevation: 34.0,
@@ -245,13 +255,14 @@ impl Default for Look3d {
             zoom: 100.0,
             pan: 0.0,
             collider_radius: 100.0,
+            smooth: 60.0,
         }
     }
 }
 
 impl Look3d {
-    /// Numbers into their ranges, unknown presets and framings to the default, and only known targets and bones with
-    /// short names without control characters (bones: not empty).
+    /// Numbers into their ranges, unknown presets and framings to the default, only known targets and bones with
+    /// short names without control characters (bones: not empty), and known face landmarks within MAX_FACE_COORD.
     pub fn clamp(&mut self) {
         let d = Look3d::default();
         let fit = |v: &mut f64, [lo, hi]: [f64; 2]| *v = v.clamp(lo, hi);
@@ -263,6 +274,7 @@ impl Look3d {
         fit(&mut self.zoom, ZOOM_PCT);
         fit(&mut self.pan, PAN_PCT);
         fit(&mut self.collider_radius, COLLIDER_PCT);
+        fit(&mut self.smooth, SMOOTH_DEG);
         if !LIGHT_PRESETS.contains(&self.light.as_str()) {
             self.light = d.light;
         }
@@ -272,6 +284,12 @@ impl Look3d {
         let name = |v: &str| v.chars().count() <= MAX_EXPRESSION_CHARS && !v.chars().any(char::is_control);
         self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && name(v));
         self.bones.retain(|k, v| BONE_TARGETS.contains(&k.as_str()) && !v.is_empty() && name(v));
+        self.face.retain(|k, v| FACE_ROLES.contains(&k.as_str()) && v.iter().all(|x| x.is_finite()));
+        for v in self.face.values_mut() {
+            for x in v.iter_mut() {
+                *x = x.clamp(-MAX_FACE_COORD, MAX_FACE_COORD);
+            }
+        }
     }
 }
 
@@ -497,7 +515,7 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         let meta = Meta { authors: field(p, "author").into_iter().collect(), generator: field(p, "generator"), ..meta_pmx(p) };
         (Format::Fbx, version.to_string(), meta, None)
     } else {
-        // shortcut: a plain glTF model has no thumbnail (the placeholder is shown); render one if the list needs it.
+        // A plain glTF model has no thumbnail: the main window renders one after the import (rig::save_thumbnail).
         let version = g["asset"]["version"].as_str().unwrap_or("2.0").chars().take(16).collect();
         (Format::Glb, version, meta_glb(&g), None)
     };
@@ -1302,6 +1320,7 @@ pub(crate) mod tests {
             ("zoom", ZOOM_PCT),
             ("pan", PAN_PCT),
             ("colliderRadius", COLLIDER_PCT),
+            ("smooth", SMOOTH_DEG),
         ];
         for (k, r) in rust {
             assert_eq!(limit(k), r, "{k}");
@@ -1321,6 +1340,8 @@ pub(crate) mod tests {
         assert!(ts.contains(&format!("export const LIGHT_PRESETS: readonly LightPreset[] = {}", serde_json::to_string(&LIGHT_PRESETS).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const FRAMINGS: readonly Framing[] = {}", serde_json::to_string(&FRAMINGS).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const BONE_TARGETS = {} as const", serde_json::to_string(&BONE_TARGETS).unwrap().replace('"', "'").replace(',', ", "))));
+        assert!(ts.contains(&format!("export const FACE_ROLES = {} as const", serde_json::to_string(&FACE_ROLES).unwrap().replace('"', "'").replace(',', ", "))));
+        assert!(ts.contains(&format!("export const MAX_FACE_COORD = {MAX_FACE_COORD}\n")));
         // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
     }
 
@@ -1383,19 +1404,27 @@ pub(crate) mod tests {
         assert_eq!((l.zoom, l.outline, l.shadow, l.collider_radius), (150.0, false, true, 100.0));
         let mut l: Look3d = serde_json::from_value(json!({
             "lightAzimuth": 999, "lightElevation": -90, "lightIntensity": 500, "ambient": -1, "shadowStrength": 101,
-            "zoom": 10, "pan": 80, "colliderRadius": 300, "light": "sunset", "framing": "wide",
+            "zoom": 10, "pan": 80, "colliderRadius": 300, "smooth": 400, "light": "sunset", "framing": "wide",
             "map": { "aa": "A", "happy": "", "nose": "x", "blink": "x".repeat(MAX_EXPRESSION_CHARS + 1), "sad": "bad\nname" },
-            "bones": { "head": "bone_5", "leftHand": "#12", "tail": "bone_1", "neck": "", "hips": "x".repeat(MAX_EXPRESSION_CHARS + 1), "chest": "a\tb" }
+            "bones": { "head": "bone_5", "leftHand": "#12", "tail": "bone_1", "neck": "", "hips": "x".repeat(MAX_EXPRESSION_CHARS + 1), "chest": "a\tb" },
+            "face": { "eyeL": [0.03, 0.07, 0.09], "mouth": [0, 1e9, -1e9], "nose": [0, 0, 0] }
         }))
         .unwrap();
         l.clamp();
         assert_eq!((l.light_azimuth, l.light_elevation, l.light_intensity, l.ambient, l.shadow_strength), (180.0, -30.0, 200.0, 0.0, 100.0));
-        assert_eq!((l.zoom, l.pan, l.collider_radius), (50.0, 50.0, COLLIDER_PCT[1]));
+        assert_eq!((l.zoom, l.pan, l.collider_radius, l.smooth), (50.0, 50.0, COLLIDER_PCT[1], SMOOTH_DEG[1]));
         assert_eq!((l.light.as_str(), l.framing.as_str()), ("neutral", "auto"));
         let map: Vec<(&str, &str)> = l.map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(map, [("aa", "A"), ("happy", "")], "unknown targets, long names and control characters are dropped");
         let bones: Vec<(&str, &str)> = l.bones.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(bones, [("head", "bone_5"), ("leftHand", "#12")], "unknown bones, empty, long and control-character joints are dropped");
+        let face: Vec<(&str, [f64; 3])> = l.face.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(face, [("eyeL", [0.03, 0.07, 0.09]), ("mouth", [0.0, MAX_FACE_COORD, -MAX_FACE_COORD])], "unknown roles dropped, coordinates clamped");
+        let mut nan = Look3d::default();
+        nan.face.insert("eyeR".into(), [f64::NAN, 0.0, 0.0]);
+        nan.clamp();
+        assert!(nan.face.is_empty(), "non-finite landmarks are dropped");
+        assert!(serde_json::from_value::<Look3d>(json!({ "face": { "eyeL": [1, 2] } })).is_err(), "a landmark has three numbers");
         // Values in range stay as they are; the collider never goes below the model's own size.
         let mut ok = Look3d { collider_radius: 50.0, ..Look3d::default() };
         ok.clamp();

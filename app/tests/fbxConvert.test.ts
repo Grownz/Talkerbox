@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { TEXTURE_KEY, fbxToGlb, placement, shortMorphNames } from '../src/lib/fbxConvert.ts'
+import { TEXTURE_KEY, fbxToGlb, placement, shortMorphNames, weldSkinWeights } from '../src/lib/fbxConvert.ts'
 import { autoMap } from '../src/lib/look3d.ts'
 import { ARM_DOWN, armRestDown } from '../src/lib/pose3d.ts'
 import { glbVrm } from '../src/lib/vrmPuppet.ts'
@@ -34,6 +34,20 @@ const load = async (glb: ArrayBuffer) => {
   const at = (b: Parameters<typeof vrm.humanoid.getRawBoneNode>[0]) => vrm.humanoid.getRawBoneNode(b)!.getWorldPosition(new THREE.Vector3())
   return { gltf, vrm, missing, at }
 }
+
+test('vertices at the same spot share their averaged skin weights, far ones keep theirs', () => {
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 5, 0, 0], 3))
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute([0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0], 4))
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4))
+  weldSkinWeights(g, 0.01)
+  const w = (v: number) => Object.fromEntries([0, 1, 2, 3].map((c) => [g.getAttribute('skinIndex').getComponent(v, c), g.getAttribute('skinWeight').getComponent(v, c)]).filter(([, x]) => x > 0))
+  for (const v of [0, 1]) {
+    near(w(v)[0], 0.5)
+    near(w(v)[1], 0.5)
+  }
+  near(w(2)[2], 1)
+})
 
 test('morph names lose a blend shape node prefix unless that makes two the same', () => {
   assert.deepEqual(shortMorphNames(['jawOpen', 'blendShape1.eyesClosed', 'a.b.mouthSmile', 'x.']), ['jawOpen', 'eyesClosed', 'mouthSmile', 'x.'])

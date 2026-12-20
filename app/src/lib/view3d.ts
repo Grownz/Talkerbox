@@ -6,8 +6,10 @@
 export const FOV = 25
 /** A view at least this much taller than wide shows the whole figure; a squarer or wider one the head and chest. */
 export const FULL_BODY_RATIO = 1.2
-/** Room around the full figure. */
-const MARGIN = 1.08
+/** Room around the full figure: the view is this much higher than the figure (about 2 % above and below). */
+const MARGIN = 1.04
+/** Figure height (metres) the head-and-chest framing is made for: 0.65 m high around the head; other figures scale it. */
+const BUST_FIGURE = 1.6
 /** Frame rate cap of the 3D view: a 144 Hz screen must not make it render (and cost) more than 60 fps. */
 export const MAX_FPS = 60
 
@@ -17,13 +19,83 @@ export const fullBody = (w: number, h: number) => h >= w * FULL_BODY_RATIO
 /**
  * Camera height and distance (metres) for a figure whose rest-pose bounds are `minY..maxY` high and `width` wide,
  * head at `headY`, in a view of `aspect` (w / h). Full body: the bounds with a margin; bust: a fixed window around
- * the head, as VRM models are in metres at human scale.
+ * the head, as VRM models are in metres at human scale. `front` is how far the figure reaches towards the camera: parts
+ * that near look larger, so the full figure keeps that much more distance (no cut-off hands or toes, and no more
+ * empty space than the margin above and below).
  */
-export function frameCamera(full: boolean, minY: number, maxY: number, width: number, headY: number, aspect: number) {
-  const [cy, height, wide] = full ? [(minY + maxY) / 2, (maxY - minY) * MARGIN, width * MARGIN] : [headY - 0.12, 0.65, 0.55]
+export function frameCamera(full: boolean, minY: number, maxY: number, width: number, headY: number, aspect: number, front = 0, reach?: Reach) {
+  // The bust is made for a figure of BUST_FIGURE metres and scales with the figure; it always shows the top of the head.
+  const k = Math.min(2, Math.max(0.5, (maxY - minY) / BUST_FIGURE || 1))
+  const bustY = Math.max(headY - 0.12 * k, maxY - 0.48 * 0.65 * k)
+  const [cy, height, wide] = full ? [(minY + maxY) / 2, (maxY - minY) * MARGIN, width * MARGIN] : [Number.isFinite(bustY) ? bustY : headY - 0.12, 0.65 * k, 0.55 * k]
   const tan = Math.tan(((FOV / 2) * Math.PI) / 180)
   const a = aspect > 0 ? aspect : 1
-  return { y: cy, dist: Math.max(height / 2 / tan, wide / 2 / (tan * a)) }
+  const near = full ? Math.max(0, front) : 0
+  const across = wide / 2 / (tan * a) + near
+  // The vertices' reach: the height and its centre exactly as the camera sees them, so the margin is even.
+  if (full && reach && Number.isFinite(reach.up + reach.down) && reach.up + reach.down > 0)
+    return { y: (reach.up - reach.down) / 2, dist: Math.max(((reach.up + reach.down) / 2) * (MARGIN / tan), across) }
+  return { y: cy, dist: Math.max(height / 2 / tan + near, across) }
+}
+
+/**
+ * How high and how low a figure reaches as the camera sees it: the largest `y + t z` and `t z - y` over its points
+ * (`y` up, `z` towards the camera, t = tan(FOV / 2) / MARGIN), since a point that reaches forward looks larger. With
+ * them frameCamera puts the camera at (up - down) / 2 and as far back as (up + down) / 2 / t needs, which fits every
+ * point with the same margin above and below; the bounding box alone would centre on its middle and assume its
+ * front-most point at the very top (`front`), leaving uneven room.
+ */
+export interface Reach {
+  up: number
+  down: number
+}
+export function addReach(r: Reach, y: number, z: number) {
+  const tz = (z * Math.tan(((FOV / 2) * Math.PI) / 180)) / MARGIN
+  r.up = Math.max(r.up, y + tz)
+  r.down = Math.max(r.down, tz - y)
+}
+
+/** Side (px) of the key light's shadow map: about 2 mm per texel on a 1.6 m figure. */
+export const SHADOW_MAP = 1024
+
+/**
+ * The orthographic shadow camera of a directional light shining from `dir` (towards the light) onto the box `min` ..
+ * `max`, grown by `pad` of its size on every side (gestures, sway, swinging hair): its bounds in the light's view (as
+ * three's DirectionalLightShadow camera looks from `position` at `target`, up +y), so the shadow map covers just the
+ * figure whatever the window, and `normalBias` (1.5 texels of a SHADOW_MAP map) against shadow acne. Null for an empty
+ * box or no direction.
+ */
+export function shadowFrustum(min: readonly number[], max: readonly number[], dir: readonly number[], pad = 0.15) {
+  const len = Math.hypot(dir[0], dir[1], dir[2])
+  const size = [0, 1, 2].map((i) => max[i] - min[i])
+  if (!(len > 0) || !size.every((s) => Number.isFinite(s) && s >= 0) || !size.some((s) => s > 0)) return null
+  const lo = [0, 1, 2].map((i) => min[i] - pad * size[i])
+  const hi = [0, 1, 2].map((i) => max[i] + pad * size[i])
+  const target = [0, 1, 2].map((i) => (lo[i] + hi[i]) / 2)
+  const z = dir.map((v) => v / len)
+  const far = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+  const position = [0, 1, 2].map((i) => target[i] + z[i] * far)
+  // x = up x z, y = z x x (Matrix4.lookAt); straight up or down (not reachable with the light sliders) takes +z as up.
+  let x = [z[2], 0, -z[0]]
+  if (Math.hypot(x[0], x[2]) < 1e-6) x = [1, 0, 0]
+  const xl = Math.hypot(x[0], x[1], x[2])
+  x = x.map((v) => v / xl)
+  const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]]
+  const b = { left: Infinity, right: -Infinity, bottom: Infinity, top: -Infinity, near: Infinity, far: -Infinity }
+  for (const cx of [lo[0], hi[0]])
+    for (const cy of [lo[1], hi[1]])
+      for (const cz of [lo[2], hi[2]]) {
+        const v = [cx - position[0], cy - position[1], cz - position[2]]
+        const [px, py, depth] = [v[0] * x[0] + v[1] * x[1] + v[2] * x[2], v[0] * y[0] + v[1] * y[1] + v[2] * y[2], -(v[0] * z[0] + v[1] * z[1] + v[2] * z[2])]
+        b.left = Math.min(b.left, px)
+        b.right = Math.max(b.right, px)
+        b.bottom = Math.min(b.bottom, py)
+        b.top = Math.max(b.top, py)
+        b.near = Math.min(b.near, depth)
+        b.far = Math.max(b.far, depth)
+      }
+  const normalBias = (1.5 * Math.max(b.right - b.left, b.top - b.bottom)) / SHADOW_MAP
+  return { ...b, near: Math.max(0.001, b.near), position, target, normalBias }
 }
 
 /** Device pixel ratio for the canvas: at most 2 (no visible gain above), docked at most 1.5 (it shares the chat's thread). */

@@ -31,6 +31,7 @@
   import { formatText, licenceRows, licenceWarnings, needsRightsConfirm, rightsQuestion, type ModelManifest } from './model3d'
   import PartEditor from './PartEditor.svelte'
   import { maskOutline, type Rig } from './rig'
+  import { normLook3d } from './look3d'
   import { MAX_SPRING_PCT, MIN_DAMPING_PCT } from './view3d'
 
   let { settings = $bindable(), onError }: { settings: Settings; onError: (msg: string) => void } = $props()
@@ -69,6 +70,8 @@
   }
 
   // shortcut: thumbnails decode the full image (max 20 MB each); store a small preview if lists get long.
+  // Keyed by id and change time, so a new image (a rendered 3D preview, an edit) is loaded again.
+  const thumbKey = (c: Rig) => `${c.id}:${c.updatedAt}`
   let refreshing = 0
   async function refresh() {
     const token = ++refreshing
@@ -80,14 +83,14 @@
       const infos: Record<string, ModelManifest> = {}
       for (const c of list) if (c.engine === '3d') await api.avatarModelInfo(c.id).then((m) => (infos[c.id] = m), (e) => onError(`${c.name}: ${errText(e)}`))
       if (token === refreshing) models = infos
-      for (const c of list) next[c.id] = old[c.id] ?? URL.createObjectURL(await api.avatarImage(c))
+      for (const c of list) next[thumbKey(c)] = old[thumbKey(c)] ?? URL.createObjectURL(await api.avatarImage(c))
       if (token !== refreshing) throw null // a newer refresh (or unmount) owns the thumbnails
-      for (const [id, url] of Object.entries(old)) if (!next[id]) URL.revokeObjectURL(url)
+      for (const [k, url] of Object.entries(old)) if (!next[k]) URL.revokeObjectURL(url)
       thumbs = next
       if (settings.avatarActive && !characters.some((c) => c.id === settings.avatarActive)) settings.avatarActive = null
     } catch (e) {
       // Free the thumbnails this call made (each up to 20 MB); the ones it reused stay with `old`.
-      for (const [id, url] of Object.entries(next)) if (old[id] !== url) URL.revokeObjectURL(url)
+      for (const [k, url] of Object.entries(next)) if (old[k] !== url) URL.revokeObjectURL(url)
       if (e !== null) onError(`Loading characters failed: ${errText(e)}`)
     }
   }
@@ -180,12 +183,26 @@
           const rig = await (kind === 'image' ? api.avatarImportImage(path) : kind === 'model' ? api.avatarImportModel(path) : api.avatarImportPackage(path))
           await refresh()
           settings.avatarActive = rig.id
+          if (rig.engine === '3d' && models[rig.id]?.thumbnail === false) await renderThumbnail(rig)
         } catch (e) {
           onError(`Import failed: ${errText(e)}`)
         }
       }
     } finally {
       importing = false
+    }
+  }
+
+  /** Renders a preview image for a 3D character that has none (GLB, FBX, MMD, a VRM without one); on any failure the placeholder stays, silently. */
+  async function renderThumbnail(c: Rig) {
+    try {
+      const { modelThumbnail } = await import('./vrmPuppet')
+      const png = await modelThumbnail(() => api.avatarModel(c.id), normLook3d(c.look3d))
+      if (!png) return
+      await api.avatarSetThumbnail(c.id, png)
+      await refresh()
+    } catch {
+      // The import itself succeeded; a missing preview is no error worth reporting.
     }
   }
 
@@ -530,7 +547,7 @@
           aria-label={`Show ${c.name} in the avatar window`}
           title={`Show ${c.name} in the avatar window`}
         />
-        {#if thumbs[c.id]}<span class="thumb"><img src={thumbs[c.id]} alt="" style:clip-path={clip(c)} /></span>{:else}<span class="ic"><Icon name="user" /></span>{/if}
+        {#if thumbs[thumbKey(c)]}<span class="thumb"><img src={thumbs[thumbKey(c)]} alt="" style:clip-path={clip(c)} /></span>{:else}<span class="ic"><Icon name="user" /></span>{/if}
         <span class="txt">
           <input
             class="cname"

@@ -91,6 +91,7 @@ permissions = [
   "allow-avatar-fill",
   "allow-avatar-model",
   "allow-avatar-save-fill",
+  "allow-avatar-set-thumbnail",
   "allow-avatar-export",
   "allow-avatar-import-package",
   "allow-open-link",

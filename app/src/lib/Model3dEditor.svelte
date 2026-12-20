@@ -1,6 +1,6 @@
 <script lang="ts">
   // "Edit model" for a 3D character: which model expression drives each mouth shape, blink and mood, which joint is
-  // which bone (plain glTF models), light, outline, shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
+  // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
   // lazily like in the avatar window) driven by the same PoseGen path. Saved as `look3d` in rig.json (look3d.ts).
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
@@ -9,7 +9,26 @@
   import { MOODS, type Mood } from './emotion'
   import { testEnvelope } from './envelope'
   import Icon from './Icon.svelte'
-  import { BONE_TARGETS, FRAMINGS, LIGHT_PRESETS, LIMITS, TARGETS, autoMap, defaultLook3d, normLook3d, resolveMap, type Look3d, type Target } from './look3d'
+  import {
+    BONE_TARGETS,
+    FACE_PREFIX,
+    FACE_REQUIRED,
+    FACE_ROLES,
+    FACE_TARGETS,
+    FRAMINGS,
+    LIGHT_PRESETS,
+    LIMITS,
+    TARGETS,
+    autoMap,
+    defaultLook3d,
+    faceReady,
+    normLook3d,
+    resolveMap,
+    type FaceRole,
+    type Look3d,
+    type Target,
+    type Vec3,
+  } from './look3d'
   import { missingExpressionPresets } from './pose3d'
   import { PoseGen } from './poseGen'
   import type { Rig } from './rig'
@@ -34,6 +53,17 @@
     lookUp: 'Look up (thinking)',
   }
   const MOOD_LABELS: Record<Mood, string> = { joy: 'Joy', sadness: 'Sadness', anger: 'Anger', surprise: 'Surprise', thinking: 'Thinking' }
+  const FACE_LABELS: Record<FaceRole, string> = {
+    eyeL: 'Left eye',
+    eyeR: 'Right eye',
+    browL: 'Left brow',
+    browR: 'Right brow',
+    lipU: 'Upper lip',
+    lipL: 'Lower lip',
+    mouth: 'Mouth centre',
+    mouthL: 'Left mouth corner',
+    mouthR: 'Right mouth corner',
+  }
   const PRESET_LABELS = { neutral: 'Neutral', warm: 'Warm', cool: 'Cool', dim: 'Dim' }
   const FRAMING_LABELS = { auto: 'Auto (by window shape)', bust: 'Head and chest', full: 'Whole figure' }
   const BONE_LABELS: Record<string, string> = {
@@ -68,16 +98,25 @@
   let puppet = $state.raw<VrmPuppet | null>(null)
   let names = $state<string[]>([])
   let lookAt = $state(true)
-  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null })
+  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true })
   /** MMD and FBX models: textures that are missing or could not be converted (from the manifest). */
   let missingTextures = $state<string[]>([])
   let host: HTMLDivElement
   let dialog: HTMLDivElement
 
-  // Preview controls: talking (a silent test sentence, repeated), and a mood held at a strength.
+  // Preview controls: talking (a silent test sentence, repeated), blink and each mood (percent, as in the parts editor).
   let talking = $state(false)
-  let mood = $state<Mood | 'neutral'>('neutral')
-  let strength = $state(100)
+  let blink = $state(0)
+  let moods = $state<Record<Mood, number>>({ joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 })
+  function resetPose() {
+    blink = 0
+    for (const k of MOODS) moods[k] = 0
+  }
+
+  // Face parts: the landmark being placed (a click on the model sets it) or dragged, and whether the dots show.
+  let placing = $state<FaceRole | null>(null)
+  let drag = $state<{ role: FaceRole; p: Vec3 | null } | null>(null)
+  let showDots = $state(true)
 
   const key = () => JSON.stringify(draft)
   const dirty = $derived(loaded && key() !== clean)
@@ -85,6 +124,55 @@
   const resolved = $derived(resolveMap(draft.map, names))
   const targets = $derived(TARGETS.filter((t) => t !== 'lookUp' || !lookAt))
   const missing = $derived(loaded ? missingExpressionPresets(targets.filter((t) => resolved[t]), lookAt) : [])
+  /** The model has none of the expressions face landmarks stand in for (or landmarks are set already). */
+  const ownAuto = $derived(autoMap(names.filter((n) => !n.startsWith(FACE_PREFIX))))
+  const showFace = $derived(loaded && (FACE_TARGETS.every((t) => !ownAuto[t]) || Object.keys(draft.face).length > 0))
+  const faceHint = $derived(
+    placing
+      ? `Click the ${FACE_LABELS[placing].toLowerCase()} on the model in the preview; Esc cancels.`
+      : faceReady(draft.face)
+        ? draft.face.lipU && draft.face.lipL
+          ? 'Drag a marker to move it; the expressions are made again when you let go. Check them with Talk, Blink and the mood sliders.'
+          : 'Place the upper and the lower lip as well (the middle of their outer edges): the lips then part when the mouth opens.'
+        : `Press Place, then click the part on the model in the preview. Needed: ${FACE_REQUIRED.map((r) => FACE_LABELS[r].toLowerCase()).join(', ')}. Place each lip at the middle of its outer edge (the top of the upper lip, the bottom of the lower lip).`,
+  )
+
+  function placeNext(role: FaceRole) {
+    // After a needed part, the next needed one that is still missing is armed, so the clicks follow each other.
+    placing = FACE_REQUIRED.includes(role) ? (FACE_REQUIRED.find((r) => !draft.face[r]) ?? null) : null
+  }
+  let pickRaf = 0
+  function stageDown(e: PointerEvent) {
+    if (!puppet || e.button !== 0) return
+    const role = placing ?? (showDots ? puppet.markerAt(e.clientX, e.clientY) : null)
+    if (!role) return
+    e.preventDefault()
+    drag = { role, p: puppet.pick(e.clientX, e.clientY) ?? draft.face[role] ?? null }
+    host.setPointerCapture(e.pointerId)
+  }
+  function stageMove(e: PointerEvent) {
+    if (!drag || pickRaf) return
+    const [x, y] = [e.clientX, e.clientY]
+    // One ray per frame: a ray over a large skinned mesh is not free.
+    pickRaf = requestAnimationFrame(() => {
+      pickRaf = 0
+      const p = drag && puppet?.pick(x, y)
+      if (drag && p) drag = { ...drag, p }
+    })
+  }
+  function stageUp() {
+    if (!drag) return
+    const { role, p } = drag
+    drag = null
+    if (!p) return
+    draft.face[role] = p
+    if (placing === role) placeNext(role)
+  }
+  $effect(() => {
+    const face = $state.snapshot(draft.face) as Look3d['face']
+    if (drag?.p) face[drag.role] = drag.p
+    puppet?.showMarkers(face, drag?.role ?? placing, showDots && showFace)
+  })
 
   /** Select value of a target: `a:` detected, `n:` none, `e:<name>` a chosen expression. */
   const jointLabel = (key: string | undefined) => (key === undefined ? 'none found' : (traits.skeleton?.joints.find((j) => j.key === key)?.label ?? key))
@@ -112,27 +200,31 @@
   })
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
 
-  // The preview: loaded at the start and again when the bone choices change (the humanoid is built at load).
+  // The preview: loaded at the start and again when the bone choices or the complete face landmarks change (the
+  // humanoid and the generated expressions are built at load).
   let alive = true
-  let shownBones = ''
+  let shownKey = ''
+  /** What the model is built from at load: the bones and, once complete, the face landmarks. */
+  const buildKey = () => JSON.stringify([draft.bones, faceReady(draft.face)])
   let reloads = 0
   let bytes: Promise<ArrayBuffer> | null = null
   async function loadPreview() {
     const bones = $state.snapshot(draft.bones) as Look3d['bones']
-    shownBones = JSON.stringify(bones)
+    const face = $state.snapshot(draft.face) as Look3d['face']
+    shownKey = buildKey()
     const token = ++reloads
     const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones)
+    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones, face)
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
-    const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d)
+    const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true)
     names = p.expressions.names
     lookAt = p.expressions.lookAt
     traits = p.traits
     puppet = p
   }
   $effect(() => {
-    if (loaded && JSON.stringify(draft.bones) !== shownBones)
+    if (loaded && !drag && buildKey() !== shownKey)
       loadPreview().catch((e) => {
         failed = true
         status = `The preview could not be reloaded: ${errText(e)}`
@@ -165,6 +257,27 @@
     }
   }
 
+  // The preview as it is shown now (pose, camera, sliders) becomes the character's image in the list.
+  let shooting = $state(false)
+  async function updateImage() {
+    if (!puppet || shooting) return
+    shooting = true
+    failed = false
+    try {
+      const png = await puppet.snapshot()
+      if (!png) throw new Error('the preview could not be encoded')
+      const r = await api.avatarSetThumbnail(rig.id, png)
+      base = { ...base, image: r.image, updatedAt: r.updatedAt }
+      status = 'Preview image updated.'
+      onSaved(base)
+    } catch (e) {
+      failed = true
+      status = `Updating the preview image failed: ${errText(e)}`
+    } finally {
+      shooting = false
+    }
+  }
+
   async function requestClose() {
     if (
       dirty &&
@@ -177,7 +290,8 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault()
-      void requestClose()
+      if (placing) placing = null
+      else void requestClose()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
       void save()
@@ -209,10 +323,12 @@
         const s: AvatarSentence = { startMs: now() + 100, hopMs: 20, envelope, ...testVisemes(envelope.length), source: 'test' }
         queue.push(s)
       } else if (!talking && queue.size) queue.clear()
-      gen.setExpression(settings.avatarExpression, settings.avatarMoods)
       const m = queue.sample(now())
-      const emotion = mood === 'neutral' ? m.emotion : { kind: mood, strength: strength / 100 }
-      puppet?.frame(gen.step(t, m.level, still.matches, { ...m, emotion }), still.matches ? 0 : t)
+      const pose = gen.step(t, m.level, still.matches, m)
+      // The sliders hold blink and moods as the parts editor's preview does (pose3d maps them like in the avatar window).
+      pose.blink = Math.max(pose.blink, blink / 100)
+      for (const k of MOODS) pose[k] = moods[k] / 100
+      puppet?.frame(pose, still.matches ? 0 : t)
       raf = requestAnimationFrame(frame)
     }
     ;(async () => {
@@ -242,6 +358,7 @@
     return () => {
       alive = false
       cancelAnimationFrame(raf)
+      cancelAnimationFrame(pickRaf)
       host.removeEventListener('wheel', wheel)
       puppet?.destroy()
       prev?.focus()
@@ -272,7 +389,16 @@
 
     <div class="body">
       <div class="preview">
-        <div class="stage" bind:this={host}></div>
+        <!-- svelte-ignore a11y_no_static_element_interactions (placing face parts needs a pointer on the model; the parts list has the buttons) -->
+        <div
+          class="stage"
+          class:placing
+          bind:this={host}
+          onpointerdown={stageDown}
+          onpointermove={stageMove}
+          onpointerup={stageUp}
+          onpointercancel={() => (drag = null)}
+        ></div>
         {#if !loaded}<div class="stage-msg">{failed ? status : 'Loading model…'}</div>{/if}
         <div class="pv-bar">
           <button
@@ -283,26 +409,71 @@
             title={talking ? 'Stop the silent talking test' : 'Move the mouth with a silent test sentence, over and over'}
             onclick={() => (talking = !talking)}><Icon name={talking ? 'stop' : 'play'} />{talking ? 'Stop talking' : 'Talk'}</button
           >
-          <label class="field mood" title="Hold a mood in the preview (the strength settings of the Avatar card apply)">
-            <span class="label">Mood</span>
-            <span class="select-wrap">
-              <select bind:value={mood} disabled={!loaded}>
-                <option value="neutral">Neutral</option>
-                {#each MOODS as m (m)}<option value={m}>{MOOD_LABELS[m]}</option>{/each}
-              </select><Icon name="chev-down" />
-            </span>
+          <button type="button" class="icon-only sm ghost" title="Blink and moods back to 0" aria-label="Reset pose" disabled={!loaded} onclick={resetPose}
+            ><Icon name="refresh" /></button
+          >
+          <button
+            type="button"
+            class="sm"
+            disabled={!loaded || shooting}
+            title="Use the preview as it is shown now (pose, camera, sliders) as the character's picture in the list"
+            onclick={updateImage}><Icon name="user" />Update preview image</button
+          >
+          <label class="field" title="How far the eyes are closed">
+            <span class="label">Blink</span>
+            <span class="range"><input type="range" min="0" max="100" step="1" bind:value={blink} disabled={!loaded} /><output>{blink}%</output></span>
           </label>
-          <label class="field" title="How strongly the preview shows the mood">
-            <span class="label">Strength</span>
-            <span class="range">
-              <input type="range" min="0" max="100" step="5" bind:value={strength} disabled={!loaded || mood === 'neutral'} />
-              <output>{strength}%</output>
-            </span>
-          </label>
+          {#each MOODS as k (k)}
+            <label class="field" title={`How much the face shows ${MOOD_LABELS[k].toLowerCase()} (in the avatar window this follows the mood of the spoken text)`}>
+              <span class="label">{MOOD_LABELS[k]}</span>
+              <span class="range"><input type="range" min="0" max="100" step="1" bind:value={moods[k]} disabled={!loaded} /><output>{moods[k]}%</output></span>
+            </label>
+          {/each}
         </div>
       </div>
 
       <div class="side">
+        {#if showFace}
+          <section aria-labelledby="m3-face">
+            <h3 id="m3-face">Face parts</h3>
+            <p class="help">
+              This model has no expressions of its own. Mark its eyes and lips on the preview and mouth shapes, blinking
+              and moods are made from them. Left and right are the figure's own (its left eye is on your right); brows,
+              mouth corners and the mouth centre (where the lips meet; else between them) are optional.
+            </p>
+            {#if !traits.head}
+              <p class="warn" role="status"><Icon name="alert" />No head bone found: choose the head joint under Bones first.</p>
+            {:else}
+              <p class="help" role="status">{faceHint}</p>
+              <div class="map">
+                {#each FACE_ROLES as r (r)}
+                  <span class="label">{FACE_LABELS[r]}{FACE_REQUIRED.includes(r) ? '' : ' (optional)'}</span>
+                  <span class="face-row">
+                    <span class={draft.face[r] ? 'ok-text' : 'dim'}>{draft.face[r] ? 'Placed' : 'Not set'}</span>
+                    <button
+                      type="button"
+                      class="sm"
+                      aria-pressed={placing === r}
+                      disabled={!loaded}
+                      title={`Click the ${FACE_LABELS[r].toLowerCase()} on the model in the preview`}
+                      onclick={() => (placing = placing === r ? null : r)}>{placing === r ? 'Cancel' : 'Place'}</button
+                    >
+                    <button type="button" class="sm ghost" disabled={!draft.face[r]} title={`Remove the ${FACE_LABELS[r].toLowerCase()}`} onclick={() => delete draft.face[r]}
+                      >Clear</button
+                    >
+                  </span>
+                {/each}
+              </div>
+              <div class="checks">
+                <label title="Dots at the face parts in the preview; drag one to move it"><input type="checkbox" bind:checked={showDots} />Show markers</label>
+              </div>
+              <button type="button" class="sm" disabled={!Object.keys(draft.face).length} title="Remove all face parts (saved with Save)" onclick={() => ((draft.face = {}), (placing = null))}
+                ><Icon name="refresh" />Reset face parts</button
+              >
+            {/if}
+          </section>
+        {/if}
+
         <section aria-labelledby="m3-expr">
           <h3 id="m3-expr">Expressions</h3>
           <p class="help">Which of the model's expressions shows each mouth shape, the blink and each mood. Auto picks the one with the same or an equivalent name.</p>
@@ -382,9 +553,12 @@
             <label title={traits.outline ? "The model's outlines (toon style)" : 'The outline needs a MToon (VRM) model; this model has none'}
               ><input type="checkbox" bind:checked={draft.outline} disabled={!loaded || !traits.outline} />Outline</label
             >
-            <label title="A soft shadow under the feet"><input type="checkbox" bind:checked={draft.shadow} disabled={!loaded} />Shadow</label>
+            <label title="A soft shadow under the feet and the shadow the model casts on itself"><input type="checkbox" bind:checked={draft.shadow} disabled={!loaded} />Shadow</label>
           </div>
-          {#if draft.shadow}{@render slider('shadowStrength', 'Shadow strength', '%', 'How dark the shadow under the feet is', 5)}{/if}
+          {#if draft.shadow}{@render slider('shadowStrength', 'Shadow strength', '%', 'How dark the shadow under the feet and the shadow the model casts on itself are', 5)}{/if}
+          {#if traits.skeleton}
+            {@render slider('smooth', 'Smooth shading', '°', "Rounds the shading across the model's edges up to this angle, so a faceted mesh looks smooth; sharper edges stay hard. 0 keeps the model's own shading", 5)}
+          {/if}
         </section>
 
         <section aria-labelledby="m3-cam">
@@ -397,7 +571,7 @@
               </select><Icon name="chev-down" />
             </span>
           </label>
-          {@render slider('zoom', 'Zoom', '%', 'How close the camera is (also the mouse wheel over the preview)', 5)}
+          {@render slider('zoom', 'Zoom', '%', 'How close the camera is (also the mouse wheel over the preview). In the avatar window and the dock only Head and chest uses it; the whole figure always fills the view', 5)}
           {@render slider('pan', 'Height', '%', 'Moves the view up (positive) or down, as a share of its height')}
           <button type="button" class="sm" disabled={!loaded} title="Framing, zoom and height back to the automatic framing" onclick={resetCamera}><Icon name="refresh" />Reset camera</button>
         </section>
@@ -478,8 +652,20 @@
   .pv-bar > .field {
     flex: 1 1 140px;
   }
-  .pv-bar > .mood {
-    flex: 0 1 160px;
+  .stage.placing {
+    cursor: crosshair;
+  }
+  .face-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .face-row > span {
+    flex: 1;
+    font-size: var(--fs-sm);
+  }
+  .dim {
+    color: var(--text-3);
   }
   .side {
     flex: 0 1 380px;

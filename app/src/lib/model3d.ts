@@ -43,7 +43,7 @@ export interface ModelManifest {
   /** VRM: `1.0` or `0.x`; plain glTF: its glTF version (`2.0`); MMD: its PMX version (`2.0` or `2.1`); FBX: `7.1` to `7.7`. */
   specVersion: string
   stats: { nodes: number; meshes: number; materials: number; textures: number; images: number; imageBytes: number; triangles: number; joints: number; springChains: number | null }
-  /** The character image is the model's own thumbnail (else a placeholder). */
+  /** The character image is the model's own thumbnail or a preview rendered by the app (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
   /** MMD and FBX only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */

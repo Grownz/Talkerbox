@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs'
 import * as THREE from 'three'
 import { VRMExpression, VRMExpressionManager, VRMExpressionMorphTargetBind } from '@pixiv/three-vrm'
 import {
+  FACE_TARGETS,
   LIMITS,
+  MAX_FACE_COORD,
   MAX_EXPRESSION_CHARS,
   PRESET_LIGHT,
   TARGETS,
@@ -15,10 +17,16 @@ import {
   framingFull,
   lighting,
   normLook3d,
+  faceReady,
+  normFace,
   resolveMap,
+  THUMB_SIZE,
+  fitSide,
+  thumbLook,
+  shadowLevel,
 } from '../src/lib/look3d.ts'
 import { missingExpressionPresets } from '../src/lib/pose3d.ts'
-import { FOV } from '../src/lib/view3d.ts'
+import { FOV, frameCamera } from '../src/lib/view3d.ts'
 import { splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`)
@@ -170,4 +178,57 @@ test('targets and name length agree with model3d.rs (its own test checks the lim
   // Counted in characters like Rust: 64 emoji (128 UTF-16 units) are a valid name.
   assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS) } }).map.aa, '😀'.repeat(MAX_EXPRESSION_CHARS))
   assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS + 1) } }).map.aa, undefined)
+})
+
+test('generated face expressions (tb_*) are detected last; the model\'s own always win', () => {
+  const tb = autoMap(FACE_TARGETS.map((t) => `tb_${t}`))
+  for (const t of FACE_TARGETS) assert.equal(tb[t], `tb_${t}`)
+  assert.equal(tb.lookUp, null)
+  assert.equal(autoMap(['tb_aa', 'A']).aa, 'A')
+  assert.deepEqual(missingExpressionPresets(TARGETS.filter((t) => resolveMap({}, ['tb_aa', 'tb_blink'])[t]), true), ['ih', 'ee', 'oh', 'ou', 'happy', 'sad', 'angry', 'surprised'])
+})
+
+test('face landmarks: known roles with three finite numbers, clamped; complete with both eyes and the mouth', () => {
+  assert.deepEqual(defaultLook3d().face, {})
+  const f = normFace({ eyeL: [1, 2, 3], eyeR: [1e9, -1e9, 0], mouth: [0, NaN, 0], browL: [1, 2], nose: [0, 0, 0], mouthL: ['1', 2, 3] })
+  assert.deepEqual(f, { eyeL: [1, 2, 3], eyeR: [MAX_FACE_COORD, -MAX_FACE_COORD, 0] })
+  assert.deepEqual(normFace('x'), {})
+  assert.deepEqual(normLook3d({ face: { mouth: [0, 0, 1] } }).face, { mouth: [0, 0, 1] })
+  assert.equal(faceReady(f), null)
+  const full = { ...f, mouth: [0, 0, 1] as [number, number, number] }
+  assert.equal(faceReady(full), full)
+})
+
+test('preview image: head and shoulders from the top of the figure, the character light kept; scaled down to fit, never up', () => {
+  const look = { ...defaultLook3d(), framing: 'full' as const, zoom: 180, pan: -30, light: 'warm' as const }
+  // A 1.68 m figure, head bone at 1.45 m: from a little above the top down past the shoulders.
+  const t = thumbLook(look, 0, 1.68, 1.45)
+  assert.equal(t.framing, 'bust')
+  assert.equal(t.light, look.light)
+  // Through the same camera as the views (square): the framed span.
+  const tan = Math.tan(((FOV / 2) * Math.PI) / 180)
+  const c = adjustCamera(frameCamera(false, 0, 1.68, 0, 1.45, 1), t.zoom, t.pan)
+  // The bust of a 1.68 m figure is 0.65 m x 1.68 / 1.6 high; the preview reaches 0.385 of that below the head bone.
+  const h = 0.23 + 0.385 * 0.65 * 1.05
+  near(2 * c.dist * tan, h)
+  near(c.y + c.dist * tan, 1.68 + 0.04 * h)
+  // Tiny or headless figures stay within the zoom and pan limits.
+  for (const [top, head] of [[0.3, 0.25], [1, NaN], [5, 0]]) {
+    const u = thumbLook(look, 0, top, head)
+    assert.ok(u.zoom >= LIMITS.zoom[0] && u.zoom <= LIMITS.zoom[1] && Math.abs(u.pan) <= LIMITS.pan[1], `${top} ${head}: ${u.zoom} ${u.pan}`)
+  }
+  assert.equal(look.framing, 'full', 'the character look is not changed')
+  assert.deepEqual(fitSide(1200, 800, THUMB_SIZE), [256, 171])
+  assert.deepEqual(fitSide(512, 512, THUMB_SIZE), [256, 256])
+  assert.deepEqual(fitSide(100, 50, THUMB_SIZE), [100, 50])
+  assert.deepEqual(fitSide(0, 0, THUMB_SIZE), [1, 1])
+})
+
+test('one slider darkens the floor shadow and the self-shadow alike; off or 0 means no shadow (and no shadow map)', () => {
+  assert.equal(shadowLevel({ shadow: true, shadowStrength: 100 }), 1)
+  assert.equal(shadowLevel({ shadow: true, shadowStrength: 50 }), 0.5)
+  assert.equal(shadowLevel({ shadow: true, shadowStrength: 0 }), 0)
+  assert.equal(shadowLevel({ shadow: false, shadowStrength: 100 }), 0)
+  assert.equal(shadowLevel({ shadow: true, shadowStrength: 400 }), 1)
+  assert.equal(shadowLevel(normLook3d({ shadowStrength: -5 })), 0)
 })
