@@ -13,6 +13,15 @@ export type HumanBone = (typeof HUMAN_BONES)[number]
 /** Bones without which a visible part does not move: listed as a warning in the model editor. */
 export const ESSENTIAL_BONES: readonly HumanBone[] = ['head', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm']
 
+/** The essential bones in words, for notices about bones that were not found. */
+export const BONE_LABELS: Record<string, string> = {
+  head: 'head',
+  leftUpperArm: 'left upper arm',
+  rightUpperArm: 'right upper arm',
+  leftLowerArm: 'left forearm',
+  rightLowerArm: 'right forearm',
+}
+
 /** Limb names (lower case, no separators) of Mixamo/Ready Player Me, Unreal, Rigify, VRoid and 3ds Max biped skeletons. */
 const LIMBS: Record<string, string> = {
   shoulder: 'Shoulder', clavicle: 'Shoulder',
@@ -24,6 +33,10 @@ const LIMBS: Record<string, string> = {
   foot: 'Foot',
   // MMD's English names (arm_L, elbow_L, wrist_L; leg_L, knee_L, ankle_L: there `leg` is the thigh, see resolveHumanoid).
   elbow: 'LowerArm', wrist: 'Hand', knee: 'LowerLeg', ankle: 'Foot',
+  // Daz (Genesis): upper arm, forearm and thigh are a bend and a twist bone; the first in the hierarchy carries the other.
+  collar: 'Shoulder',
+  shldr: 'UpperArm', shldrbend: 'UpperArm', shldrtwist: 'UpperArm', forearmbend: 'LowerArm',
+  thighbend: 'UpperLeg', thightwist: 'UpperLeg',
 }
 /** MMD's standard Japanese bone names; `センター` (centre) stands for the hips, the parent of upper and lower body. */
 const MMD: Record<string, HumanBone> = {
@@ -32,24 +45,25 @@ const MMD: Record<string, HumanBone> = {
   右肩: 'rightShoulder', 右腕: 'rightUpperArm', 右ひじ: 'rightLowerArm', 右手首: 'rightHand',
   左足: 'leftUpperLeg', 左ひざ: 'leftLowerLeg', 左足首: 'leftFoot', 右足: 'rightUpperLeg', 右ひざ: 'rightLowerLeg', 右足首: 'rightFoot',
 }
-const CENTER: Record<string, HumanBone> = { hips: 'hips', hip: 'hips', pelvis: 'hips', chest: 'chest', upperchest: 'upperChest', head: 'head' }
+const CENTER: Record<string, HumanBone> = { hips: 'hips', hip: 'hips', pelvis: 'hips', chest: 'chest', upperchest: 'upperChest', head: 'head',
+  chestlower: 'chest', chestupper: 'upperChest' }
 /** Rigify deform bones: `DEF-spine` is the hips, `.001` the spine ... `.004` the neck, `.006` the head. */
 const RIGIFY_SPINE: (HumanBone | undefined)[] = ['hips', 'spine', 'chest', 'upperChest', 'neck', undefined, 'head']
 
 /**
  * A node name split into side, base word and trailing number: namespaces (`mixamorig:`, `Armature|`) and the prefixes
- * `mixamorig1`, `J_Bip_`, `Bip01 `/`Bip001 ` (3ds Max Biped), `Character1_` (HumanIK) and `DEF-` are dropped; the side comes from a `Left`/`Right` or `L`/`R` prefix or
- * suffix (`LeftArm`, `L_Arm`, `upperarm_l`, `upper_arm.L`, `ArmLeft`); case and separators are ignored.
+ * `mixamorig1`, `CC_Base_` (Character Creator), `J_Bip_`, `Bip01 `/`Bip001 ` (3ds Max Biped), `Character1_` (HumanIK) and `DEF-` are dropped; the side comes from a `Left`/`Right` or `L`/`R` prefix or
+ * suffix (`LeftArm`, `L_Arm`, Daz's `lForeArm`, `upperarm_l`, `upper_arm.L`, `ArmLeft`); case and separators are ignored.
  */
 export function parseBoneName(name: string): { side: 'left' | 'right' | null; word: string; num: number; rigify: boolean } {
   let n = name.replace(/^.*[:|]/, '').trim()
-  n = n.replace(/^mixamorig\d*[_]?/i, '').replace(/^bip0*1[\s_]/i, '').replace(/^J_Bip_/i, '').replace(/^Character\d*_/i, '')
+  n = n.replace(/^mixamorig\d*[_]?/i, '').replace(/^CC_Base_/i, '').replace(/^bip0*1[\s_]/i, '').replace(/^J_Bip_/i, '').replace(/^Character\d*_/i, '')
   const rigify = /^DEF[-_]/i.test(n)
   if (rigify) n = n.slice(4)
   let side: 'left' | 'right' | null = null
   const set = (s: string) => (side = /^l/i.test(s) ? 'left' : 'right')
   let m: RegExpMatchArray | null
-  if ((m = n.match(/^(left|right)[\s_.-]?(.+)$/i)) || (m = n.match(/^([lr])[\s_.-](.+)$/i))) {
+  if ((m = n.match(/^(left|right)[\s_.-]?(.+)$/i)) || (m = n.match(/^([lr])[\s_.-](.+)$/i)) || (m = n.match(/^([lr])([A-Z].+)$/))) {
     set(m[1])
     n = m[2]
   } else if ((m = n.match(/^(.+?)[\s_.-]([lr]|left|right)(?=$|[\s_.-]\d+$)(.*)$/i)) || (m = n.match(/^(.+?)(left|right)()$/i))) {
@@ -91,8 +105,9 @@ export function resolveHumanoid(names: readonly string[]): Partial<Record<HumanB
       const limb = mmdLegs && word === 'leg' ? 'UpperLeg' : LIMBS[word]
       if (limb && num === 0) take(`${side}${limb}` as HumanBone, name)
     } else if (word === 'spine' || word === 'upperbody') spines.push([num, name])
+    else if (word === 'abdomenlower' || word === 'abdomenupper' || word === 'waist') spines.push([word === 'abdomenupper' ? 1 : 0, name])
     else if (word === 'center' && num === 0) centre ??= name
-    else if (word === 'neck') necks.push([num, name])
+    else if (word === 'neck' || word === 'necklower' || word === 'necktwist') necks.push([num, name])
     else if (CENTER[word] && num === 0) take(CENTER[word], name)
   }
   const order = (a: [number, string], b: [number, string]) => a[0] - b[0]

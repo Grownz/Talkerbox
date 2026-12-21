@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dropKind, insideRect, sortDrop } from '../src/lib/dropImport.ts'
+import { dropKind, insideRect, isBlend, sortDrop } from '../src/lib/dropImport.ts'
 
 test('images and character files are told apart by extension, in any case and with any separator', () => {
   assert.equal(dropKind('C:\\pics\\Anna.PNG'), 'image')
@@ -14,6 +14,15 @@ test('images and character files are told apart by extension, in any case and wi
   assert.equal(dropKind('robo.GLTF'), 'model')
   // MMD: a .pmx or a .zip (the backend looks for the .pmx inside); older MMD files go on so the backend says why not.
   for (const f of ['D:\\mmd\\Miku.PMX', 'figure.zip', 'C:\\rigs\\Robot.FBX', 'old.pmd', 'dance.vmd', 'pose.vpd']) assert.equal(dropKind(f), 'model', f)
+})
+
+test('Blender files are models, converted by Blender (the backend checks the content)', () => {
+  for (const f of ['C:\\rigs\\Figure.blend', 'figure.BLEND']) {
+    assert.equal(dropKind(f), 'model', f)
+    assert.equal(isBlend(f), true, f)
+  }
+  for (const f of ['figure.blend1', 'figure.glb', 'blend', 'C:\\x.blend\\a.fbx']) assert.equal(isBlend(f), false, f)
+  assert.equal(dropKind('figure.blend1'), null) // Blender's backup copy
 })
 
 test('anything else, and files without a real extension, are not importable', () => {

@@ -34,9 +34,9 @@ export interface ModelMeta {
 
 export interface ModelManifest {
   version: number
-  /** `vrm`, `glb` for a plain rigged glTF model, `pmx` for an MMD model or `fbx` (both converted to glTF at import). */
-  format: 'vrm' | 'glb' | 'pmx' | 'fbx'
-  /** `model.vrm`, `model.glb`, `mmd.glb` or `fbx.glb`. */
+  /** `vrm`, `glb` for a plain rigged glTF model, `pmx` for an MMD model, `fbx` or `blend` (converted to glTF at import). */
+  format: 'vrm' | 'glb' | 'pmx' | 'fbx' | 'blend'
+  /** `model.vrm`, `model.glb`, `mmd.glb`, `fbx.glb` or `blend.glb`. */
   file: string
   originalName: string
   bytes: number
@@ -46,13 +46,23 @@ export interface ModelManifest {
   /** The character image is the model's own thumbnail or a preview rendered by the app (else a placeholder). */
   thumbnail: boolean
   meta: ModelMeta
-  /** MMD and FBX only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */
+  /** MMD, FBX and Blender only: textures that are missing or could not be used (`path: reason`); those parts show a flat colour. */
   missingTextures?: string[]
+  /** Blender only: materials whose nodes could not be translated; they show a plain colour. */
+  untranslatedMaterials?: string[]
+  /** Blender only: what the conversion simplified or left out, one sentence each. */
+  conversionNotices?: string[]
 }
 
 /** Short description of the model file for the character list: `VRM 1.0`, `GLB (glTF 2.0)`, `MMD (PMX 2.0)` or `FBX 7.4`. */
 export const formatText = (m: Pick<ModelManifest, 'format' | 'specVersion'>) =>
-  m.format === 'glb' ? `GLB (glTF ${m.specVersion})` : m.format === 'pmx' ? `MMD (PMX ${m.specVersion})` : `${m.format.toUpperCase()} ${m.specVersion}`
+  m.format === 'glb'
+    ? `GLB (glTF ${m.specVersion})`
+    : m.format === 'pmx'
+      ? `MMD (PMX ${m.specVersion})`
+      : m.format === 'blend'
+        ? `Blender ${m.specVersion}`
+        : `${m.format.toUpperCase()} ${m.specVersion}`
 
 const NOT_STATED = 'Not stated'
 const WHO: Record<string, string> = {

@@ -67,6 +67,11 @@ export interface Look3d {
    * faceted mesh looks round while sharper edges stay hard; 0 = the model's own normals. VRM models keep theirs.
    */
   smooth: number
+  /**
+   * Parts (meshes of the model) that are switched off: their node name, or `#<n>` for the n-th one when the name is
+   * empty or not unique (vrmPuppet.ts). Absent: the model's own default (parts that were hidden in Blender).
+   */
+  hidden?: string[]
 }
 
 /** [min, max] of each number; the defaults match the fixed look before the editor (key light at about 27/34 degrees). */
@@ -81,6 +86,9 @@ export const LIMITS = {
   colliderRadius: [100, 125],
   smooth: [0, 90],
 } as const satisfies Partial<Record<keyof Look3d, readonly [number, number]>>
+/** Most stored switched-off parts and the longest name of one (`MAX_HIDDEN_PARTS`, `MAX_PART_CHARS` in model3d.rs). */
+export const MAX_HIDDEN_PARTS = 1000
+export const MAX_PART_CHARS = 128
 export const LIGHT_PRESETS: readonly LightPreset[] = ['neutral', 'warm', 'cool', 'dim']
 export const FRAMINGS: readonly Framing[] = ['auto', 'bust', 'full']
 /** Longest expression name that is stored (`MAX_EXPRESSION_CHARS` in model3d.rs). */
@@ -105,9 +113,9 @@ export const defaultLook3d = (): Look3d => ({
   smooth: 60,
 })
 
-const validName = (v: unknown): v is string =>
+export const validName = (v: unknown, max = MAX_EXPRESSION_CHARS): v is string =>
   // Counted in characters (code points) like Rust's chars().count(), not UTF-16 units.
-  typeof v === 'string' && [...v].length <= MAX_EXPRESSION_CHARS &&!/[\u0000-\u001f\u007f-\u009f]/.test(v)
+  typeof v === 'string' && [...v].length <= max && !/[\u0000-\u001f\u007f-\u009f]/.test(v)
 
 /** A complete, clamped look from whatever is stored (missing, older or hand-edited): unknown values become defaults. */
 export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
@@ -129,8 +137,19 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
   out.bones = {}
   for (const b of BONE_TARGETS) if (validName(bones[b]) && bones[b] !== '') out.bones[b] = bones[b]
   out.face = normFace(raw.face)
+  if (Array.isArray(raw.hidden)) out.hidden = [...new Set(raw.hidden.filter((v) => validName(v, MAX_PART_CHARS) && v !== ''))].slice(0, MAX_HIDDEN_PARTS)
   return out
 }
+
+/** A part of the model that can be switched on and off: one whole mesh; `off`: hidden in Blender. */
+export interface Part {
+  key: string
+  label: string
+  off: boolean
+}
+
+/** Whether each part is shown: not in `hidden`, or without a stored list the model's default. */
+export const shownParts = (parts: readonly Part[], hidden?: readonly string[]): boolean[] => parts.map((p) => (hidden ? !hidden.includes(p.key) : !p.off))
 
 /** Known roles with three finite numbers, clamped to MAX_FACE_COORD; anything else is dropped. */
 export function normFace(raw: unknown): Face {
@@ -153,16 +172,18 @@ export const faceReady = (f: Face): Face | null => (f.eyeL && f.eyeR && ((f.lipU
  * thing, VRoid morph targets (`Fcl_*`, as plain glTF models exported from VRoid have them) and MMD's standard morph
  * names (あ い う え お, まばたき, 笑い, 悲しい/困る, 怒り, びっくり/驚き, and `smile` of English names). Matching ignores case;
  * a name with a mesh prefix (`Face.Fcl_MTH_A`, as morph targets of exported models are often called) counts last.
+ * Also Daz's `facs_ctrl_v*` visemes, Character Creator's `V_*`/`Eye_Blink`, MetaHuman's `CTRL_expressions_*` where one
+ * curve is enough, and `Fac_Mth_*`/`E_Close` names of game rips; a number at the end (`Angry_01`) counts last.
  * No mixes: a target with no 1:1 counterpart stays unmapped (ARKit's eyeBlinkLeft/Right are two separate choices).
  * The expressions generated from face landmarks (`tb_aa` ...) are tried last.
  */
 const CANDIDATES: Record<Target, string[]> = {
-  aa: ['aa', 'a', 'viseme_aa', 'jawOpen', 'mouthOpen', 'Fcl_MTH_A', 'あ'],
-  ih: ['ih', 'i', 'viseme_I', 'Fcl_MTH_I', 'い'],
-  ee: ['ee', 'e', 'viseme_E', 'Fcl_MTH_E', 'え'],
-  oh: ['oh', 'o', 'viseme_O', 'mouthFunnel', 'Fcl_MTH_O', 'お'],
-  ou: ['ou', 'u', 'viseme_U', 'mouthPucker', 'Fcl_MTH_U', 'う'],
-  blink: ['blink', 'eyeBlink', 'eyesClosed', 'Fcl_EYE_Close', 'まばたき'],
+  aa: ['aa', 'a', 'viseme_aa', 'facs_ctrl_vAA', 'Fac_Mth_Aa1', 'V_Open', 'jawOpen', 'mouthOpen', 'Jaw_Open', 'Mouth_Open', 'CTRL_expressions_jawOpen', 'facs_jnt_JawOpen', 'Fcl_MTH_A', 'あ'],
+  ih: ['ih', 'i', 'viseme_I', 'facs_ctrl_vIY', 'facs_ctrl_vIH', 'Fac_Mth_Ii', 'V_Wide', 'Fcl_MTH_I', 'い'],
+  ee: ['ee', 'e', 'viseme_E', 'facs_ctrl_vEH', 'Fac_Mth_Ee', 'Fcl_MTH_E', 'え'],
+  oh: ['oh', 'o', 'viseme_O', 'facs_ctrl_vOW', 'V_Tight_O', 'mouthFunnel', 'Fac_Mth_UuOo', 'Fcl_MTH_O', 'お'],
+  ou: ['ou', 'u', 'viseme_U', 'facs_ctrl_vUW', 'Fac_Mth_Uu', 'V_Tight', 'mouthPucker', 'Fcl_MTH_U', 'う'],
+  blink: ['blink', 'eyeBlink', 'eyesClosed', 'facs_ctrl_EyeBlink', 'facs_ctrl_EyesBlink', 'Fac_Eye_Close', 'E_Close', 'Eye_Blink', 'Fcl_EYE_Close', 'まばたき'],
   happy: ['happy', 'joy', 'mouthSmile', 'Fcl_ALL_Joy', '笑い', 'smile'],
   sad: ['sad', 'sorrow', 'Fcl_ALL_Sorrow', '悲しい', '困る'],
   angry: ['angry', 'Fcl_ALL_Angry', '怒り'],
@@ -175,11 +196,12 @@ for (const t of FACE_TARGETS) CANDIDATES[t].push(FACE_PREFIX + t)
 /** The model expression each target would use without a stored choice; null when nothing matches. */
 export function autoMap(names: readonly string[]): Record<Target, string | null> {
   const out = {} as Record<Target, string | null>
+  const bare = (n: string) => n.slice(Math.max(n.lastIndexOf('.'), n.lastIndexOf(':')) + 1).trim().toLowerCase()
   for (const t of TARGETS) {
     out[t] = null
     for (const c of CANDIDATES[t]) {
       const lc = c.toLowerCase()
-      const hit = names.find((n) => n === c) ?? names.find((n) => n.toLowerCase() === lc) ?? names.find((n) => n.slice(n.lastIndexOf('.') + 1).toLowerCase() === lc)
+      const hit = names.find((n) => n === c) ?? names.find((n) => n.toLowerCase() === lc) ?? names.find((n) => bare(n) === lc) ?? names.find((n) => bare(n).replace(/_0*1$/, '') === lc)
       if (hit) {
         out[t] = hit
         break

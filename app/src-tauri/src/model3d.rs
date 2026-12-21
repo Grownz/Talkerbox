@@ -57,9 +57,9 @@ pub const PLACEHOLDER_PNG: [u8; 68] = [
     0x00, 0x05, 0x00, 0x01, 0xE9, 0xFA, 0xDC, 0xD8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
-/// Model file format: VRM, a plain rigged glTF model (`glb`), an MMD model (`pmx`) or an FBX model (`fbx`); the last two
-/// are converted into a plain glTF model at import (pmx.rs, fbx.rs) and told by `pmx::MARKER` or `fbx::MARKER` in its
-/// `asset.extras`.
+/// Model file format: VRM, a plain rigged glTF model (`glb`), an MMD model (`pmx`), an FBX model (`fbx`) or a Blender
+/// file (`blend`); the last three are converted into a plain glTF model at import (pmx.rs, fbx.rs, blend.rs) and told by
+/// `pmx::MARKER`, `fbx::MARKER` or `blend::MARKER` in its `asset.extras`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -67,10 +67,11 @@ pub enum Format {
     Glb,
     Pmx,
     Fbx,
+    Blend,
 }
 
 /// Every model file name a character folder or package can hold (`Format::file`).
-pub const MODEL_FILES: [&str; 4] = ["model.vrm", "model.glb", "mmd.glb", "fbx.glb"];
+pub const MODEL_FILES: [&str; 5] = ["model.vrm", "model.glb", "mmd.glb", "fbx.glb", "blend.glb"];
 
 impl Format {
     /// The model file in the character folder.
@@ -80,6 +81,7 @@ impl Format {
             Format::Glb => MODEL_FILES[1],
             Format::Pmx => MODEL_FILES[2],
             Format::Fbx => MODEL_FILES[3],
+            Format::Blend => MODEL_FILES[4],
         }
     }
 }
@@ -180,9 +182,15 @@ pub struct Manifest {
     /// The character image is the model's own thumbnail or a preview rendered by the app (`rig::save_thumbnail`); else a placeholder.
     pub thumbnail: bool,
     pub meta: Meta,
-    /// MMD and FBX only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
+    /// MMD, FBX and Blender only: textures that are missing or could not be used, each `path: reason` (at most `MAX_LIST`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_textures: Vec<String>,
+    /// Blender only: materials whose nodes could not be translated; they show a plain colour (at most `MAX_LIST`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untranslated_materials: Vec<String>,
+    /// Blender only: what the conversion simplified or left out, one sentence each (at most `MAX_LIST`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversion_notices: Vec<String>,
 }
 
 /// Animation targets a model expression can be chosen for (`TARGETS` in src/lib/look3d.ts).
@@ -195,6 +203,9 @@ pub const FACE_ROLES: [&str; 9] = ["eyeL", "eyeR", "browL", "browR", "lipU", "li
 pub const MAX_FACE_COORD: f64 = 10000.0;
 /// Longest stored expression or joint name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
 pub const MAX_EXPRESSION_CHARS: usize = 64;
+/// Most entries of `Look3d::hidden` and the longest one (`MAX_HIDDEN_PARTS` and `MAX_PART_CHARS` in src/lib/look3d.ts).
+pub const MAX_HIDDEN_PARTS: usize = 1000;
+pub const MAX_PART_CHARS: usize = 128;
 const LIGHT_PRESETS: [&str; 4] = ["neutral", "warm", "cool", "dim"];
 const FRAMINGS: [&str; 3] = ["auto", "bust", "full"];
 /// [min, max] of each number of `Look3d` (`LIMITS` in src/lib/look3d.ts).
@@ -235,6 +246,9 @@ pub struct Look3d {
     pub pan: f64,
     pub collider_radius: f64,
     pub smooth: f64,
+    /// Parts (meshes) switched off: node name or `#<n>`. None: the model's own default (parts hidden in Blender).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Vec<String>>,
 }
 
 impl Default for Look3d {
@@ -256,6 +270,7 @@ impl Default for Look3d {
             pan: 0.0,
             collider_radius: 100.0,
             smooth: 60.0,
+            hidden: None,
         }
     }
 }
@@ -281,9 +296,14 @@ impl Look3d {
         if !FRAMINGS.contains(&self.framing.as_str()) {
             self.framing = d.framing;
         }
-        let name = |v: &str| v.chars().count() <= MAX_EXPRESSION_CHARS && !v.chars().any(char::is_control);
-        self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && name(v));
-        self.bones.retain(|k, v| BONE_TARGETS.contains(&k.as_str()) && !v.is_empty() && name(v));
+        let name = |v: &str, max: usize| v.chars().count() <= max && !v.chars().any(char::is_control);
+        self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && name(v, MAX_EXPRESSION_CHARS));
+        self.bones.retain(|k, v| BONE_TARGETS.contains(&k.as_str()) && !v.is_empty() && name(v, MAX_EXPRESSION_CHARS));
+        if let Some(h) = &mut self.hidden {
+            let mut seen = std::collections::HashSet::new();
+            h.retain(|v| !v.is_empty() && name(v, MAX_PART_CHARS) && seen.insert(v.clone()));
+            h.truncate(MAX_HIDDEN_PARTS);
+        }
         self.face.retain(|k, v| FACE_ROLES.contains(&k.as_str()) && v.iter().all(|x| x.is_finite()));
         for v in self.face.values_mut() {
             for x in v.iter_mut() {
@@ -514,6 +534,10 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         let version = p.get("version").and_then(Value::as_str).filter(|v| v.len() == 3 && v.starts_with("7.") && ("1"..="7").contains(&&v[2..])).unwrap_or("7.4");
         let meta = Meta { authors: field(p, "author").into_iter().collect(), generator: field(p, "generator"), ..meta_pmx(p) };
         (Format::Fbx, version.to_string(), meta, None)
+    } else if let Some(p) = g["asset"].get("extras").and_then(|e| e.get(crate::blend::MARKER)).filter(|p| p.is_object()) {
+        // Blender's major.minor version; the licence like any glTF model's (Blender writes custom properties as extras).
+        let version = p.get("version").and_then(Value::as_str).filter(|v| (3..=7).contains(&v.len()) && v.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
+        (Format::Blend, version.unwrap_or("?").to_string(), meta_glb(&g), None)
     } else {
         // A plain glTF model has no thumbnail: the main window renders one after the import (rig::save_thumbnail).
         let version = g["asset"]["version"].as_str().unwrap_or("2.0").chars().take(16).collect();
@@ -624,6 +648,17 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         .and_then(|i| image_views.get(i))
         .and_then(|&(off, len)| bin.get(off..off + len))
         .filter(|s| s.len() as u64 <= crate::rig::MAX_IMAGE_BYTES && crate::rig::sniff_image(s).is_ok());
+    // What the app's own converters noted in the model.
+    let marker = match format {
+        Format::Pmx => Some(crate::pmx::MARKER),
+        Format::Fbx => Some(crate::fbx::MARKER),
+        Format::Blend => Some(crate::blend::MARKER),
+        _ => None,
+    };
+    let noted = |key: &str| -> Vec<String> {
+        let names = marker.map(|m| list(&g["asset"]["extras"][m], key)).unwrap_or_default();
+        names.into_iter().map(|t| t.chars().filter(|c| !c.is_control()).collect()).collect()
+    };
     let manifest = Manifest {
         version: MANIFEST_VERSION,
         format,
@@ -634,13 +669,9 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         stats,
         thumbnail: thumbnail.is_some(),
         meta,
-        missing_textures: match format {
-            Format::Pmx | Format::Fbx => {
-                let marker = if format == Format::Pmx { crate::pmx::MARKER } else { crate::fbx::MARKER };
-                list(&g["asset"]["extras"][marker], "missingTextures").into_iter().map(|t| t.chars().filter(|c| !c.is_control()).collect()).collect()
-            }
-            _ => Vec::new(),
-        },
+        missing_textures: noted("missingTextures"),
+        untranslated_materials: noted("untranslatedMaterials"),
+        conversion_notices: noted("notices"),
     };
     Ok(Parsed { manifest, thumbnail })
 }
@@ -1342,6 +1373,8 @@ pub(crate) mod tests {
         assert!(ts.contains(&format!("export const BONE_TARGETS = {} as const", serde_json::to_string(&BONE_TARGETS).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const FACE_ROLES = {} as const", serde_json::to_string(&FACE_ROLES).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const MAX_FACE_COORD = {MAX_FACE_COORD}\n")));
+        assert!(ts.contains(&format!("export const MAX_HIDDEN_PARTS = {MAX_HIDDEN_PARTS}\n")));
+        assert!(ts.contains(&format!("export const MAX_PART_CHARS = {MAX_PART_CHARS}\n")));
         // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
     }
 
@@ -1420,6 +1453,17 @@ pub(crate) mod tests {
         assert_eq!(bones, [("head", "bone_5"), ("leftHand", "#12")], "unknown bones, empty, long and control-character joints are dropped");
         let face: Vec<(&str, [f64; 3])> = l.face.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert_eq!(face, [("eyeL", [0.03, 0.07, 0.09]), ("mouth", [0.0, MAX_FACE_COORD, -MAX_FACE_COORD])], "unknown roles dropped, coordinates clamped");
+        // Parts: absent (the model's default) and empty (everything shown) stay different.
+        assert!(!serde_json::to_string(&Look3d::default()).unwrap().contains("hidden"));
+        let mut l: Look3d = serde_json::from_value(json!({ "hidden": [] })).unwrap();
+        l.clamp();
+        assert_eq!(l.hidden, Some(vec![]));
+        l.hidden = Some(vec!["Hat".into(), "".into(), "Hat".into(), "a\nb".into(), "x".repeat(MAX_PART_CHARS + 1), "#3".into()]);
+        l.clamp();
+        assert_eq!(l.hidden, Some(vec!["Hat".to_string(), "#3".into()]), "empty, repeated, long and control-character names are dropped");
+        l.hidden = Some((0..MAX_HIDDEN_PARTS + 5).map(|i| format!("p{i}")).collect());
+        l.clamp();
+        assert_eq!(l.hidden.unwrap().len(), MAX_HIDDEN_PARTS);
         let mut nan = Look3d::default();
         nan.face.insert("eyeR".into(), [f64::NAN, 0.0, 0.0]);
         nan.clamp();

@@ -1,4 +1,5 @@
 mod avatar;
+mod blend;
 mod config;
 mod discovery;
 mod download;
@@ -79,7 +80,7 @@ pub fn background(cmd: &mut Command, log: &Path) -> Res<()> {
 }
 
 /// Kills a child and its descendants (ollama serve spawns runner processes).
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree(child: &mut Child) {
     let ok = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &child.id().to_string()])
         .creation_flags(CREATE_NO_WINDOW)
@@ -1399,6 +1400,8 @@ pub fn run() {
             save_settings,
             ollama_status,
             set_ollama_path,
+            blend::blender_status,
+            blend::set_blender_path,
             ollama_start,
             ollama_stop,
             ollama_log,

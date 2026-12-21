@@ -29,6 +29,7 @@ import {
   FACE_PREFIX,
   FACE_ROLES,
   FACE_TARGETS,
+  MAX_PART_CHARS,
   THUMB_SIZE,
   adjustCamera,
   colliderRadius,
@@ -39,15 +40,18 @@ import {
   lighting,
   resolveMap,
   shadowLevel,
+  shownParts,
   thumbLook,
+  validName,
   type Face,
   type FaceRole,
   type Look3d,
+  type Part,
   type Target,
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, frameCamera, shadowFrustum, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
 
 /** Elbows slightly bent, radians. */
@@ -57,6 +61,8 @@ const ENV_INTENSITY = 0.5
 /** A plain glTF model outside this height (metres) is scaled to GLB_HEIGHT: the bust framing works in metres. */
 const GLB_HEIGHTS = [0.5, 3]
 const GLB_HEIGHT = 1.6
+/** Roughness of a material whose own values are unknown (view3d.isBareMetal). */
+const PLAIN_ROUGHNESS = 0.7
 
 /** three-vrm keeps a joint's Verlet tail positions in its `center` space (private fields of the pinned 3.6.1). */
 type Tails = { _currentTail: THREE.Vector3; _prevTail: THREE.Vector3 }
@@ -85,7 +91,9 @@ export interface Vrm3d {
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
   vrm: VRM
-  /** Rest-pose bounds (arms down) and head height, metres: the camera framing. */
+  /** The model's meshes that can be switched on and off (look3d `hidden`), with their own `box` and `reach`. */
+  parts: MeshPart[]
+  /** Rest-pose bounds (arms down) of the shown parts and head height, metres: the camera framing. */
   box: THREE.Box3
   headY: number
   /** How high and low the figure reaches as the camera sees it (view3d.addReach): the whole-figure framing. */
@@ -110,6 +118,65 @@ export interface Vrm3d {
   shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
   /** MToon outline materials (three-vrm draws the outline as a second material of each mesh). */
   outlines: THREE.Material[]
+}
+
+/** One mesh of the glTF file (one three.js mesh per material) and its bounds at rest. */
+export interface MeshPart extends Part {
+  meshes: THREE.Mesh[]
+  box: THREE.Box3
+  reach: Reach
+}
+
+/**
+ * The meshes of a loaded model in file order. The key is the node's name when it is unique (look3d.hidden); `off` is
+ * the mark of the Blender export on meshes that were hidden there (blend_export.py).
+ */
+export function meshParts(gltf: Pick<GLTF, 'scene' | 'parser'>): MeshPart[] {
+  const nodes = (gltf.parser.json as { nodes?: { name?: unknown; mesh?: unknown; extras?: { tb_hidden?: unknown } | null }[] }).nodes ?? []
+  const nodeOf = (o: THREE.Object3D) => gltf.parser.associations.get(o)?.nodes
+  // The loader makes one mesh per material, grouped under the node; child nodes are parts of their own.
+  const own = (o: THREE.Object3D): THREE.Mesh[] => [...((o as THREE.Mesh).isMesh ? [o as THREE.Mesh] : []), ...o.children.filter((c) => nodeOf(c) === undefined).flatMap(own)]
+  const found: { name: string; off: boolean; meshes: THREE.Mesh[] }[] = []
+  gltf.scene.traverse((o) => {
+    const n = nodes[nodeOf(o) ?? -1]
+    const meshes = n?.mesh === undefined ? [] : own(o)
+    if (meshes.length) found.push({ name: validName(n.name, MAX_PART_CHARS) ? n.name : '', off: !!n.extras?.tb_hidden, meshes })
+  })
+  const keys = jointKeys(found.map((p) => p.name))
+  return found.map((p, i) => ({ key: keys[i], label: p.name || `Mesh ${i + 1}`, off: p.off, meshes: p.meshes, box: new THREE.Box3(), reach: { up: -Infinity, down: -Infinity } }))
+}
+
+/**
+ * Shows only the parts look3d `hidden` leaves on (undefined: the model's default) and fits `box` and `reach`, which
+ * the camera and the shadow follow, to them; with everything hidden they stay those of the whole model. Hidden meshes
+ * are taken out of the layer the camera, the shadow map and the ray picking use, so they cost no drawing and their
+ * textures are not uploaded; child nodes are not affected (as they would be by `visible`).
+ */
+export function showParts(v: Pick<Vrm3d, 'parts' | 'box' | 'reach'>, hidden?: readonly string[]) {
+  const shown = shownParts(v.parts, hidden)
+  v.parts.forEach((p, i) => p.meshes.forEach((m) => (m.layers.mask = shown[i] ? 1 : 0)))
+  const fit = shown.includes(true) ? v.parts.filter((_, i) => shown[i]) : v.parts
+  v.box.makeEmpty()
+  Object.assign(v.reach, { up: -Infinity, down: -Infinity })
+  for (const p of fit) {
+    v.box.union(p.box)
+    v.reach.up = Math.max(v.reach.up, p.reach.up)
+    v.reach.down = Math.max(v.reach.down, p.reach.down)
+  }
+}
+
+/** Measures each part in the current pose: the skinned vertices, not the bounds of the bind pose. */
+function measureParts(parts: MeshPart[]) {
+  const at = new THREE.Vector3()
+  for (const p of parts) {
+    p.box.makeEmpty()
+    p.reach = { up: -Infinity, down: -Infinity }
+    for (const m of p.meshes)
+      for (let i = 0; i < m.geometry.attributes.position.count; i++) {
+        p.box.expandByPoint(m.getVertexPosition(i, at).applyMatrix4(m.matrixWorld))
+        addReach(p.reach, at.y, at.z)
+      }
+  }
 }
 
 type Bind = VRMExpression['binds'][number]
@@ -255,7 +322,7 @@ export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {
  * unavailable, runs in software (several CPU cores for one figure) or the model cannot be read; nothing is left
  * allocated then.
  */
-export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<Record<HumanBone, string>> = {}, face: Face = {}): Promise<Vrm3d> {
+export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<Record<HumanBone, string>> = {}, face: Face = {}, hidden?: readonly string[]): Promise<Vrm3d> {
   let renderer: THREE.WebGLRenderer
   try {
     renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true })
@@ -283,13 +350,23 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     const vrm = glb?.vrm ?? (gltf.userData.vrm as VRM)
     scene = new THREE.Scene()
     scene.add(vrm.scene)
+    const parts = meshParts(gltf)
+    const fit = { parts, box: new THREE.Box3(), reach: { up: -Infinity, down: -Infinity } }
+    // First of all: the generated face below takes the depth of the shown meshes only.
+    showParts(fit, hidden)
     VRMUtils.removeUnnecessaryVertices(vrm.scene)
     VRMUtils.combineSkeletons(vrm.scene)
     // VRM 0.x models face -z; this turns them like 1.0 models (not yet tried with a real 0.x model).
     VRMUtils.rotateVRM0(vrm)
     // The model's own meshes that may get smooth shading (look3d `smooth`): plain glTF models only, before the generated ones.
     const smoothable = new Set<THREE.BufferGeometry>()
-    if (glb) vrm.scene.traverse((o) => (o as THREE.Mesh).isMesh && smoothable.add((o as THREE.Mesh).geometry))
+    if (glb)
+      vrm.scene.traverse((o) => {
+        const { isMesh, geometry, material } = o as THREE.Mesh
+        if (!isMesh) return
+        smoothable.add(geometry)
+        for (const m of [material].flat() as THREE.MeshStandardMaterial[]) if (m.isMeshStandardMaterial && isBareMetal(m)) Object.assign(m, { metalness: 0, roughness: PLAIN_ROUGHNESS })
+      })
     const head = vrm.humanoid.getRawBoneNode('head')
     if (head && faceReady(face)) faceExpressions(vrm, addFaceMorphs(vrm.scene, head, face))
     // The model's own meshes cast and receive the key light's shadow (not the generated mouth and lid meshes).
@@ -333,24 +410,20 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     })
     vrm.update(0)
     vrm.scene.updateMatrixWorld(true)
-    // Precise: the skinned vertices with the arms down, not the T-pose bounds of the geometry.
-    let box = new THREE.Box3().setFromObject(vrm.scene, true)
-    const height = box.max.y - box.min.y
+    // With the arms down, not in the T-pose of the geometry. The scale goes by the model's default parts, so that it
+    // stays the same whatever the user switches off.
+    measureParts(parts)
+    showParts(fit)
+    const height = fit.box.max.y - fit.box.min.y
     if (glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1])) {
       // Made in centimetres or at another scale: brought to human size (a plain glTF model has no spring bones to upset).
       vrm.scene.scale.setScalar(GLB_HEIGHT / height)
       vrm.scene.updateMatrixWorld(true)
-      box = new THREE.Box3().setFromObject(vrm.scene, true)
+      measureParts(parts)
     }
+    showParts(fit, hidden)
+    const { box, reach } = fit
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
-    // How high and low the figure reaches as the camera sees it, from the same skinned vertices (view3d.addReach).
-    const reach = { up: -Infinity, down: -Infinity }
-    const at = new THREE.Vector3()
-    vrm.scene.traverse((o) => {
-      const m = o as THREE.Mesh
-      const pos = m.isMesh ? m.geometry.attributes.position : null
-      if (pos) for (let i = 0; i < pos.count; i++) addReach(reach, m.getVertexPosition(i, at).applyMatrix4(m.matrixWorld).y, at.z)
-    })
     if (glb) {
       // PBR materials reflect their surroundings; without any, metals turn black. A generated room, no HDR file.
       const pmrem = new THREE.PMREMGenerator(renderer)
@@ -369,13 +442,11 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     lights.key.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP)
     lights.key.shadow.radius = 3
     lights.key.shadow.bias = -0.0005
-    const shadow = blobShadow(Math.max(0.5, box.max.x - box.min.x))
-    // Under the feet, wherever the model stands (not every plain glTF model has its feet at 0).
-    shadow.position.y = box.min.y + 0.002
+    const shadow = blobShadow()
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, box, headY, reach, smoothable: [...smoothable], xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, box, headY, reach, smoothable: [...smoothable], xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -393,7 +464,8 @@ export const MAX_FACE_VERTICES = 100_000
  * with it since its vertices follow the head bone). The mesh is cut along the lip line from corner to corner
  * (splitLips), so the lips part instead of stretching the skin between them. Two generated meshes, children of `head`
  * in head space, are driven by the same expressions: the mouth interior (face3d.mouthInterior) behind the opening and
- * the closed lid lines (face3d.lidLines). Existing morph targets stay; geometries with absolute ones are skipped.
+ * the closed lid lines (face3d.lidLines). Hidden meshes (showParts) come last and do not count for the depth of the
+ * face, but get the targets as well, so they move when they are switched on. Existing morph targets stay; geometries with absolute ones are skipped.
  * Returns the meshes per generated name.
  */
 export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: Face): Map<string, THREE.Mesh[]> {
@@ -422,7 +494,8 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
       for (const t of FACE_TARGETS) out.set(FACE_PREFIX + t, [...(out.get(FACE_PREFIX + t) ?? []), m])
     }
   }
-  for (const [geo, meshes] of byGeo) {
+  const hidden = (meshes: THREE.Mesh[]) => meshes.every((m) => !m.layers.mask)
+  for (const [geo, meshes] of [...byGeo].sort(([, a], [, b]) => +hidden(a) - +hidden(b))) {
     if (!geo.attributes.position || geo.attributes.position.itemSize !== 3) continue
     const morphs = geo.morphAttributes
     if (morphs.position?.length && !geo.morphTargetsRelative) continue
@@ -438,7 +511,7 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
       const d = faceDeltas(f, [p.x, p.y, p.z], side[i] < 0 ? undefined : (side[i] as 0 | 1))
       if (!d) continue
       budget--
-      face3.push(...toPlane(f, [p.x, p.y, p.z]))
+      if (!hidden(meshes)) face3.push(...toPlane(f, [p.x, p.y, p.z]))
       for (let k = 0; k < 3; k++) {
         w.fromBufferAttribute(pos, i)
         w.setComponent(k, w.getComponent(k) + 1)
@@ -553,8 +626,8 @@ function faceExpressions(vrm: VRM, added: Map<string, THREE.Mesh[]>) {
   }
 }
 
-/** Contact shadow: a radial gradient on a plane under the feet (not the key light's shadow map, so it fades out on a transparent window). */
-function blobShadow(width: number) {
+/** Contact shadow: a radial gradient on a plane under the feet, one unit wide (not the key light's shadow map, so it fades out on a transparent window). */
+function blobShadow() {
   const c = document.createElement('canvas')
   c.width = c.height = 128
   const g = c.getContext('2d')!
@@ -564,7 +637,7 @@ function blobShadow(width: number) {
   g.fillStyle = grad
   g.fillRect(0, 0, 128, 128)
   const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(width, width * 0.65),
+    new THREE.PlaneGeometry(1, 0.65),
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }),
   )
   m.rotation.x = -Math.PI / 2
@@ -592,8 +665,6 @@ export class VrmPuppet implements Puppet {
   /** Editor only: the landmark dots and their shared geometry and materials (freed with the scene). */
   private dots: THREE.Group | null = null
   private dotLook: { geo: THREE.SphereGeometry; idle: THREE.Material; active: THREE.Material } | null = null
-  /** The crease angle the normals have now (0: the model's own). */
-  private smoothed = 0
   /** The model editor's preview: zoom and height always apply there (elsewhere only to head and chest). */
   private editor: boolean
 
@@ -722,6 +793,10 @@ export class VrmPuppet implements Puppet {
       v.lights[k].intensity = l[k].intensity
       v.lights[k].position.set(...l[k].position)
     }
+    showParts(v, look.hidden)
+    // Under the feet, wherever the model stands (not every plain glTF model has its feet at 0).
+    v.shadow.scale.setScalar(Math.max(0.5, v.box.max.x - v.box.min.x))
+    v.shadow.position.y = v.box.min.y + 0.002
     // The key light shines from its direction onto the figure: its shadow camera fits the figure's box.
     const level = shadowLevel(look)
     const sf = shadowFrustum(v.box.min.toArray(), v.box.max.toArray(), l.key.position)
@@ -743,22 +818,26 @@ export class VrmPuppet implements Puppet {
     v.shadow.visible = level > 0
     v.shadow.material.opacity = level
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
-    if (look.smooth !== this.smoothed) this.smooth(look.smooth)
+    this.smooth(look.smooth)
     if (this.ro) this.resize()
   }
 
   /**
    * Smooth shading at `crease` degrees (smoothNormals.creasedNormals; 0: the model's own normals, kept on the geometry
-   * the first time). Plain glTF models only, MAX_SMOOTH_TRIANGLES in all; the normals are rewritten in place.
+   * the first time). Plain glTF models only, MAX_SMOOTH_TRIANGLES in all shown parts; the normals are rewritten in
+   * place, and only of geometries that do not have this angle yet (a part switched on gets it then).
    */
   private smooth(crease: number) {
-    this.smoothed = crease
     let budget = MAX_SMOOTH_TRIANGLES
+    const shown = new Set(this.v.parts.flatMap((p) => p.meshes).filter((m) => m.layers.mask).map((m) => m.geometry))
     for (const g of this.v.smoothable) {
+      if (!shown.has(g)) continue
       const pos = g.attributes.position
       const tris = Math.floor((g.index ? g.index.count : pos.count) / 3)
       if (tris > budget) continue
       budget -= tris
+      if ((g.userData.crease ?? 0) === crease) continue
+      g.userData.crease = crease
       if (!g.attributes.normal) g.computeVertexNormals()
       let nrm = g.attributes.normal as THREE.BufferAttribute
       if ((nrm as unknown as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute || !(nrm.array instanceof Float32Array) || nrm.itemSize !== 3) {
@@ -781,7 +860,7 @@ export class VrmPuppet implements Puppet {
     return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
   }
 
-  /** For the editor: outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone. */
+  /** For the editor: the parts that can be switched off; outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone. */
   get traits() {
     return {
       outline: this.v.outlines.length > 0,
@@ -789,6 +868,7 @@ export class VrmPuppet implements Puppet {
       missingBones: this.v.missingBones,
       skeleton: this.v.skeleton,
       head: !!this.v.vrm.humanoid.getRawBoneNode('head'),
+      parts: this.v.parts as Part[],
     }
   }
 
@@ -874,20 +954,21 @@ export class VrmPuppet implements Puppet {
 /**
  * A preview image of a 3D character that has none: the model with the character's `look` (thumbLook: head and shoulders)
  * rendered once in its rest pose with a neutral face, THUMB_SIZE px square on a transparent background, in a hidden
- * host that is removed again with all GL resources. Null when it cannot be made (no WebGL, software rendering, a load
- * error): the caller keeps the placeholder.
+ * host that is removed again with all GL resources, and the essential bones the model lacks (`missingBones`, for the
+ * import notice). Null when the model cannot be shown (no WebGL, software rendering, a load error), `png` null when
+ * only the image failed: the caller keeps the placeholder.
  */
-export async function modelThumbnail(bytes: () => Promise<ArrayBuffer>, look: Look3d): Promise<Blob | null> {
+export async function modelThumbnail(bytes: () => Promise<ArrayBuffer>, look: Look3d): Promise<{ png: Blob | null; missingBones: HumanBone[] } | null> {
   const host = document.createElement('div')
   host.style.cssText = `position:fixed;left:-${4 * THUMB_SIZE}px;top:0;width:${THUMB_SIZE}px;height:${THUMB_SIZE}px;pointer-events:none`
   host.setAttribute('aria-hidden', 'true')
   document.body.append(host)
   let p: VrmPuppet | null = null
   try {
-    const v = await loadVrm(bytes, look.bones, look.face)
+    const v = await loadVrm(bytes, look.bones, look.face, look.hidden)
     p = new VrmPuppet(host, v, false, '', thumbLook(look, v.box.min.y, v.box.max.y, v.headY))
     p.frame(REST, 0)
-    return await p.snapshot(THUMB_SIZE)
+    return { png: await p.snapshot(THUMB_SIZE), missingBones: v.missingBones }
   } catch {
     return null
   } finally {

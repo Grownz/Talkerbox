@@ -9,6 +9,10 @@ import type { VoiceDetail } from './voices'
 
 export interface Settings {
   ollamaPath: string | null
+  /** blender.exe for .blend imports, owned by `setBlenderPath`; null = found automatically. */
+  blenderPath: string | null
+  /** Bake the complex materials of a .blend file into textures at import (slower, closer to Blender's look). */
+  blenderBake: boolean
   lastModel: string | null
   /** Let thinking models reason before answering (their default); false turns it off where the model supports that. */
   think: boolean
@@ -179,6 +183,11 @@ function channel<T>(cb: (v: T) => void): Channel<T> {
   return ch
 }
 
+export interface BlenderStatus {
+  exe: string | null
+  saved: string | null
+}
+
 export const api = {
   getSettings: () => invoke<Settings>('get_settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
@@ -186,6 +195,10 @@ export const api = {
   ollamaStatus: () => invoke<OllamaStatus>('ollama_status'),
   setOllamaPath: (path: string) => invoke<string>('set_ollama_path', { path }),
   ollamaStart: () => invoke<OllamaStatus>('ollama_start'),
+  /** The Blender a .blend import would use (null: none found) and the saved choice (null: found automatically). */
+  blenderStatus: () => invoke<BlenderStatus>('blender_status'),
+  /** Remembers blender.exe or its folder (checked in Rust); '' goes back to finding it automatically. */
+  setBlenderPath: (path: string) => invoke<BlenderStatus>('set_blender_path', { path }),
   ollamaStop: () => invoke<OllamaStatus>('ollama_stop'),
 
   listModels: () => invoke<ModelInfo[]>('list_models'),
@@ -323,8 +336,8 @@ export const api = {
   /** Copies a PNG/JPEG/WebP (max 20 MB, 8192 px per side) picked in the open dialog into a new character. */
   avatarImportImage: (path: string) => invoke<Rig>('avatar_import_image', { path }),
   /**
-   * Copies a 3D model (VRM, GLB, MMD or FBX; max 200 MB, checked in Rust, no compressed models) picked or dropped into a
-   * new 3D character. FBX takes a round trip: Rust checks the file and hands it back, fbxConvert.ts (loaded here on
+   * Copies a 3D model (VRM, GLB, MMD, FBX or a Blender file; max 200 MB, checked in Rust, no compressed models) picked
+   * or dropped into a new 3D character. A .blend file is converted by an installed Blender in Rust. FBX takes a round trip: Rust checks the file and hands it back, fbxConvert.ts (loaded here on
    * demand) turns it into glTF, and Rust adds the textures and stores it; a failed conversion cancels the import.
    */
   avatarImportModel: async (path: string) => {

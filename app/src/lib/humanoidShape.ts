@@ -2,10 +2,10 @@
 // `bone_1` …): the fallback of humanoidMap.ts's name resolver. Pure and without three.js (tests/humanoidShape.test.ts);
 // vrmPuppet.ts (glbVrm) and fbxConvert.ts (placement) pass the joints' parents and rest-pose world positions.
 //
-// For each joint with at least three children and each of the six axis directions as "up", it tries to read a figure:
+// For each joint with at least two children and each of the six axis directions as "up", it tries to read a figure:
 // the joint is the hips if one child's subtree rises to the head (the spine: a mostly vertical chain, followed through
 // the most central child at each fork, so ears and hair are not taken) and two reach down to the floor on opposite
-// sides (the legs, followed to their lowest point). The arms are the two side branches of the spine below the head that
+// sides (the legs, followed to their lowest point; they may hang from a pelvis bone beside the spine). The arms are the two side branches of the spine below the head that
 // reach furthest sideways, on opposite sides (tails, ears and hair reach less far); each is followed to the joint where
 // its fingers fork (else its end). A short first segment is a clavicle; the elbow is the joint halfway along the arm.
 // Left is +x (the figure faces +z, as VRM 1.0 and every import here); +z is the side axis for a figure lying along x.
@@ -76,7 +76,7 @@ export function shapeHumanoid(joints: readonly Joint[]): ShapeGuess | null {
     if (!(height > 0)) continue
     const side: V = up[0] !== 0 ? [0, 0, 1] : [1, 0, 0]
     for (let h = 0; h < n; h++) {
-      if (kids[h].length < 3) continue
+      if (kids[h].length < 2) continue
       const g = read(h, up, side, height)
       if (g && (!best || g.score > best.score)) best = g
     }
@@ -127,10 +127,11 @@ export function shapeHumanoid(joints: readonly Joint[]): ShapeGuess | null {
     if (y(crown) < SPINE_RISE * H || y(crown) < UPRIGHT * rise) return null
 
     // Legs: the two other children reaching lowest, down to the floor, on opposite sides.
-    const legs = kids[h]
-      .filter((c) => c !== spineRoot)
-      .map((c) => ({ c, end: low(c) }))
-      .filter(({ end }) => y(end) <= -LEG_DROP * H && y(end) - floor <= FLOOR * H)
+    const reaching = (cs: number[]) => cs.map((c) => ({ c, end: low(c) })).filter(({ end }) => y(end) <= -LEG_DROP * H && y(end) - floor <= FLOOR * H)
+    let below = reaching(kids[h].filter((c) => c !== spineRoot))
+    // One child for both legs is a pelvis bone (Daz: hip -> pelvis -> thighs).
+    if (below.length === 1) below = reaching(kids[below[0].c])
+    const legs = below
       .sort((a, b) => y(a.end) - y(b.end))
       .slice(0, 2)
     if (legs.length < 2 || Math.sign(x(legs[0].end)) === Math.sign(x(legs[1].end)) || x(legs[0].end) === 0) return null

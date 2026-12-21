@@ -8,6 +8,8 @@ permissions = [
   "allow-save-settings",
   "allow-ollama-status",
   "allow-set-ollama-path",
+  "allow-blender-status",
+  "allow-set-blender-path",
   "allow-ollama-start",
   "allow-ollama-stop",
   "allow-ollama-log",

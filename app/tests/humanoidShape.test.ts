@@ -97,6 +97,14 @@ test('fingers, a tail, ears, a head end bone and an Armature root above the hips
   check({ pose: 10, clavicles: false, fingers: 2 })
 })
 
+test('legs on a pelvis bone beside the spine (hip -> pelvis -> thighs)', () => {
+  const f = figure({ pose: 40, fingers: 2 })
+  const joints = [...f.joints, { parent: f.part.hips, pos: f.joints[f.part.hips].pos }]
+  for (const l of ['leftUpperLeg', 'rightUpperLeg']) joints[f.part[l]] = { ...joints[f.part[l]], parent: joints.length - 1 }
+  const g = shapeHumanoid(joints)
+  for (const b of [...ESSENTIAL, ...LEGS]) assert.equal(g?.bones[b], f.part[b], b)
+})
+
 test('centimetres, metres and a figure turned on its side read the same', () => {
   check({ pose: 40, fingers: 2, scale: 100 })
   check({ pose: 40, fingers: 2, scale: 0.01 })

@@ -223,7 +223,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   image. `rig.json` (format `version: 1`, see `src/lib/rig.ts` and `src-tauri/src/rig.rs`) holds the image size,
   the outline mask and the parts as polygons with pivots in image coordinates from 0 to 1. It is validated on every
   load and save (number ranges, point and part counts, unique ids, parent chains, file name) and written atomically.
-- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`, `.glb`, `.fbx`, `.pmx` or `.zip`,
+- **3D characters** (`src-tauri/src/model3d.rs`, `src/lib/model3d.ts`): "Import 3D model…" (or a dropped `.vrm`, `.glb`, `.fbx`, `.blend`, `.pmx` or `.zip`,
   `avatar_import_model`) reads the file in Rust by path (the content decides, never the extension; the size is checked
   before anything is allocated and the read stops after the limit) and checks it before anything is stored: GLB
   header (`glTF`, version 2, declared length = file length), every chunk inside the file, the JSON chunk first,
@@ -239,10 +239,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   arithmetic on lengths is checked; a fuzz test flips random bytes of a model and truncates it at every byte). Nothing
   in the model is decoded or run. The stored `originalName` is the bare file name without control characters, at
   most 255 characters. The character folder then holds `model.vrm` or `model.glb` (the original bytes), `model3d.json`
-  (manifest `version: 1`: `format` (`vrm`, `glb`, `pmx` or `fbx`), `file` (must be
+  (manifest `version: 1`: `format` (`vrm`, `glb`, `pmx`, `fbx` or `blend`), `file` (must be
   the name of its format, else the manifest is refused), `originalName`, `bytes`, `specVersion` (`1.0` / `0.x`; `glb`:
-  the glTF version; `pmx`: `2.0`/`2.1`; `fbx`: `7.1` … `7.7`), `stats` (the counts above plus `imageBytes`), `thumbnail`,
-  `meta`, and for MMD and FBX `missingTextures`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
+  the glTF version; `pmx`: `2.0`/`2.1`; `fbx`: `7.1` … `7.7`; `blend`: Blender's major.minor version, `?` if unknown), `stats` (the counts above plus `imageBytes`), `thumbnail`,
+  `meta`, for MMD, FBX and Blender `missingTextures` and for Blender `untranslatedMaterials`, see below) and as `image.<ext>` the model's thumbnail (VRM 1.0 `thumbnailImage`, VRM 0.x `texture`; only if it passes
   the image checks) or a 1 x 1 placeholder PNG.
   **Preview image**: a model without a thumbnail of its own (plain glTF, FBX, MMD, a VRM without one) gets one
   rendered by the main window right after the import (also of a `.tbavatar` package): `vrmPuppet.modelThumbnail` loads
@@ -339,8 +339,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   asks; `missingTextures` (path and reason) is shown in the Licence panel and as a warning in Edit model.
   **Bones from the skeleton's shape** (`src/lib/humanoidShape.ts`): when the names do not give the essential bones
   (head, upper arms, forearms), `glbVrm` passes every joint's parent and rest-pose world position to `shapeHumanoid`
-  and takes its result if it finds more of them. For each joint with at least three children and each of the six axis
-  directions as up, it tries to read a figure (all thresholds are shares of the skeleton's height along that axis): the
+  and takes its result if it finds more of them. For each joint with at least two children and each of the six axis
+  directions as up, it tries to read a figure (both legs may hang under one pelvis child; all thresholds are shares of the skeleton's height along that axis): the
   child rising highest is the spine, followed upward through the most central child (ears and hair branch sideways),
   rising at least 0.2 of the height and at least 0.7 vertical (a quadruped's spine is not); two other children reach at
   least 0.3 down, to within 0.1 of the lowest joint, on opposite sides (legs); the arms are, per side, the branch of the
@@ -393,6 +393,63 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `tests/fixtures/fbx-figure.glb` current (both with `TALKERBOX_WRITE_FIXTURES=1`), which `fbx::tests` and
   `rig::tests` finish and import; fuzz tests truncate the FBX at every byte and flip random bytes of the FBX and of
   the converted GLB.
+  **Blender files (`blend`, `src-tauri/src/blend.rs`, `blend_export.py`)**: `model_source` recognises a `.blend` by
+  content (`BLENDER` at the start, or a zstd/gzip-compressed file named `.blend`) before anything else is read, and
+  `import_model` returns `Imported::Blend`. `avatar_import_model` then finds Blender (`blend::find_on_system`: the
+  `blenderPath` setting, which `set_blender_path` checks like the Ollama path (a `blender.exe` or its folder; empty =
+  automatic, kept by `save_settings` like other backend-owned paths); `Blender Foundation\Blender <version>` under
+  Program Files and Program Files (x86), newest version first; Steam's default library; PATH; Microsoft Store installs
+  are not reachable) and `rig::store_blend` runs `blend::convert`: a `.blend` of at most 1 GB, one conversion at a
+  time, Blender started directly (no shell) with the fixed arguments `--background --factory-startup
+  --disable-autoexec --python-exit-code 2 --python <script> -- <input> <output> bake|plain`, no window, stdin closed, stdout and
+  stderr read on threads and kept to 64 kB (plus the script's own `TB_` lines, at most 128 kB in all), assigned to the app's kill-on-close job object, and stopped with its
+  process tree (`kill_tree`) after `blend::TIMEOUT` (600 s). The export script is compiled in (`include_str!`) and
+  written with the output to a fresh `talkerbox-blend-*` folder in the temp dir that is removed afterwards; it opens
+  the file without its UI and without scripts, lists external images that are neither packed nor on disk
+  (`TB_MISSING_IMAGE`), prepares the scene in memory (next paragraph; the `.blend` is never saved) and calls the glTF
+  exporter (GLB, modifiers applied, skins, shape keys without normals, +y up, chosen objects only, no cameras, lights or animations, images as PNG/JPEG, no Draco, custom properties as extras for
+  the licence); options an older or newer exporter does not know are dropped and the call is retried. Errors come back
+  as `TB_ERROR` lines and exit code 2. The output (at most 200 MB) gets `asset.extras.talkerboxBlend` (`version`,
+  `missingTextures`, `untranslatedMaterials`, and `notices` from the `TB_NOTICE` lines, `conversionNotices` in the manifest) and goes through `model3d::parse` and `store_model` like any import; a model without a skin gets
+  `blend::NOT_RIGGED` instead of the generic message. Commands `blender_status` and `set_blender_path` (main window
+  only) feed the Blender card on the Avatar page. The setting `blenderBake` (default on, a switch in that card) chooses the last argument. Tests use a batch file standing in for `blender.exe` (argument
+  vector, output, exit codes, no output, oversize output, a hang that is killed, one conversion at a time) and the
+  FBX test figure as its output; `blend::tests::blender_real` (ignored) converts `TALKERBOX_BLEND_FILE` with the
+  installed Blender (`TALKERBOX_BLEND_PLAIN` set: without baking). A Rust `.blend` reader could replace `blend::convert` later without Blender.
+  *Materials* (`simplify_materials`): the exporter takes the first Principled BSDF it finds in a node group, which may
+  be a wet or gloss layer (a mirror-like figure), and writes white metal when it finds none. So every material whose
+  output is not directly a Principled BSDF gets a new one: the base colour is the colour image found along the colour
+  path (mix factors, lighting, normal maps and images not mapped by UV are skipped) with the constant colours
+  multiplied onto it as the colour factor, else a constant colour; metallic 0 and roughness 0.6 unless they are plain
+  values; the Normal Map image; alpha only when the shader is transparent there. A Principled BSDF at the output is
+  kept, only inputs the exporter cannot follow are replaced (`tidy`), and an emission that repeats the base colour is
+  removed. A material without a usable colour is printed as `TB_UNTRANSLATED`, shown in its viewport colour and listed
+  on the Characters card, in the Licence panel and in Edit model. As a safety net for every plain glTF model,
+  `view3d.isBareMetal` turns the glTF default (white, metalness 1, roughness 1, no maps) into metalness 0 and
+  roughness 0.7 at load.
+  *Baking* (`bake`, before the simplification; `faithful` skips materials that glTF can say as they are): Cycles bakes a
+  surface colour through an Emission node, so `Twin` builds beside each shader its colour times opacity and its opacity:
+  mixes become colour mixes, node groups get extra sockets, gloss layers are left out, glass counts as 10 % opaque,
+  emission is added, and Shader to RGB (Cycles has none) returns the shader's colour as in full light. The two are baked
+  on the CPU with 4 samples, one object at a time, at the size of the material's largest image (512 to 2048 px),
+  into the material's own UV map moved into the 0 to 1 square (`bake_uv`; more than 5 % of the corners outside: not
+  baked). A material shared by several objects shares its image. After `BAKE_SECONDS` (150 s) the rest is simplified and counted in a `TB_NOTICE`, as when
+  Blender was built without Cycles.
+  *Skeleton* (`follow_aims`): the exporter ignores bone constraints, so a twist or bend bone that only aims at its
+  sibling is parented to the bone it follows. *Hair* (`make_hair`): strands of particle systems (viewport amount, children included) and
+  of hair curves (evaluated, so Geometry Nodes count) are thinned to `MAX_HAIR_TRIANGLES` in all, each system by its
+  share, and drawn as ribbons that get wider as strands are dropped and narrow to the tip; the colour comes from the hair
+  shader (also melanin) or the texture under the root; a ribbon has the bone weights of the skin at its root, else follows the bone of its emitter or the head.
+  *Modifiers* (`apply_modifiers`): the exporter drops shape keys when it applies modifiers, so every modifier but the armature
+  is applied here once per key, for the keys that mainly move the head, at most 6 million vertices times
+  keys and 60 s in all; a key that changes the vertices or faces costs the object its keys and gives a `TB_NOTICE`.
+  *Objects* (`choose_objects`): the meshes of the rig, including those hidden in Blender, which are marked
+  `tb_hidden` in their extras and left out when the model would exceed 500,000 triangles; bone shapes, unrigged ground
+  planes and other helpers are skipped, and particle emitters that Blender does not show count as hidden. The active
+  shape key mix is baked in. *Images* (`fit_images`): the largest are halved until all fit 768 MB of graphics memory;
+  above 32 million pixels in total they are written as JPEG (quality 88; with alpha as PNG).
+  After an import, `AvatarCard` renders the preview image (`modelThumbnail`), which also returns the essential bones
+  the model lacks; they are shown as a notice on the Characters card, like the Bones section of Edit model does.
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
@@ -502,7 +559,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   when it is unique and not empty, else `#<n>` for the n-th joint (`humanoidShape.jointKeys`); missing = auto, an unknown
   joint is ignored, a joint chosen for one bone is taken from the bone that had it; at most `MAX_EXPRESSION_CHARS`
   characters, no control characters, checked like `map` in Rust and TypeScript; changing it reloads the preview,
-  because the humanoid is built at load), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
+  because the humanoid is built at load), `hidden` (meshes switched off under Parts / outfit, by the same kind of key;
+  absent = the model's own default, its `tb_hidden` marks; written as a full list with the first change; at most
+  `MAX_HIDDEN_PARTS` 1000 names of `MAX_PART_CHARS` 128 characters; hidden meshes are on no render layer, so they cost
+  no draw call, shadow or texture upload, and do not count for framing, smoothing and the generated face), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
   `ambient` (0..200 %, default 100), `outline` and `shadow` (default on; the shadow under the feet and the self-shadow), `shadowStrength` (0..100 %, default 100; both shadows),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
@@ -515,9 +575,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   above 1 million triangles a model keeps its own; VRM models always keep their authored normals). Auto detection (`autoMap`) tries the
   VRM 1.0 preset, then VRM 0.x names (A, I, U, E, O, Blink, Joy, Sorrow, Angry), Oculus visemes (`viseme_aa`,
   `viseme_I`, `viseme_E`, `viseme_O`, `viseme_U`) and single ARKit-style names with a clear 1:1 meaning (`jawOpen`,
-  `mouthOpen`, `mouthFunnel` for oh, `mouthPucker` for ou, `eyeBlink`, `eyesClosed`, `mouthSmile`) and VRoid morph
+  `mouthOpen`, `mouthFunnel` for oh, `mouthPucker` for ou, `eyeBlink`, `eyesClosed`, `mouthSmile`), the names of Daz (`facs_ctrl_vAA`, `facs_ctrl_EyeBlink`),
+  Character Creator (`V_Open`, `Eye_Blink`), MetaHuman (`CTRL_expressions_jawOpen`) and `Fac_Mth_*`/`E_Close` sets, and VRoid morph
   targets (`Fcl_MTH_A` … `Fcl_MTH_O`, `Fcl_EYE_Close`, `Fcl_ALL_Joy`/`Sorrow`/`Angry`/`Surprised`), ignoring case and,
-  last, a mesh prefix before the last dot (`Face.Fcl_MTH_A`); there are no mixes (left/right ARKit blinks stay
+  last, a prefix before the last dot or colon (`Face.Fcl_MTH_A`) and a trailing number (`_01`); there are no mixes (left/right ARKit blinks stay
   unmapped). A stored name the model lacks falls back to detection. Targets that resolve to nothing get a warning
   icon and a summary line (`missingExpressionPresets`). The collider slider scales sphere and capsule collider radii
   from the values captured at load (never compounding); it is capped at 125 % because larger values lift the hair off

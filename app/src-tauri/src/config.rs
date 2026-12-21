@@ -11,6 +11,10 @@ use tauri::{AppHandle, Manager};
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub ollama_path: Option<String>,
+    /// blender.exe for importing .blend files (`set_blender_path`); None = found by `blend::find_on_system`.
+    pub blender_path: Option<String>,
+    /// Bake the complex materials of a .blend file into textures at import (slower, closer to Blender's look).
+    pub blender_bake: bool,
     pub last_model: Option<String>,
     /// Let thinking models reason before answering (their default); false sends `think: false` to Ollama.
     pub think: bool,
@@ -132,6 +136,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             ollama_path: None,
+            blender_path: None,
+            blender_bake: true,
             last_model: None,
             think: true,
             voice: None,
@@ -239,6 +245,7 @@ pub fn save_from_ui(app: &AppHandle, mut ui: Settings) -> Result<(), String> {
 fn from_ui(s: &mut Settings, ui: Settings) {
     *s = Settings {
         ollama_path: s.ollama_path.take(),
+        blender_path: s.blender_path.take(),
         tts_model_dir: s.tts_model_dir.take(),
         tts_engine: s.tts_engine,
         tinyvoca_dir: s.tinyvoca_dir.take(),
@@ -370,6 +377,7 @@ mod tests {
         let f = d.join("settings.json");
         update_at(&f, |s| {
             s.ollama_path = Some("C:/ollama.exe".into());
+            s.blender_path = Some("C:/b/blender.exe".into());
             s.tts_model_dir = Some("D:/tts".into());
             s.tts_engine = TtsEngine::Tinyvoca;
             s.tinyvoca_dir = Some("D:/tv".into());
@@ -382,7 +390,7 @@ mod tests {
         let ui = Settings { last_model: Some("new".into()), stt_idle_secs: 9, ollama_path: None, ..Settings::default() };
         update_at(&f, |s| from_ui(s, ui)).unwrap();
         let s = load_from(&f);
-        assert_eq!(s.ollama_path.as_deref(), Some("C:/ollama.exe"));
+        assert_eq!((s.ollama_path.as_deref(), s.blender_path.as_deref()), (Some("C:/ollama.exe"), Some("C:/b/blender.exe")));
         assert_eq!(s.tts_model_dir.as_deref(), Some("D:/tts"));
         assert_eq!((s.tts_engine, s.tinyvoca_dir.as_deref()), (TtsEngine::Tinyvoca, Some("D:/tv")));
         assert_eq!(s.display_names.get("m").map(String::as_str), Some("Name"));
@@ -513,6 +521,14 @@ mod tests {
         from_ui(&mut s, ui);
         assert!(!s.check_updates);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn blender_baking_defaults_on_and_is_a_ui_setting() {
+        assert!(parse(br#"{"lastModel":"m"}"#).unwrap().blender_bake);
+        let mut s = Settings::default();
+        from_ui(&mut s, parse(br#"{"blenderBake":false}"#).unwrap());
+        assert!(!s.blender_bake);
     }
 
     #[test]

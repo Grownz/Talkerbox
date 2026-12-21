@@ -8,6 +8,8 @@ import {
   LIMITS,
   MAX_FACE_COORD,
   MAX_EXPRESSION_CHARS,
+  MAX_HIDDEN_PARTS,
+  MAX_PART_CHARS,
   PRESET_LIGHT,
   TARGETS,
   adjustCamera,
@@ -24,10 +26,11 @@ import {
   fitSide,
   thumbLook,
   shadowLevel,
+  shownParts,
 } from '../src/lib/look3d.ts'
 import { missingExpressionPresets } from '../src/lib/pose3d.ts'
 import { FOV, frameCamera } from '../src/lib/view3d.ts'
-import { splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
+import { meshParts, showParts, splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`)
 
@@ -231,4 +234,47 @@ test('one slider darkens the floor shadow and the self-shadow alike; off or 0 me
   assert.equal(shadowLevel({ shadow: false, shadowStrength: 100 }), 0)
   assert.equal(shadowLevel({ shadow: true, shadowStrength: 400 }), 1)
   assert.equal(shadowLevel(normLook3d({ shadowStrength: -5 })), 0)
+})
+
+test('switched-off parts: stored list, model default and limits', () => {
+  assert.ok(!('hidden' in normLook3d({})), 'no list: the default of the model applies')
+  assert.deepEqual(normLook3d({ hidden: [] }).hidden, [], 'an empty list shows everything')
+  assert.deepEqual(normLook3d({ hidden: ['Hat', '', 'Hat', 'a\nb', 'x'.repeat(MAX_PART_CHARS + 1), 7, '#3'] as never }).hidden, ['Hat', '#3'])
+  assert.equal(normLook3d({ hidden: Array.from({ length: MAX_HIDDEN_PARTS + 5 }, (_, i) => `p${i}`) }).hidden!.length, MAX_HIDDEN_PARTS)
+  assert.ok(!('hidden' in normLook3d({ hidden: 'Hat' as never })))
+  const parts = [
+    { key: 'Body', label: 'Body', off: false },
+    { key: 'Hat', label: 'Hat', off: true },
+  ]
+  assert.deepEqual(shownParts(parts), [true, false])
+  assert.deepEqual(shownParts(parts, []), [true, true])
+  assert.deepEqual(shownParts(parts, ['Body', 'gone']), [false, true])
+})
+
+test('meshes become parts by node, and hidden ones leave the drawing layer and the framing', () => {
+  const mesh = (y: number) => {
+    const m = new THREE.Mesh(new THREE.BufferGeometry())
+    m.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, y, 0], 3))
+    return m
+  }
+  // Body: two materials, so a group with two meshes; the hat is a child node of the body; two nodes share a name.
+  const [scene, body, skin, nails, hat, a, b] = [new THREE.Group(), new THREE.Group(), mesh(1), mesh(1), mesh(3), mesh(1), mesh(1)]
+  body.add(skin, nails, hat)
+  scene.add(body, a, b)
+  const associations = new Map<THREE.Object3D, object>([[body, { nodes: 0 }], [skin, { meshes: 0 }], [nails, { meshes: 0 }], [hat, { nodes: 1 }], [a, { nodes: 2 }], [b, { nodes: 3 }]])
+  const nodes = [{ name: 'Body', mesh: 0 }, { name: 'Hat', mesh: 1, extras: { tb_hidden: 1 } }, { name: 'Shoe', mesh: 2 }, { name: 'Shoe', mesh: 2, extras: null }]
+  const parts = meshParts({ scene, parser: { json: { nodes }, associations } } as never)
+  assert.deepEqual(parts.map((p) => [p.key, p.label, p.off, p.meshes.length]), [['Body', 'Body', false, 2], ['Hat', 'Hat', true, 1], ['#2', 'Shoe', false, 1], ['#3', 'Shoe', false, 1]])
+  parts.forEach((p, i) => {
+    p.box.set(new THREE.Vector3(0, 0, 0), new THREE.Vector3(1, i === 1 ? 3 : 1, 1))
+    p.reach = { up: i === 1 ? 3 : 1, down: 0 }
+  })
+  const v = { parts, box: new THREE.Box3(), reach: { up: 0, down: 0 } }
+  const on = () => [skin, nails, hat, a, b].map((m) => m.layers.test(new THREE.Layers()))
+  showParts(v)
+  assert.deepEqual([on(), v.box.max.y, v.reach.up], [[true, true, false, true, true], 1, 1])
+  showParts(v, ['Body', '#2'])
+  assert.deepEqual([on(), v.box.max.y, v.reach.up], [[false, false, true, false, true], 3, 3], 'the child node stays visible')
+  showParts(v, parts.map((p) => p.key))
+  assert.deepEqual([on().includes(true), v.box.max.y], [false, 3], 'everything hidden keeps a usable framing')
 })

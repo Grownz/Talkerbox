@@ -7,11 +7,16 @@ const EXE: &str = "ollama.exe";
 /// Turns a user-supplied folder or exe path into the exe path it designates.
 /// Returns None when the input cannot be an ollama.exe (wrong file name).
 pub fn exe_from_user_path(input: &Path, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    exe_named(input, EXE, is_dir)
+}
+
+/// The `exe` a user-supplied folder or exe path designates; None for a file of another name.
+pub fn exe_named(input: &Path, exe: &str, is_dir: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if is_dir(input) {
-        return Some(input.join(EXE));
+        return Some(input.join(exe));
     }
     let name = input.file_name()?.to_str()?;
-    name.eq_ignore_ascii_case(EXE).then(|| input.to_path_buf())
+    name.eq_ignore_ascii_case(exe).then(|| input.to_path_buf())
 }
 
 /// Candidate exe paths in priority order: saved path, PATH entries, per-user install, machine install.

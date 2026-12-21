@@ -53,6 +53,37 @@ test('Unreal mannequin names (_l/_r suffix, numbered spine); twist bones are not
   assert.deepEqual([r.leftShoulder, r.leftUpperLeg, r.leftLowerLeg, r.leftFoot], ['clavicle_l', 'thigh_l', 'calf_l', 'foot_l'])
 })
 
+test('Daz Genesis names: bend and twist halves, abdomen and chest segments, with a side prefix or suffix', () => {
+  const side = (n: string, s: 'l' | 'r', suffix: boolean) => (suffix ? `${n}.${s}` : s + n)
+  // Genesis 8 (lShldrBend), its Blender rig (.l/.r, where the twist half carries the forearm) and Genesis 2 (lShldr).
+  const rigs: [boolean, string, string, string, string][] = [
+    [false, 'ShldrBend', 'ShldrTwist', 'ThighBend', 'ThighTwist'],
+    [true, 'ShldrTwist', 'ShldrBend', 'ThighTwist', 'ThighBend'],
+    [false, 'Shldr', 'EyeUpperOuter', 'Thigh', 'BigToe'],
+  ]
+  for (const [suffix, upper, other, thigh, thigh2] of rigs) {
+    const fore = upper === 'Shldr' ? ['ForeArm'] : ['ForearmBend', 'ForearmTwist']
+    const limb = (s: 'l' | 'r', ...n: string[]) => n.map((x) => side(x, s, suffix))
+    const names = ['Root', 'hipOuter', 'hip', 'pelvis', ...limb('l', thigh, thigh2, 'Shin', 'Foot', 'SmallToe1'), ...limb('r', thigh, thigh2, 'Shin', 'Foot'),
+      'abdomenLower', 'abdomenUpper', 'chestLower', 'chestUpper',
+      ...limb('l', 'Collar', upper), 'ShldrRootOrientation.l', ...limb('l', ...fore), 'lHandCor', ...limb('l', 'Hand', 'Thumb1', 'Carpal1', 'Index1', other),
+      ...limb('r', 'Collar', upper, ...fore), 'rHandCor', ...limb('r', 'Hand', 'Thumb1', other), 'neckLower', 'neckUpper', 'head', 'lowerJaw', 'upperFaceRig', 'BrowInner.l', 'LipLowerInner.l']
+    const r = resolveHumanoid(names)
+    assert.deepEqual([r.hips, r.spine, r.chest, r.neck, r.head], ['hip', 'abdomenLower', 'chestLower', 'neckLower', 'head'])
+    assert.equal(r.upperChest, 'chestUpper')
+    assert.deepEqual(resolved(names, ARMS), [...limb('l', upper, fore[0], 'Hand'), ...limb('r', upper, fore[0], 'Hand')])
+    assert.deepEqual(resolved(names, ['leftShoulder', 'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg']), [...limb('l', 'Collar', thigh, 'Shin', 'Foot'), ...limb('r', thigh)])
+  }
+})
+
+test('Character Creator names (CC_Base_)', () => {
+  const names = ['BoneRoot', 'Hip', 'Pelvis', 'L_Thigh', 'L_Calf', 'L_Foot', 'L_ThighTwist01', 'Waist', 'Spine01', 'Spine02', 'NeckTwist01', 'NeckTwist02', 'Head',
+    'L_Clavicle', 'L_Upperarm', 'L_UpperarmTwist01', 'L_Forearm', 'L_ForearmTwist01', 'L_Hand', 'L_Mid1', 'R_Clavicle', 'R_Upperarm', 'R_Forearm', 'R_Hand'].map((n) => `CC_Base_${n}`)
+  const r = resolveHumanoid(names)
+  assert.deepEqual([r.hips, r.spine, r.chest, r.upperChest, r.neck, r.head], ['Hip', 'Waist', 'Spine01', 'Spine02', 'NeckTwist01', 'Head'].map((n) => `CC_Base_${n}`))
+  assert.deepEqual(resolved(names, ARMS), ['L_Upperarm', 'L_Forearm', 'L_Hand', 'R_Upperarm', 'R_Forearm', 'R_Hand'].map((n) => `CC_Base_${n}`))
+})
+
 test('Blender Rigify deform bones (DEF-, .L/.R, numbered segments)', () => {
   const names = ['DEF-spine', 'DEF-spine.001', 'DEF-spine.002', 'DEF-spine.003', 'DEF-spine.004', 'DEF-spine.005', 'DEF-spine.006',
     'DEF-shoulder.L', 'DEF-upper_arm.L', 'DEF-upper_arm.L.001', 'DEF-forearm.L', 'DEF-forearm.L.001', 'DEF-hand.L',
@@ -121,6 +152,18 @@ test('morph targets of the same name on several meshes become one expression', (
   assert.deepEqual([...g.keys()], ['jawOpen', 'eyeBlinkLeft'])
   assert.deepEqual(g.get('jawOpen'), [{ mesh: 0, index: 0 }, { mesh: 2, index: 3 }])
   assert.deepEqual(g.get('eyeBlinkLeft'), [{ mesh: 0, index: 1 }])
+})
+
+test('autoMap: Daz FACS, Character Creator, MetaHuman and game-rip morph names', () => {
+  const pick = (names: string[]) => { const m = autoMap(names); return [m.aa, m.ih, m.ee, m.oh, m.ou, m.blink] }
+  const daz = ['vAA', 'vIY', 'vEH', 'vOW', 'vUW', 'EyeBlink'].map((n) => `facs_ctrl_${n}`)
+  assert.deepEqual(pick(['Mouth Open Wide', 'facs_bs_MouthFunnel_div2', 'facs_jnt_JawOpen', 'facs_ctrl_vIH', 'facs_ctrl_vEE', ...daz]), daz)
+  assert.deepEqual(pick(['V_Open', 'V_Explosive', 'V_Wide', 'V_Tight_O', 'V_Tight', 'Eye_Blink', 'Eye_Blink_L']), ['V_Open', 'V_Wide', null, 'V_Tight_O', 'V_Tight', 'Eye_Blink'])
+  assert.deepEqual(pick(['CTRL_expressions_jawOpen', 'CTRL_expressions_eyeBlinkL'])[0], 'CTRL_expressions_jawOpen')
+  assert.deepEqual(pick(['Fac_Mth_AaTalk', 'Fac_Mth_Aa1', 'Fac_Mth_Ii', 'Fac_Mth_UuOo', 'Fac_Mth_Uu', 'Fac_Mth_Ee', 'Fac_Eye_Close']), ['Fac_Mth_Aa1', 'Fac_Mth_Ii', 'Fac_Mth_Ee', 'Fac_Mth_UuOo', 'Fac_Mth_Uu', 'Fac_Eye_Close'])
+  assert.deepEqual(pick(['Aa', 'A', 'E', 'I', 'O', 'U', 'E_Close_R', 'E_Close']), ['Aa', 'I', 'E', 'O', 'U', 'E_Close'])
+  const presets = autoMap(['Preset: Angry_02', 'Preset: Angry_01', 'Preset: Sad_01'])
+  assert.deepEqual([presets.angry, presets.sad, presets.happy], ['Preset: Angry_01', 'Preset: Sad_01', null])
 })
 
 test('autoMap: VRoid Fcl_ morphs, Oculus visemes and the 1:1 ARKit names', () => {

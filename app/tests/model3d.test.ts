@@ -52,6 +52,8 @@ test('the list names the model format', () => {
   assert.equal(formatText({ format: 'vrm', specVersion: '1.0' }), 'VRM 1.0')
   assert.equal(formatText({ format: 'glb', specVersion: '2.0' }), 'GLB (glTF 2.0)')
   assert.equal(formatText({ format: 'pmx', specVersion: '2.1' }), 'MMD (PMX 2.1)')
+  assert.equal(formatText({ format: 'fbx', specVersion: '7.4' }), 'FBX 7.4')
+  assert.equal(formatText({ format: 'blend', specVersion: '4.2' }), 'Blender 4.2')
 })
 
 test('an MMD model points to the terms in its comment instead of saying there is no licence', () => {

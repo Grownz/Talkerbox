@@ -14,8 +14,9 @@
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { insideRect, sortDrop, type DropKind } from './dropImport'
-  import { api, errText, formatBytes, progressText, type Settings } from './api'
+  import { insideRect, isBlend, sortDrop, type DropKind } from './dropImport'
+  import { BONE_LABELS } from './humanoidMap'
+  import { api, errText, formatBytes, progressText, type BlenderStatus, type Settings } from './api'
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
   import Btn from './Btn.svelte'
   import type { AvatarSentence } from './avatarQueue'
@@ -42,6 +43,12 @@
   let models = $state<Record<string, ModelManifest>>({})
   let infoOpen = $state<string | null>(null)
   let importing = $state(false)
+  /** A .blend file is being converted by Blender (up to minutes with baking). */
+  let converting = $state(false)
+  /** After an import: essential bones the model lacks (they can be chosen in Edit model, Bones). */
+  let notice = $state('')
+  let blender = $state<BlenderStatus | null>(null)
+  const blenderRefresh = () => api.blenderStatus().then((s) => (blender = s), (e) => onError(errText(e)))
   let editing = $state<Rig | null>(null)
   let editingParts = $state<Rig | null>(null)
   let editingModel = $state<Rig | null>(null)
@@ -168,6 +175,7 @@
     void refresh()
     void samRefresh()
     void emoRefresh()
+    void blenderRefresh()
     return () => {
       refreshing++
       Object.values(thumbs).forEach((u) => URL.revokeObjectURL(u))
@@ -177,15 +185,20 @@
   /** Adds each file as a new character (the last one becomes the active one). A failed file is reported; the rest go on. */
   async function addFiles(files: { path: string; kind: DropKind }[]) {
     importing = true
+    notice = ''
     try {
       for (const { path, kind } of files) {
         try {
+          converting = kind === 'model' && isBlend(path)
           const rig = await (kind === 'image' ? api.avatarImportImage(path) : kind === 'model' ? api.avatarImportModel(path) : api.avatarImportPackage(path))
+          converting = false
           await refresh()
           settings.avatarActive = rig.id
           if (rig.engine === '3d' && models[rig.id]?.thumbnail === false) await renderThumbnail(rig)
         } catch (e) {
           onError(`Import failed: ${errText(e)}`)
+        } finally {
+          converting = false
         }
       }
     } finally {
@@ -193,17 +206,34 @@
     }
   }
 
-  /** Renders a preview image for a 3D character that has none (GLB, FBX, MMD, a VRM without one); on any failure the placeholder stays, silently. */
+  /**
+   * Renders a preview image for a 3D character that has none (GLB, FBX, MMD, Blender, a VRM without one) and tells
+   * which essential bones were not recognised and what the conversion could not translate; on any failure the placeholder stays, silently.
+   */
   async function renderThumbnail(c: Rig) {
     try {
       const { modelThumbnail } = await import('./vrmPuppet')
-      const png = await modelThumbnail(() => api.avatarModel(c.id), normLook3d(c.look3d))
-      if (!png) return
-      await api.avatarSetThumbnail(c.id, png)
+      const r = await modelThumbnail(() => api.avatarModel(c.id), normLook3d(c.look3d))
+      const notes: string[] = []
+      const missing = r?.missingBones ?? []
+      if (missing.length)
+        notes.push(`${c.name}: no bone was recognised for the ${missing.map((b) => BONE_LABELS[b] ?? b).join(', ')} (neither the bone names nor the skeleton's shape show ${missing.length === 1 ? 'it' : 'them'}), so ${missing.length === 1 ? 'this part does' : 'these parts do'} not move. Choose the joints in Edit model under Bones.`)
+      const plain = models[c.id]?.untranslatedMaterials ?? []
+      if (plain.length)
+        notes.push(`${c.name}: ${plain.length === 1 ? 'one material' : `${plain.length} materials`} could not be translated and ${plain.length === 1 ? 'is' : 'are'} shown plain: ${plain.join(', ')}.`)
+      notes.push(...(models[c.id]?.conversionNotices ?? []).map((n) => `${c.name}: ${n}`))
+      if (notes.length) notice = notes.join(' ')
+      if (!r?.png) return
+      await api.avatarSetThumbnail(c.id, r.png)
       await refresh()
     } catch {
       // The import itself succeeded; a missing preview is no error worth reporting.
     }
+  }
+
+  async function chooseBlender() {
+    const path = await open({ title: 'Select blender.exe', filters: [{ name: 'Blender', extensions: ['exe'] }] })
+    if (typeof path === 'string') await api.setBlenderPath(path).then((s) => (blender = s), (e) => onError(errText(e)))
   }
 
   async function importImage() {
@@ -212,12 +242,15 @@
   }
 
   async function importModel() {
-    const path = await open({ title: 'Choose a 3D model', filters: [{ name: '3D models (VRM, GLB, FBX, MMD as .pmx; or a .zip)', extensions: ['vrm', 'glb', 'fbx', 'pmx', 'zip'] }] })
+    const path = await open({
+      title: 'Choose a 3D model',
+      filters: [{ name: '3D models (VRM, GLB, FBX, Blender, MMD as .pmx; or a .zip)', extensions: ['vrm', 'glb', 'fbx', 'blend', 'pmx', 'zip'] }],
+    })
     if (typeof path === 'string') await addFiles([{ path, kind: 'model' }])
   }
 
   /** Badge text and tooltip by model format (VRM: '3D'). */
-  const BADGES: Partial<Record<string, [string, string]>> = { glb: ['GLB', '3D model (rigged glTF, GLB)'], pmx: ['MMD', '3D model (MMD, converted from PMX at import)'], fbx: ['FBX', '3D model (FBX, converted to glTF at import)'] }
+  const BADGES: Partial<Record<string, [string, string]>> = { glb: ['GLB', '3D model (rigged glTF, GLB)'], pmx: ['MMD', '3D model (MMD, converted from PMX at import)'], fbx: ['FBX', '3D model (FBX, converted to glTF at import)'], blend: ['BLEND', '3D model (Blender file, converted to glTF by Blender at import)'] }
   const PACKAGE = [{ name: 'Talkerbox character', extensions: ['tbavatar'] }]
   async function importPackage() {
     const path = await open({ title: 'Choose a character file', filters: PACKAGE })
@@ -237,7 +270,7 @@
         dropOver = false
         if (!overCard(p.position) || importing) return
         const { files, skipped } = sortDrop(p.paths)
-        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm, .glb, .fbx or .pmx models, a .zip with a .pmx or .fbx model, or .tbavatar files): ${skipped.join(', ')}`)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm, .glb, .fbx, .blend or .pmx models, a .zip with a .pmx or .fbx model, or .tbavatar files): ${skipped.join(', ')}`)
         if (files.length) void addFiles(files)
       }
     })
@@ -523,14 +556,21 @@
       />
       <Btn
         icon="cube"
-        label="Import 3D model…"
+        label={converting ? 'Converting with Blender…' : 'Import 3D model…'}
         short="3D…"
-        title="Add a character from a 3D model: VRM (.vrm, VRM 0.x or 1.0), a rigged glTF model (.glb), a rigged binary FBX model (.fbx, FBX 2011 or newer) or an MMD model (.pmx), each with its texture folder or as a .zip holding one, max 200 MB; compressed models are not supported. The model is copied into the app data folder (MMD and FBX models converted to glTF) and its licence is shown."
+        title="Add a character from a 3D model: VRM (.vrm, VRM 0.x or 1.0), a rigged glTF model (.glb), a rigged binary FBX model (.fbx, FBX 2011 or newer), a rigged Blender file (.blend, needs Blender 2.80 or newer installed) or an MMD model (.pmx), each with its texture folder or as a .zip holding one, max 200 MB; compressed models are not supported. The model is copied into the app data folder (MMD, FBX and Blender models converted to glTF) and its licence is shown."
         disabled={importing}
         onclick={importModel}
       />
     </div>
   </div>
+  {#if converting}<p class="help" role="status">Blender is converting the file in the background{settings.blenderBake ? '; baking complex materials can take a few minutes' : '; this can take a minute'}.</p>{/if}
+  {#if notice}
+    <p class="notice" role="status">
+      <Icon name="alert" /><span>{notice}</span>
+      <button type="button" class="icon-only ghost" title="Hide this notice" aria-label="Hide this notice" onclick={() => (notice = '')}><Icon name="x" /></button>
+    </p>
+  {/if}
   <div class="list" role="radiogroup" aria-labelledby="chars-h">
     <label class="item" title="Show the built-in demo figure in the avatar window">
       <input type="radio" name="avatar-character" value={null} bind:group={settings.avatarActive} />
@@ -649,6 +689,8 @@
             {#if m.comment}<dt>Terms of use (model comment)</dt><dd class="text">{m.comment}</dd>{/if}
             {#each licenceRows(m) as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
             <dt>File</dt><dd>{models[c.id].originalName}</dd>
+            {#if models[c.id].untranslatedMaterials?.length}<dt>Materials shown plain</dt><dd class="text">{models[c.id].untranslatedMaterials!.join('\n')}</dd>{/if}
+            {#if models[c.id].conversionNotices?.length}<dt>Conversion notes</dt><dd class="text">{models[c.id].conversionNotices!.join('\n')}</dd>{/if}
             {#if models[c.id].missingTextures?.length}<dt>Missing textures</dt><dd class="text">{models[c.id].missingTextures!.join('\n')}</dd>{/if}
           </dl>
           {#each licenceWarnings(m) as w (w)}<p class="warn"><Icon name="alert" />{w}</p>{/each}
@@ -660,12 +702,45 @@
   <p class="help">
     Edit mask cuts the figure out of its background; without a mask the avatar window shows the whole image. Edit
     parts marks eyes, mouth and limbs: the mouth opens with the loudness of the speech, the eyes blink, and arms and
-    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm, .glb, .fbx or .pmx models
+    legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm, .glb, .fbx, .blend or .pmx models
     (or a .zip with a .pmx or .fbx model) or .tbavatar files on this card to add them as characters. 3D models (VRM, rigged glTF
-    as .glb, or FBX and MMD, converted at import) are stored with their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
+    as .glb, or FBX, Blender and MMD, converted at import) are stored with their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
     above). Edit model chooses which of the model's expressions show the mouth shapes, blink and moods, and sets light,
     outline, shadow, camera and collision size.
   </p>
+</div>
+
+<div class="card">
+  <div class="card-h">
+    <h2>Blender</h2>
+    <div class="fit" use:fit>
+      <Btn icon="folder" label="Choose blender.exe…" short="Choose…" title="Pick blender.exe if Blender is installed somewhere unusual" onclick={chooseBlender} />
+      <Btn
+        icon="refresh"
+        label="Detect"
+        title="Forget the chosen blender.exe and find Blender in the usual install folders and on PATH"
+        disabled={!blender?.saved}
+        onclick={() => api.setBlenderPath('').then((s) => (blender = s), (e) => onError(errText(e)))}
+      />
+      {#if blender && !blender.exe}
+        <Btn icon="link" label="Get Blender" title="Open blender.org/download in the browser" onclick={() => api.openLink('https://www.blender.org/download/').catch((e) => onError(errText(e)))} />
+      {/if}
+    </div>
+  </div>
+  <p class="help">
+    {#if !blender}Checking…
+    {:else if blender.exe}Blender files (.blend) are converted with <span class="path">{blender.exe}</span>{blender.saved ? '' : ' (found automatically)'}. Talkerbox starts it in the background with scripts in the file switched off; nothing leaves this computer.
+    {:else}Blender was not found. Importing .blend files needs Blender 2.80 or newer (free, blender.org); Talkerbox does not install it. Without it, export the model from Blender as glTF (.glb) or FBX and import that file.{/if}
+  </p>
+  <button
+    type="button"
+    class="switch"
+    role="switch"
+    aria-checked={settings.blenderBake}
+    title="Renders materials that glTF cannot describe (node groups, colour ramps, mixed textures) into textures at import. Off: they are simplified to their main texture or colour, which takes seconds instead of minutes. Applies to the next import."
+    onclick={() => (settings.blenderBake = !settings.blenderBake)}
+    ><span class="track"></span><span class="swl">Bake complex materials (slower, closer to Blender's look)</span></button
+  >
 </div>
 
 <div class="card">
@@ -814,6 +889,26 @@
     gap: 6px;
     align-items: flex-start;
     font-size: var(--fs-sm);
+  }
+  .notice {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    margin: 0 0 8px;
+    font-size: var(--fs-sm);
+  }
+  .notice > span {
+    flex: 1;
+  }
+  .notice > :global(.i) {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--busy);
+  }
+  .path {
+    font-family: var(--mono, monospace);
+    word-break: break-all;
   }
   .lic .warn :global(.i) {
     flex: none;

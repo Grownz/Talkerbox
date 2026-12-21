@@ -55,6 +55,14 @@ export function addReach(r: Reach, y: number, z: number) {
   r.down = Math.max(r.down, tz - y)
 }
 
+/**
+ * Whether a glTF material is the format's bare default, which the exporter wrote because it could not read the
+ * material: fully metallic and rough, white, without any texture. Drawn as it is, the part is a silver mirror of the
+ * room; vrmPuppet.ts shows it as a plain non-metal instead. A real metal has a colour, a texture or a lower roughness.
+ */
+export const isBareMetal = (m: { metalness: number; roughness: number; color: { r: number; g: number; b: number }; map: unknown; metalnessMap: unknown; roughnessMap: unknown }) =>
+  m.metalness === 1 && m.roughness === 1 && m.color.r === 1 && m.color.g === 1 && m.color.b === 1 && !m.map && !m.metalnessMap && !m.roughnessMap
+
 /** Side (px) of the key light's shadow map: about 2 mm per texel on a 1.6 m figure. */
 export const SHADOW_MAP = 1024
 

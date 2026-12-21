@@ -620,6 +620,8 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
 pub enum Imported {
     Rig(Box<Rig>),
     Fbx(Box<crate::fbx::Prepared>),
+    /// A Blender file (its path and file name), converted by Blender in `avatar_import_model` (blend.rs).
+    Blend(PathBuf, String),
 }
 
 #[cfg(test)]
@@ -627,7 +629,7 @@ impl Imported {
     fn rig(self) -> Rig {
         match self {
             Imported::Rig(r) => *r,
-            Imported::Fbx(_) => panic!("an FBX model is not stored before its conversion"),
+            Imported::Fbx(_) | Imported::Blend(..) => panic!("an FBX or Blender model is not stored before its conversion"),
         }
     }
 }
@@ -635,11 +637,12 @@ impl Imported {
 /// Copies a VRM or plain glTF model into a new 3D character (`store_model`); an MMD model (a `.pmx` file with its
 /// textures, or a `.zip` holding one) is converted into a glTF model first (pmx.rs) and stored as `mmd.glb`. An FBX
 /// model (an `.fbx` file or a `.zip` holding one) is checked and its textures read (`fbx::prepare`); the main window
-/// converts it and `avatar_fbx_finish` stores it as `fbx.glb`.
+/// converts it and `avatar_fbx_finish` stores it as `fbx.glb`. A Blender file is converted by Blender (`store_blend`).
 pub fn import_model(root: &Path, src: &Path) -> Result<Imported, String> {
     Ok(match model_source(src)? {
         Source::Glb(bytes, file_name) => Imported::Rig(Box::new(store_model(root, &bytes, &file_name)?)),
         Source::Fbx(p) => Imported::Fbx(Box::new(p)),
+        Source::Blend(name) => Imported::Blend(src.to_path_buf(), name),
     })
 }
 
@@ -666,6 +669,7 @@ fn store_model(root: &Path, bytes: &[u8], file_name: &str) -> Result<Rig, String
 enum Source {
     Glb(Vec<u8>, String),
     Fbx(crate::fbx::Prepared),
+    Blend(String),
 }
 
 /// The model at `src`, told by the content: a zip holds an MMD or FBX model, a PMX file is converted with its textures
@@ -685,6 +689,9 @@ fn model_source(src: &Path) -> Result<Source, String> {
     if let Some(why) = crate::pmx::not_pmx(&head) {
         return Err(why.into());
     }
+    if crate::blend::sniff(&head, &file_name) {
+        return Ok(Source::Blend(file_name));
+    }
     let bytes = read_model(src)?;
     if head.starts_with(b"PMX ") {
         return Ok(Source::Glb(crate::pmx::from_folder(&bytes, src)?, file_name));
@@ -693,6 +700,13 @@ fn model_source(src: &Path) -> Result<Source, String> {
         return Ok(Source::Fbx(crate::fbx::prepare(bytes, file_name, &mut *crate::pmx::folder_fetch(src)?)?));
     }
     Ok(Source::Glb(bytes, file_name))
+}
+
+/// Converts a Blender file with Blender at `exe` (blend.rs) and stores it as `blend.glb`; a model without a skin gets
+/// the Blender-specific message. `bake`: see `blend::convert`.
+pub fn store_blend(root: &Path, exe: &Path, src: &Path, file_name: &str, bake: bool, track: &dyn Fn(&std::process::Child)) -> Result<Rig, String> {
+    let glb = crate::blend::convert(exe, src, bake, crate::blend::TIMEOUT, track)?;
+    store_model(root, &glb, file_name).map_err(crate::blend::explain)
 }
 
 /// Licence data and statistics of a 3D character.
@@ -1012,9 +1026,20 @@ fn fbx_pending() -> std::sync::MutexGuard<'static, Option<crate::fbx::Prepared>>
 #[tauri::command]
 pub async fn avatar_import_model(app: AppHandle, path: String) -> Result<Started, String> {
     let root = root(&app)?;
-    let imported = tauri::async_runtime::spawn_blocking(move || import_model(&root, Path::new(&path))).await.map_err(|e| e.to_string())??;
+    let settings = crate::config::load(&app);
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        let imported = import_model(&root, Path::new(&path))?;
+        let Imported::Blend(src, name) = imported else { return Ok(imported) };
+        let exe = crate::blend::find_on_system(settings.blender_path.as_deref().map(Path::new)).ok_or(crate::blend::NO_BLENDER)?;
+        // Assigned to the app's job object: Blender is killed with Talkerbox.
+        let track = |c: &std::process::Child| tauri::Manager::state::<crate::AppState>(&app).track(c);
+        store_blend(&root, &exe, &src, &name, settings.blender_bake, &track).map(|r| Imported::Rig(Box::new(r)))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(match imported {
         Imported::Rig(rig) => Started::Rig(rig),
+        Imported::Blend(..) => unreachable!("converted above"),
         Imported::Fbx(p) => {
             let fbx = p.name.clone();
             *fbx_pending() = Some(*p);
@@ -1760,6 +1785,37 @@ mod tests {
         let ascii = root.join("thing.glb");
         std::fs::write(&ascii, "; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n").unwrap();
         assert!(import_model(&avatars, &ascii).unwrap_err().contains("ASCII"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn blend_import_export_roundtrip() {
+        use crate::blend::tests::{fake_ok, rigged, serial, unrigged};
+        use crate::model3d::Format;
+        let _turn = serial();
+        let root = tmp_root("blend");
+        let avatars = root.join("avatars");
+        std::fs::create_dir_all(&root).unwrap();
+        // Told by its content and passed on for Blender; nothing is stored yet.
+        let src = root.join("Figure.blend");
+        std::fs::write(&src, b"BLENDER-v402RENDH fake").unwrap();
+        assert!(matches!(import_model(&avatars, &src).unwrap(), Imported::Blend(p, n) if p == src && n == "Figure.blend"));
+        assert!(!avatars.exists());
+        let rig = store_blend(&avatars, &fake_ok(&root, &rigged()), &src, "Figure.blend", true, &|_| {}).unwrap();
+        let info = model_info(&avatars, &rig.id).unwrap();
+        assert_eq!((info.format, info.file.as_str(), info.original_name.as_str(), info.spec_version.as_str()), (Format::Blend, "blend.glb", "Figure.blend", "4.2"));
+        assert_eq!(info.missing_textures, ["skin.png"]);
+        assert_eq!(info.untranslated_materials, ["Lace trim"]);
+        assert_eq!(info.conversion_notices, ["Hair: 10 of 20 strands are kept."]);
+        assert!(avatars.join(&rig.id).join("blend.glb").is_file() && !avatars.join(&rig.id).join("Figure.blend").exists());
+        let file = root.join("figure.tbavatar");
+        export_file(&avatars, &rig.id, true, &file).unwrap();
+        let back = import_package(&avatars, &file).unwrap();
+        assert_eq!(model_info(&avatars, &back.id).unwrap(), info);
+        // Without an armature: refused with the Blender message, nothing stored.
+        let before = std::fs::read_dir(&avatars).unwrap().count();
+        assert_eq!(store_blend(&avatars, &fake_ok(&root, &unrigged()), &src, "Figure.blend", true, &|_| {}).unwrap_err(), crate::blend::NOT_RIGGED);
+        assert_eq!(std::fs::read_dir(&avatars).unwrap().count(), before);
         let _ = std::fs::remove_dir_all(root);
     }
 

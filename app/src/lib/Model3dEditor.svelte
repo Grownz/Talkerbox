@@ -1,5 +1,5 @@
 <script lang="ts">
-  // "Edit model" for a 3D character: which model expression drives each mouth shape, blink and mood, which joint is
+  // "Edit model" for a 3D character: which parts (meshes) are shown, which model expression drives each mouth shape, blink and mood, which joint is
   // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
   // lazily like in the avatar window) driven by the same PoseGen path. Saved as `look3d` in rig.json (look3d.ts).
   import { ask } from '@tauri-apps/plugin-dialog'
@@ -8,6 +8,7 @@
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { MOODS, type Mood } from './emotion'
   import { testEnvelope } from './envelope'
+  import { BONE_LABELS } from './humanoidMap'
   import Icon from './Icon.svelte'
   import {
     BONE_TARGETS,
@@ -24,6 +25,7 @@
     faceReady,
     normLook3d,
     resolveMap,
+    shownParts,
     type FaceRole,
     type Look3d,
     type Target,
@@ -66,13 +68,6 @@
   }
   const PRESET_LABELS = { neutral: 'Neutral', warm: 'Warm', cool: 'Cool', dim: 'Dim' }
   const FRAMING_LABELS = { auto: 'Auto (by window shape)', bust: 'Head and chest', full: 'Whole figure' }
-  const BONE_LABELS: Record<string, string> = {
-    head: 'head',
-    leftUpperArm: 'left upper arm',
-    rightUpperArm: 'right upper arm',
-    leftLowerArm: 'left forearm',
-    rightLowerArm: 'right forearm',
-  }
   const BONE_NAMES: Record<BoneTarget, string> = {
     hips: 'Hips',
     spine: 'Spine',
@@ -98,9 +93,29 @@
   let puppet = $state.raw<VrmPuppet | null>(null)
   let names = $state<string[]>([])
   let lookAt = $state(true)
-  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true })
-  /** MMD and FBX models: textures that are missing or could not be converted (from the manifest). */
+  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true, parts: [] })
+  /** MMD, FBX and Blender models: textures and materials that are missing or could not be converted (from the manifest). */
   let missingTextures = $state<string[]>([])
+  let plainMaterials = $state<string[]>([])
+  let conversionNotices = $state<string[]>([])
+
+  // Parts / outfit: the model's meshes with a checkbox each in a dropdown.
+  /** Above this many parts the list has a filter box. */
+  const FILTER_FROM = 12
+  let partsOpen = $state(false)
+  let partFilter = $state('')
+  let partsWrap = $state<HTMLDivElement>()
+  const shown = $derived(shownParts(traits.parts, draft.hidden))
+  const listed = $derived(traits.parts.map((p, i) => ({ ...p, on: shown[i] })).filter((p) => p.label.toLowerCase().includes(partFilter.trim().toLowerCase())))
+  /** Switches the parts `keys` on or off; from then on the character has its own list. */
+  function setParts(keys: string[], on: boolean) {
+    draft.hidden = traits.parts.filter((p, i) => (keys.includes(p.key) ? !on : !shown[i])).map((p) => p.key)
+  }
+  function closeParts() {
+    partsOpen = false
+    partFilter = ''
+  }
+
   let host: HTMLDivElement
   let dialog: HTMLDivElement
 
@@ -214,7 +229,7 @@
     shownKey = buildKey()
     const token = ++reloads
     const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones, face)
+    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones, face, $state.snapshot(draft.hidden))
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
     const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true)
@@ -290,7 +305,10 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.preventDefault()
-      if (placing) placing = null
+      if (partsOpen) {
+        closeParts()
+        partsWrap?.querySelector('button')?.focus()
+      } else if (placing) placing = null
       else void requestClose()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
@@ -335,7 +353,7 @@
       try {
         const fresh = await api.avatarLoad(rig.id)
         base = fresh
-        api.avatarModelInfo(rig.id).then((m) => (missingTextures = m.missingTextures ?? []), () => {})
+        api.avatarModelInfo(rig.id).then((m) => ((missingTextures = m.missingTextures ?? []), (plainMaterials = m.untranslatedMaterials ?? []), (conversionNotices = m.conversionNotices ?? [])), () => {})
         draft = normLook3d(fresh.look3d)
         clean = key()
         await loadPreview()
@@ -375,6 +393,8 @@
     </span>
   </label>
 {/snippet}
+
+<svelte:window onpointerdown={(e) => partsOpen && !partsWrap?.contains(e.target as Node) && closeParts()} />
 
 <div class="scrim m3-scrim">
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (keyboard shortcuts for the whole editor) -->
@@ -433,6 +453,45 @@
       </div>
 
       <div class="side">
+        {#if traits.parts.length > 1}
+          <section aria-labelledby="m3-parts">
+            <h3 id="m3-parts">Parts / outfit</h3>
+            <div class="parts" bind:this={partsWrap} onfocusout={(e) => e.relatedTarget && !partsWrap?.contains(e.relatedTarget as Node) && closeParts()}>
+              <button
+                type="button"
+                class="parts-btn"
+                aria-expanded={partsOpen}
+                aria-controls="m3-parts-pop"
+                disabled={!loaded}
+                title="Switch clothes and other parts of the model on and off"
+                onclick={() => (partsOpen ? closeParts() : (partsOpen = true))}
+                ><span>{shown.filter(Boolean).length} of {traits.parts.length} parts shown</span><Icon name="chev-down" /></button
+              >
+              {#if partsOpen}
+                <div class="parts-pop" id="m3-parts-pop" role="group" aria-labelledby="m3-parts">
+                  <div class="parts-tools">
+                    {#if traits.parts.length > FILTER_FROM}
+                      <input type="text" placeholder="Filter" aria-label="Filter the parts by name" spellcheck="false" bind:value={partFilter} />
+                    {/if}
+                    <button type="button" class="sm" title="Show every part in the list" disabled={!listed.length} onclick={() => setParts(listed.map((p) => p.key), true)}>Select all</button>
+                    <button type="button" class="sm" title="Hide every part in the list" disabled={!listed.length} onclick={() => setParts(listed.map((p) => p.key), false)}>Select none</button>
+                  </div>
+                  <div class="parts-list">
+                    {#each listed as p (p.key)}
+                      <label title={p.off ? `${p.label} (hidden in the Blender file)` : p.label}
+                        ><input type="checkbox" checked={p.on} onchange={(e) => setParts([p.key], e.currentTarget.checked)} /><span>{p.label}</span></label
+                      >
+                    {:else}
+                      <p class="help">No part has this name.</p>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+            </div>
+            <p class="help">Only whole meshes of the model can be switched; parts that are one mesh with the body stay.</p>
+          </section>
+        {/if}
+
         {#if showFace}
           <section aria-labelledby="m3-face">
             <h3 id="m3-face">Face parts</h3>
@@ -537,6 +596,13 @@
               {missingTextures.length === 1 ? 'its parts show' : 'their parts show'} a flat colour (see Licence for the list).
             </p>
           {/if}
+          {#if plainMaterials.length}
+            <p class="warn" role="status">
+              <Icon name="alert" />{plainMaterials.length === 1 ? 'One material' : `${plainMaterials.length} materials`} could not be translated and {plainMaterials.length === 1 ? 'is' : 'are'}
+              shown plain: {plainMaterials.join(', ')}.
+            </p>
+          {/if}
+          {#if conversionNotices.length}<p class="help" role="status">{conversionNotices.join(' ')}</p>{/if}
           <label class="field" title="Colour and brightness of the light">
             <span class="label">Light</span>
             <span class="select-wrap">
@@ -654,6 +720,54 @@
   }
   .stage.placing {
     cursor: crosshair;
+  }
+  .parts {
+    position: relative;
+  }
+  .parts-btn {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .parts-pop {
+    position: absolute;
+    z-index: 5;
+    inset: calc(100% + 4px) 0 auto;
+    display: grid;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--surface);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+  }
+  .parts-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .parts-tools input {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .parts-list {
+    max-height: 300px;
+    overflow: auto;
+    display: grid;
+    gap: 2px;
+  }
+  .parts-list label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 4px;
+    cursor: pointer;
+  }
+  .parts-list span {
+    overflow-wrap: anywhere;
+  }
+  .parts-list input {
+    flex: none;
+    accent-color: var(--acc);
   }
   .face-row {
     display: flex;

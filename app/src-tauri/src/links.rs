@@ -4,8 +4,9 @@
 use std::process::Command;
 use tauri::{AppHandle, Manager, Url};
 
-/// Hosts the About page links to (`src/lib/licences.ts`, `src/lib/About.svelte`); a test keeps them in sync.
-const HOSTS: &[&str] = &["github.com", "huggingface.co", "gcc.gnu.org", "docs.python.org", "alphacephei.com", "ai.google.dev", "ollama.com"];
+/// Hosts the About page and the Characters card link to (`src/lib/licences.ts`, `src/lib/About.svelte`,
+/// `src/lib/AvatarCard.svelte`); a test keeps them in sync.
+const HOSTS: &[&str] = &["github.com", "huggingface.co", "gcc.gnu.org", "docs.python.org", "alphacephei.com", "ai.google.dev", "ollama.com", "www.blender.org"];
 
 fn allowed(url: &str) -> Option<Url> {
     let u = Url::parse(url).ok()?;
@@ -59,7 +60,7 @@ mod tests {
 
     #[test]
     fn every_about_page_link_is_allowed() {
-        let sources = [include_str!("../../src/lib/licences.ts"), include_str!("../../src/lib/About.svelte")];
+        let sources = [include_str!("../../src/lib/licences.ts"), include_str!("../../src/lib/About.svelte"), include_str!("../../src/lib/AvatarCard.svelte")];
         let mut n = 0;
         for src in sources {
             for part in src.split("https://").skip(1) {

@@ -14,6 +14,7 @@ import {
   View3dError,
   addReach,
   frameCamera,
+  isBareMetal,
   shadowFrustum,
   fullBody,
   isSoftwareRenderer,
@@ -305,4 +306,13 @@ test('the shadow camera of the key light fits the figure (padded) from any light
   assert.equal(shadowFrustum(min, max, [0, 0, 0]), null)
   assert.equal(shadowFrustum([0, 0, 0], [0, 0, 0], [1, 1, 1]), null)
   assert.equal(shadowFrustum([0, 0, 0], [NaN, 1, 1], [1, 1, 1]), null)
+})
+
+test('only the bare glTF default is taken for an unread material, not a real metal', () => {
+  const bare = { metalness: 1, roughness: 1, color: { r: 1, g: 1, b: 1 }, map: null, metalnessMap: null, roughnessMap: null }
+  assert.ok(isBareMetal(bare))
+  assert.ok(!isBareMetal({ ...bare, roughness: 0.8 }), 'polished metal')
+  assert.ok(!isBareMetal({ ...bare, color: { r: 1, g: 0.8, b: 0.3 } }), 'gold')
+  assert.ok(!isBareMetal({ ...bare, metalness: 0 }))
+  for (const k of ['map', 'metalnessMap', 'roughnessMap']) assert.ok(!isBareMetal({ ...bare, [k]: {} }), k)
 })
