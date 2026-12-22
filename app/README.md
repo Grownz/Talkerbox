@@ -322,7 +322,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   rotation); BDEF1/2/4 weights, SDEF as BDEF2, QDEF as BDEF4; vertex morphs as sparse morph targets on the meshes they
   touch, group morphs of vertex morphs expanded, bone, UV, material, flip and impulse morphs dropped; materials are
   PBR (metallic 0, roughness 1, the diffuse colour and alpha, `BLEND` when the colour or texture has alpha, double
-  sided when the material says so) in the PMX draw order; toon, sphere and edge settings are ignored. Texture paths
+  sided when the material says so) in the PMX draw order, which the renderer keeps (`vrmPuppet.mmdDrawOrder`: `renderOrder` by
+  material, depth written also for blended ones, as MMD does); toon, sphere and edge settings are ignored. Texture paths
   (`rel_path`) must be relative and stay inside the model's folder: absolute, UNC, drive or stream (`:`) paths, `..`,
   NUL and control characters, device names (`CON`, `COM1` …) and names ending in a dot or space are refused; a folder
   path is canonicalized and must still start with the canonical model folder (no symlink escapes). A `.zip` is never

@@ -1,3 +1,4 @@
+import { mmdDrawOrder } from '../src/lib/vrmPuppet.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -339,4 +340,14 @@ test('a figure away from the origin is moved in front of the camera by its hips;
   assert.deepEqual(centreOffset(...box(2, 3)), { x: -2.5, z: -3 })
   assert.deepEqual(centreOffset(...box(2, 3), { x: 9, z: 3 }), { x: -2.5, z: -3 })
   assert.deepEqual(centreOffset({ x: Infinity, z: Infinity }, { x: -Infinity, z: -Infinity }), none, 'nothing measured')
+})
+
+test('an MMD model keeps its material order and its blended materials write depth', () => {
+  const root = new THREE.Group()
+  const mesh = (transparent: boolean) => new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ transparent, depthWrite: !transparent }))
+  const [body, clothes, solid] = [mesh(true), mesh(true), mesh(false)]
+  root.add(new THREE.Object3D(), body, clothes, solid)
+  mmdDrawOrder(root)
+  assert.deepEqual([body, clothes, solid].map((m) => m.renderOrder), [1, 2, 3])
+  assert.deepEqual([clothes.material.depthWrite, clothes.material.alphaTest, solid.material.alphaTest], [true, 1 / 255, 0])
 })

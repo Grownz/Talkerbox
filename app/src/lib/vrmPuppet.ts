@@ -139,6 +139,21 @@ export interface Vrm3d {
   outlines: THREE.Material[]
 }
 
+/**
+ * MMD draws every material in the model's order and writes depth, also for blended ones. three.js sorts blended meshes by
+ * their centres and GLTFLoader gives them no depth, so the body would be drawn over the clothes. Fully transparent pixels
+ * are discarded, so they hide nothing. `root`: the loaded glTF scene, whose meshes are in material order (pmx.rs).
+ */
+export function mmdDrawOrder(root: THREE.Object3D) {
+  let order = 0
+  root.traverse((o) => {
+    const { isMesh, material } = o as THREE.Mesh
+    if (!isMesh) return
+    o.renderOrder = ++order
+    for (const m of [material].flat()) if (m.transparent) Object.assign(m, { depthWrite: true, alphaTest: 1 / 255 })
+  })
+}
+
 /** The normalized bones moved to keep the feet planted, in the space of their rig. */
 export interface LegRig {
   hips: THREE.Object3D
@@ -744,6 +759,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
       return new VRMLoaderPlugin(parser)
     })
     const gltf = await loader.parseAsync(await bytes(), '')
+    if (gltf.asset.extras?.talkerboxPmx) mmdDrawOrder(gltf.scene)
     // No VRM data: a plain glTF model (the import has checked it has a skeleton).
     const glb = gltf.userData.vrm ? null : glbVrm(gltf, bones)
     const vrm = glb?.vrm ?? (gltf.userData.vrm as VRM)

@@ -32,6 +32,7 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ### Fixed
 
+- MMD models: clothes no longer disappear behind the body; the materials are drawn in the model's order and hide what lies behind them, also for characters imported earlier.
 - 3D figures shown whole are framed by their actual vertices as the camera sees them: the same small room (about 2 %) above and below, also for models whose feet or tail reach towards or away from the camera or that are not centred on their feet. Head and chest framing scales with the figure's height and always shows the top of the head. The contact shadow lies under the feet of models whose feet are not at height 0 (it was at their hips). A zoom or height saved in Edit model still applies; "Reset camera" there returns to the automatic framing.
 - glTF models whose materials set no colour, texture, metalness or roughness are no longer shown as white metal.
 - Faceted shading on imported glTF, FBX and MMD models: normals are smoothed across triangles at load (also for characters imported earlier), with edges sharper than 60 degrees kept hard; "Smooth shading" in Edit model sets the angle (0 keeps the model's own normals). VRM models are unchanged.
