@@ -2,10 +2,10 @@
 
 A Windows desktop chatbot that talks back. Talkerbox chats with a language model on your own
 [Ollama](https://ollama.com) server, reads the replies aloud with the bundled [Kokoro](https://github.com/thewh1teagle/kokoro-onnx)
-or [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German) speech engine, listens to your voice, and can show a talking avatar made from your own picture. Everything runs on
+or [Kartoffel TinyVoca](https://huggingface.co/SebastianBodza/Kartoffel-TinyVoca-v0.1) (German) speech engine, listens to your voice, and can show a talking avatar made from your own picture or a rigged 3D model. Everything runs on
 your computer; after the one-time model downloads it works offline.
 
-> Status: early release (0.10.1). The installer is not code-signed, so Windows SmartScreen warns on first start.
+> Status: early release (0.11.0). The installer is not code-signed, so Windows SmartScreen warns on first start.
 
 [Changelog](CHANGELOG.md) · [Developer documentation](app/README.md) · [TTS sidecar](tts-sidecar/README.md) ·
 [Security](SECURITY.md) · [MIT licence](LICENSE)
@@ -71,12 +71,12 @@ spoken replies:
   characters and choose which one is shown. Without one, a built-in demo figure is used.
 - **3D models (VRM, GLB, FBX, Blender, MMD)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0), a rigged glTF
   model (`.glb`), a rigged FBX model (`.fbx`, see below), a rigged Blender file (`.blend`, see below) or an MMD model (`.pmx`, see below) as a character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
-  sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
+  sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, shadows on the floor and on the figure itself, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
   and looks up while thinking, gestures with its arms, and shifts its weight with soft knees while its feet stay in place (models without
-  complete leg bones move as a whole). A model without one of these expressions simply does not
-  show it. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
+  complete leg bones move as a whole). A model without expressions gets mouth,
+  blink and moods under "Face parts" in Edit model: mark the eyes and the upper and lower lip on the preview. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later;
   "Edit model" can give a character its own values instead. In a model
   that is not a VRM, bone chains whose names say hair, tail, skirt, bust, ear or ribbon (English or Japanese) swing by
@@ -169,6 +169,10 @@ spoken replies:
   | MMD (`.pmx`) | PMX 2.0 and 2.1; 1,000,000 vertices, 1,024 bones, 5,000 morphs; a `.zip` with at most 2,000 entries; each converted texture at most 256 MB while it is decoded |
   | FBX (`.fbx`) | binary FBX 7.1 to 7.7; 2,000,000 nodes, 16,000,000 values, 256 embedded images; at most 512 MB of unpacked data |
   | Not yet supported | MMD rigid-body physics, motions and animations |
+
+  While a model is imported, a progress bar in the Characters card shows the current step. Imported models get a preview
+  picture for the list; "Update preview image" in Edit model takes a new one, and "Smooth shading" there softens faceted
+  glTF, FBX and MMD models.
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.
@@ -403,7 +407,7 @@ described in [app/README.md](app/README.md). The sidecar has its own pytest suit
 The full list with versions, copyright holders and licence texts is in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the installer places a copy next to `talkerbox.exe`, and the
 **About & licences** page (the "i" button at the bottom of the sidebar) lists the main components and opens it. In short:
-the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runtime DLLs: `libstdc++-6.dll` and
+the app includes three.js and three-vrm (both MIT) for the 3D characters, the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runtime DLLs: `libstdc++-6.dll` and
 `libgcc_s_seh-1.dll` (GPL-3.0 with the GCC Runtime Library Exception) and `libwinpthread-1.dll` (MIT-style licence),
 and the TTS sidecar, a separate program the app talks to over local HTTP. The sidecar is a PyInstaller one-file
 executable (bootloader GPL-2.0-or-later with the PyInstaller exception) built from kokoro-onnx (MIT), ONNX Runtime
