@@ -78,8 +78,12 @@ spoken replies:
   complete leg bones move as a whole). A model without one of these expressions simply does not
   show it. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later;
-  "Edit model" can give a character its own values instead. A model
-  without spring bones stays stiff. "Edit model" on a 3D character opens an editor with a live preview: choose which
+  "Edit model" can give a character its own values instead. In a model
+  that is not a VRM, bone chains whose names say hair, tail, skirt, bust, ear or ribbon (English or Japanese) swing by
+  themselves; Edit model lists them under "Swinging parts" and can turn them off. Parts without bones swing with
+  **zones**: choose Hair, Ear, Tail or Bust there, click where the part starts on the preview and then where it ends, and
+  set the size until the blue colour covers the part ("Turn view" shows the figure from behind for a tail, "Mirror" adds
+  the same zone on the other side, "Nudge" shows the swing). Up to 16 zones per character. "Edit model" on a 3D character opens an editor with a live preview: choose which
   of the model's expressions show each mouth shape, the blink and each mood (detected automatically for VRM 0.x and
   1.0 names, common viseme names and VRoid morph names; parts without an expression are flagged), set the light (presets, direction,
   strength), outline, shadow, camera framing, zoom and position (also with the mouse: drag the preview, turn
@@ -96,8 +100,8 @@ spoken replies:
   four-legged figure, a prop, fewer than 7 joints) is not guessed. Bones that are not found do not move, and Edit
   model lists the missing ones. Its morph targets serve as expressions
   (ARKit, Oculus viseme and VRoid names are detected); without morph targets the face does not move, head and arms
-  still do. A `.glb` has no eye bones for looking up (thinking tilts the head), no spring bones (it stays stiff) and
-  no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
+  still do. A `.glb` has no eye bones for looking up (thinking tilts the head), no spring bones (only named bone chains and
+  zones swing) and no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
   Creative Commons id such as CC-BY-4.0, as Sketchfab writes it); anything else is shown as not stated.
   An MMD model is imported from its `.pmx` file (its textures are read from the folder the `.pmx` is in and its
   subfolders, never from elsewhere) or from a `.zip` that holds it (the largest `.pmx` in the zip is used). It is
@@ -106,7 +110,7 @@ spoken replies:
   group morphs of vertex morphs work, and the arms are lowered from its A-pose. BMP, TGA, TIFF and GIF textures are
   converted to PNG; a texture that is missing or cannot be used (for example DDS) is listed in the Licence panel and
   in Edit model, and its part shows a flat colour. Not used: toon and sphere textures (the model gets the same plain
-  shading as a `.glb`, no outline), physics (hair and skirts stay stiff), IK, and bone, material and UV morphs. MMD
+  shading as a `.glb`, no outline), physics (hair, tail and skirt bones swing by their names instead), IK, and bone, material and UV morphs. MMD
   models state their terms of use as free text in the model comment; the Licence panel shows it, every permission
   counts as not stated, and exporting always asks. The older `.pmd` format and `.vmd`/`.vpd` motion and pose files
   are not supported. A zip made on Japanese Windows may store file names in a legacy encoding: textures with
@@ -164,7 +168,7 @@ spoken replies:
   | Blender (`.blend`) | Blender 2.80 or newer installed; conversion at most 10 minutes; hair at most 150,000 triangles |
   | MMD (`.pmx`) | PMX 2.0 and 2.1; 1,000,000 vertices, 1,024 bones, 5,000 morphs; a `.zip` with at most 2,000 entries; each converted texture at most 256 MB while it is decoded |
   | FBX (`.fbx`) | binary FBX 7.1 to 7.7; 2,000,000 nodes, 16,000,000 values, 256 embedded images; at most 512 MB of unpacked data |
-  | Not yet supported | leg movement, MMD physics, motions and animations |
+  | Not yet supported | MMD rigid-body physics, motions and animations |
 - **Lip-sync**: the mouth opens with the loudness of the speech and takes the shape of the sounds (open for A, wide
   for E and I, round for O and U, nearly closed for F, V, S), computed from the audio itself, for every voice and
   language.

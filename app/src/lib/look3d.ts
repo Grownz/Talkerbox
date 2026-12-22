@@ -31,6 +31,20 @@ export const MAX_FACE_COORD = 10000
 /** Prefix of the generated expressions; targets with one (every target but lookUp). */
 export const FACE_PREFIX = 'tb_'
 export const FACE_TARGETS = NEEDED_PRESETS.filter((t) => t !== 'lookUp')
+/** Kinds of swing zones (swing3d.ts): skin that swings on springs although the model has no bones for it. */
+export const SWING_KINDS = ['hair', 'ear', 'tail', 'bust'] as const
+export type SwingKind = (typeof SWING_KINDS)[number]
+/** One zone: from where it is attached to its free end, both on the model's surface at rest, in the model's own space and units. */
+export interface SwingZone {
+  kind: SwingKind
+  root: Vec3
+  tip: Vec3
+  /** Radius around the line from root to tip, percent of the figure's height. */
+  size: number
+}
+/** Most zones of a character and the range of their size (`MAX_ZONES`, `ZONE_SIZE` in model3d.rs). */
+export const MAX_ZONES = 16
+export const ZONE_SIZE = [0.5, 20] as const
 export type LightPreset = 'neutral' | 'warm' | 'cool' | 'dim'
 export type Framing = 'auto' | 'bust' | 'full'
 
@@ -76,6 +90,10 @@ export interface Look3d {
   hidden?: string[]
   /** This character's own spring stiffness and damping (percent of the model's); absent: the global sliders (Settings.avatar3dStiffness). */
   springs?: Springs
+  /** Swing zones placed by the user. */
+  zones: SwingZone[]
+  /** Models without VRM data: bone chains named as hair, tail, skirt ... swing (swing3d.findChains). */
+  autoChains: boolean
 }
 export interface Springs {
   stiffness: number
@@ -121,6 +139,8 @@ export const defaultLook3d = (): Look3d => ({
   panX: 0,
   colliderRadius: 100,
   smooth: 60,
+  zones: [],
+  autoChains: true,
 })
 
 export const validName = (v: unknown, max = MAX_EXPRESSION_CHARS): v is string =>
@@ -137,7 +157,7 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
     const [lo, hi] = LIMITS[k]
     out[k] = typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d[k]
   }
-  for (const k of ['outline', 'shadow'] as const) if (typeof raw[k] === 'boolean') out[k] = raw[k]
+  for (const k of ['outline', 'shadow', 'autoChains'] as const) if (typeof raw[k] === 'boolean') out[k] = raw[k]
   if (LIGHT_PRESETS.includes(raw.light as LightPreset)) out.light = raw.light as LightPreset
   if (FRAMINGS.includes(raw.framing as Framing)) out.framing = raw.framing as Framing
   const map = raw.map && typeof raw.map === 'object' ? raw.map : {}
@@ -152,11 +172,12 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
     const pct = (v: unknown, lo: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_SPRING_PCT, Math.max(lo, v)) : 100)
     out.springs = { stiffness: pct(raw.springs.stiffness, 0), damping: pct(raw.springs.damping, MIN_DAMPING_PCT) }
   }
+  out.zones = normZones(raw.zones)
   return out
 }
 
-/** What a model is built from at load: the bones and, once complete, the face landmarks. The rest of a look applies live (VrmPuppet.setLook). */
-export const buildKey = (l: Pick<Look3d, 'bones' | 'face'>) => JSON.stringify([l.bones, faceReady(l.face)])
+/** What a model is built from at load: the bones, the swinging parts and, once complete, the face landmarks. The rest of a look applies live (VrmPuppet.setLook). */
+export const buildKey = (l: Pick<Look3d, 'bones' | 'face' | 'zones' | 'autoChains'>) => JSON.stringify([l.bones, faceReady(l.face), l.zones, l.autoChains])
 
 /**
  * The editor's state after a save: the stored look, unless the draft was changed while it was saved (`now` differs from
@@ -177,16 +198,31 @@ export interface Part {
 /** Whether each part is shown: not in `hidden`, or without a stored list the model's default. */
 export const shownParts = (parts: readonly Part[], hidden?: readonly string[]): boolean[] => parts.map((p) => (hidden ? !hidden.includes(p.key) : !p.off))
 
-/** Known roles with three finite numbers, clamped to MAX_FACE_COORD; anything else is dropped. */
+/** Three finite numbers, clamped to MAX_FACE_COORD, or null. */
+const normPoint = (v: unknown): Vec3 | null =>
+  Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x)) ? (v.map((x: number) => Math.min(MAX_FACE_COORD, Math.max(-MAX_FACE_COORD, x))) as Vec3) : null
+
+/** Known roles with a valid point; anything else is dropped. */
 export function normFace(raw: unknown): Face {
   const out: Face = {}
   if (!raw || typeof raw !== 'object') return out
   for (const r of FACE_ROLES) {
-    const v = (raw as Record<string, unknown>)[r]
-    if (Array.isArray(v) && v.length === 3 && v.every((x) => typeof x === 'number' && Number.isFinite(x)))
-      out[r] = v.map((x: number) => Math.min(MAX_FACE_COORD, Math.max(-MAX_FACE_COORD, x))) as Vec3
+    const p = normPoint((raw as Record<string, unknown>)[r])
+    if (p) out[r] = p
   }
   return out
+}
+
+/** At most MAX_ZONES zones of a known kind with valid points and a size, clamped to ZONE_SIZE; anything else is dropped. */
+export function normZones(raw: unknown): SwingZone[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .flatMap((z: Partial<SwingZone> | null): SwingZone[] => {
+      const [root, tip] = [normPoint(z?.root), normPoint(z?.tip)]
+      if (!z || !root || !tip || !SWING_KINDS.includes(z.kind as SwingKind) || typeof z.size !== 'number' || !Number.isFinite(z.size)) return []
+      return [{ kind: z.kind as SwingKind, root, tip, size: Math.min(ZONE_SIZE[1], Math.max(ZONE_SIZE[0], z.size)) }]
+    })
+    .slice(0, MAX_ZONES)
 }
 
 /** The landmarks to generate expressions from, or null while a needed one is missing. */

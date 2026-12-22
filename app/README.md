@@ -285,6 +285,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `MAX_MANIFEST_BYTES` | 256 KB | `model3d.json` |
   | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
   | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 128 |
+  | `MAX_ZONES` / `ZONE_SIZE` | 16 / 0.5..20 % | swing zones of a character, their size in percent of its height |
   | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
   | `MAX_COMMENT_CHARS` | 8,000 | MMD comment (terms of use) in `meta.comment` |
   | `pmx::MAX_VERTICES` / `MAX_MORPHS` / `MAX_MORPH_OFFSETS` | 1,000,000 / 5,000 / 4,000,000 | PMX vertices, morphs, vertex morph offsets (bones: `MAX_JOINTS`, faces: `MAX_TRIANGLES`, materials and textures: `MAX_MATERIALS`/`MAX_TEXTURES`) |
@@ -298,7 +299,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
 
   **Plain glTF models (`glb`)** must have a skin whose joints are nodes and a mesh node using a skin ("The model has
   no skeleton (skin); only rigged models can be used"); every other check and limit is the same as for VRM. They have
-  no thumbnail (a preview image is rendered, see above) and no spring bones (`springChains: 0`). Their `meta` comes from
+  no thumbnail (a preview image is rendered, see above) and no spring bones of their own (`springChains: 0`; see Swinging parts below). Their `meta` comes from
   `asset.copyright`, `asset.generator` (`meta.generator`, "Made with" in the Licence panel) and `title`, `author`
   (`artist`, `creator`), `license`, `licenseUrl` and `source` in `asset.extras` (Sketchfab), the scene's `extras`
   (Blender custom properties) or the top-level `extras`, in that order; the name falls back to the scene name (not the
@@ -482,8 +483,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   lower arms are listed in the editor (`ESSENTIAL_BONES`); those parts do not move. Each morph target name becomes one
   `VRMExpression` bound to every mesh that has it (`groupMorphs`), so the mapping, `autoMap`, the mood splits and
   `missingExpressionPresets` work unchanged. There is no lookAt (thinking tilts the head; the editor lists Look up),
-  no spring bones and no MToon (the outline checkbox is disabled with a hint; the editor's collision slider is
-  replaced by the no-spring-bones note). The arms are lowered by `armRestDown` (`pose3d.ts`): the shoulder-to-elbow
+  no spring data (see Swinging parts below; while nothing swings, a note replaces the editor's collision slider) and
+  no MToon (the outline checkbox is disabled with a hint). The arms are lowered by `armRestDown` (`pose3d.ts`): the shoulder-to-elbow
   direction in the front view decides how far, so T-pose, A-pose and hanging arms all end at the VRM rest angle
   (`ARM_DOWN`, about 70 degrees below horizontal) and the arm gestures keep their limits relative to it. A model
   outside 0.5-3 m tall is scaled to 1.6 m (the bust framing works in metres). Its PBR materials get a generated
@@ -554,8 +555,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `config.rs`, older files with a lower damping are raised on load) scale every joint's `stiffness` and `dragForce` from
   the values captured at load (`scaleSpring`: never compounding, drag kept within 0..1), live through
   `avatar://options` and `Puppet.springs`; a character's own `look3d.springs` replaces both. The import counts `stats.springChains` (VRM 1.0 `springs`, VRM 0.x bone
-  group roots; absent for characters imported earlier); with 0 the Avatar page shows "This model has no spring
-  bones" and disables the sliders; a model without spring bones stays stiff. Whether hair passes through clothes
+  group roots; absent for characters imported earlier); a VRM with 0 and
+  without swing zones has the sliders disabled and the note "This model has no spring bones" on the Avatar page. Whether hair passes through clothes
   depends on the model's colliders: the sample's front strand rests on its chest collider but the shirt mesh sticks out
   beyond it, so a little shirt shows through while the head is tilted. Frames are capped at 60 fps by a frame budget
   (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
@@ -587,7 +588,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the view height, default 0, + up) and `panX` (the same sideways, + right; also in percent of the height; outside the
   editor only the head and chest framing uses zoom, pan and panX, the whole figure always fills the view as far as it fits),
   `springs` (`stiffness` 0..200 % and `damping` 10..200 %, the limits of the global sliders; absent = follow them;
-  "Use the global stiffness and damping" in Edit model), `colliderRadius` (100..125 %, default 100) and `smooth` (0..90 degrees, default 60;
+  "Use the global stiffness and damping" in Edit model), `zones` (at most `MAX_ZONES` 16 of `kind` `hair`/`ear`/`tail`/`bust`,
+  `root` and `tip` in the model's own space at rest, clamped like the face landmarks, and `size` 0.5..20 percent of the
+  figure's height) and `autoChains` (default on), both under Swinging parts below, `colliderRadius` (100..125 %, default 100) and `smooth` (0..90 degrees, default 60;
   plain glTF, FBX and MMD models only: `smoothNormals.creasedNormals` gives every vertex the area-weighted normal of
   all triangles at its position, so UV seams and the per-polygon vertices of FBX files no longer shade each triangle
   on its own, except across edges sharper than the angle, which stay hard; 0 = the model's own normals, which are
@@ -608,11 +611,29 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   and framings to the default, only known targets with names of at most 128 characters without control characters);
   `look3d.ts` (`normLook3d`) does the same in the UI. The settings travel with `rig.json` in `.tbavatar` packages (old
   packages without them import unchanged). Every change shows at once in the preview; Save writes `rig.json` and
-  the avatar window and the docked view read the character again (`avatar.rev`): new bones or face landmarks
-  (`look3d.buildKey`) reload the model, anything else is applied to the shown one (`setLook`). A change made while a save
+  the avatar window and the docked view read the character again (`avatar.rev`): new bones, face landmarks or swinging
+  parts (`look3d.buildKey`) reload the model, anything else is applied to the shown one (`setLook`). A change made while a save
   is running is kept and stays unsaved (`look3d.afterSave`). Reset camera, Reset to defaults (saved
   with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms and dragging it moves the view
-  (left button, except on a face marker or while Place is armed; the right button always).
+  (left button, except on a marker or while a click places one; the right button always). "Turn view" turns the camera
+  around the figure in the preview only.
+  **Swinging parts** (`src/lib/swing3d.ts`, pure and tested; bones and springs in `vrmPuppet.ts`): at load, before
+  three-vrm's springs are read, two kinds of chains become spring joints in the model's `VRMSpringBoneManager`, so the
+  sliders, the window drag, the planted feet and the collision size work as for a VRM. A VRM keeps exactly its own data and
+  only gets the user's zones. (1) *Named bones* of plain glTF, FBX, Blender and MMD models (`chainKind`, `findChains`):
+  chains below a bone named as hair, tail, ear, bust, skirt or cloth, in English or Japanese, that carry skin. Humanoid
+  bones and all above them, and IK, twist, control and parent bones are never touched; a named bone with several named
+  children (the hair as a whole) stays still. (2) *Zones* the user places (`zoneShape`, `addZones`). The mesh becomes a
+  graph (`surfaceGraph`: vertices in cells of 0.4 % of the height, joined along triangle edges and across gaps of that
+  size, because auto-rigged models are a patchwork of shells). The shortest way over it from root to tip, moved into the
+  middle of an ear or tail, is the zone's line, so a curled tail gets a curled chain of 3 to 6 joints. A vertex follows
+  by its distance from that line and, except for the bust, by how far it is from the way over the surface: skin that is
+  near but not connected nearby (the neck behind a strand, the leg beside a tail) stays. The weight depends on the place
+  only, so seams stay closed. New bones hang on the head, hips or chest and stand as their parent, so the rest pose is
+  unchanged. `springOf` turns the values per kind (`SWING`: pull, brake and largest angle) into three-vrm's stiffness and
+  drag; every joint adds to the swing of the one before, so past three joints each is made stiffer, or a long chain would
+  never come to rest. Capsules for the head, trunk and thighs, never larger than the clearance at rest, keep hair, tails
+  and skirts outside (none for ears and bust). `VrmPuppet.tint` colours the active zone's skin.
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
   a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or

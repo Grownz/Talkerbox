@@ -10,8 +10,10 @@ import {
   MAX_EXPRESSION_CHARS,
   MAX_HIDDEN_PARTS,
   MAX_PART_CHARS,
+  MAX_ZONES,
   PRESET_LIGHT,
   TARGETS,
+  ZONE_SIZE,
   adjustCamera,
   afterSave,
   autoMap,
@@ -309,13 +311,27 @@ test('a change made while saving is kept and stays unsaved; without one the stor
   assert.equal(r.clean, sent)
 })
 
-test('only bones and complete face landmarks need the model to be built again', () => {
+test('only bones, complete face landmarks and swinging parts need the model to be built again', () => {
   const d = defaultLook3d()
   const key = buildKey(d)
   assert.equal(buildKey({ ...d, zoom: 150, light: 'warm', smooth: 0, hidden: ['Hat'], map: { aa: 'A' } } as never), key)
   assert.equal(buildKey({ ...d, face: { eyeL: [0, 0, 0] } }), key, 'incomplete landmarks build nothing')
   assert.notEqual(buildKey({ ...d, bones: { head: 'bone_5' } }), key)
   assert.notEqual(buildKey({ ...d, face: { eyeL: [1, 0, 0], eyeR: [0, 0, 0], mouth: [0, 1, 0] } }), key)
+  assert.notEqual(buildKey({ ...d, autoChains: false }), key)
+  assert.notEqual(buildKey({ ...d, zones: [{ kind: 'ear', root: [0, 0, 0], tip: [0, 1, 0], size: 4 }] }), key)
+})
+
+test('swing zones: known kinds with valid points, clamped, at most MAX_ZONES; automatic chains are on unless turned off', () => {
+  const zone = { kind: 'tail', root: [0, 1, 0], tip: [0, 0.5, -0.3], size: 6 }
+  const zones = (z: unknown) => normLook3d({ zones: z } as never).zones
+  assert.deepEqual(zones([zone]), [zone])
+  assert.deepEqual(zones([{ ...zone, tip: [1e9, 0, -1e9], size: 99 }]), [{ ...zone, tip: [MAX_FACE_COORD, 0, -MAX_FACE_COORD], size: ZONE_SIZE[1] }])
+  assert.equal(zones([{ ...zone, size: 0 }])[0].size, ZONE_SIZE[0])
+  assert.deepEqual(zones([null, 1, {}, { ...zone, kind: 'nose' }, { ...zone, root: [0, 1] }, { ...zone, tip: [0, NaN, 0] }, { ...zone, size: '6' }]), [])
+  for (const z of [undefined, null, 'x', {}]) assert.deepEqual(zones(z), [])
+  assert.equal(zones(Array(50).fill(zone)).length, MAX_ZONES)
+  assert.deepEqual([undefined, null, 1, false, true].map((v) => normLook3d({ autoChains: v } as never).autoChains), [true, true, true, false, true])
 })
 
 test('a vertex that is not finite is left out of the bounds', () => {

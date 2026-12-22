@@ -210,6 +210,11 @@ pub const BONE_TARGETS: [&str; 11] = ["hips", "spine", "chest", "neck", "head", 
 pub const FACE_ROLES: [&str; 9] = ["eyeL", "eyeR", "browL", "browR", "lipU", "lipL", "mouthL", "mouthR", "mouth"];
 /// Largest landmark coordinate, head-bone space in the model's units (`MAX_FACE_COORD` in src/lib/look3d.ts).
 pub const MAX_FACE_COORD: f64 = 10000.0;
+/// Kinds of swing zones, the most a character has, and the range of their size in percent of the figure's height
+/// (`SWING_KINDS`, `MAX_ZONES` and `ZONE_SIZE` in src/lib/look3d.ts).
+pub const SWING_KINDS: [&str; 4] = ["hair", "ear", "tail", "bust"];
+pub const MAX_ZONES: usize = 16;
+pub const ZONE_SIZE: [f64; 2] = [0.5, 20.0];
 /// Longest stored expression or joint name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
 pub const MAX_EXPRESSION_CHARS: usize = 128;
 /// Most entries of `Look3d::hidden` and the longest one (`MAX_HIDDEN_PARTS` and `MAX_PART_CHARS` in src/lib/look3d.ts).
@@ -262,6 +267,21 @@ pub struct Look3d {
     /// The character's own spring stiffness and damping. None: the global settings (`Settings::avatar3d_stiffness`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub springs: Option<Springs>,
+    /// Swing zones placed by the user; the UI generates bones, skin weights and springs from them at load.
+    pub zones: Vec<SwingZone>,
+    /// Models without VRM data: bone chains named as hair, tail, skirt ... swing.
+    pub auto_chains: bool,
+}
+
+/// A part of the skin that swings although the model has no bones for it: root and tip in the model's own space at rest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwingZone {
+    /// One of `SWING_KINDS`.
+    pub kind: String,
+    pub root: [f64; 3],
+    pub tip: [f64; 3],
+    /// Radius around the line from root to tip, percent of the figure's height.
+    pub size: f64,
 }
 
 /// Percent of the model's own spring-bone values, in the range of the global sliders.
@@ -300,13 +320,15 @@ impl Default for Look3d {
             smooth: 60.0,
             hidden: None,
             springs: None,
+            zones: Vec::new(),
+            auto_chains: true,
         }
     }
 }
 
 impl Look3d {
     /// Numbers into their ranges, unknown presets and framings to the default, only known targets and bones with
-    /// short names without control characters (bones: not empty), and known face landmarks within MAX_FACE_COORD.
+    /// short names without control characters (bones: not empty), and known face landmarks and swing zones within MAX_FACE_COORD.
     pub fn clamp(&mut self) {
         let d = Look3d::default();
         let fit = |v: &mut f64, [lo, hi]: [f64; 2]| *v = v.clamp(lo, hi);
@@ -339,10 +361,13 @@ impl Look3d {
             h.truncate(MAX_HIDDEN_PARTS);
         }
         self.face.retain(|k, v| FACE_ROLES.contains(&k.as_str()) && v.iter().all(|x| x.is_finite()));
-        for v in self.face.values_mut() {
-            for x in v.iter_mut() {
-                *x = x.clamp(-MAX_FACE_COORD, MAX_FACE_COORD);
-            }
+        self.zones.retain(|z| SWING_KINDS.contains(&z.kind.as_str()) && z.root.iter().chain(&z.tip).chain([&z.size]).all(|x| x.is_finite()));
+        self.zones.truncate(MAX_ZONES);
+        for z in &mut self.zones {
+            z.size = z.size.clamp(ZONE_SIZE[0], ZONE_SIZE[1]);
+        }
+        for x in self.face.values_mut().flatten().chain(self.zones.iter_mut().flat_map(|z| z.root.iter_mut().chain(&mut z.tip))) {
+            *x = x.clamp(-MAX_FACE_COORD, MAX_FACE_COORD);
         }
     }
 }
@@ -1573,6 +1598,9 @@ pub(crate) mod tests {
         assert!(ts.contains(&format!("export const BONE_TARGETS = {} as const", serde_json::to_string(&BONE_TARGETS).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const FACE_ROLES = {} as const", serde_json::to_string(&FACE_ROLES).unwrap().replace('"', "'").replace(',', ", "))));
         assert!(ts.contains(&format!("export const MAX_FACE_COORD = {MAX_FACE_COORD}\n")));
+        assert!(ts.contains(&format!("export const SWING_KINDS = {} as const", serde_json::to_string(&SWING_KINDS).unwrap().replace('"', "'").replace(',', ", "))));
+        assert!(ts.contains(&format!("export const MAX_ZONES = {MAX_ZONES}\n")));
+        assert!(ts.contains(&format!("export const ZONE_SIZE = [{}, {}] as const\n", ZONE_SIZE[0], ZONE_SIZE[1])));
         assert!(ts.contains(&format!("export const MAX_HIDDEN_PARTS = {MAX_HIDDEN_PARTS}\n")));
         assert!(ts.contains(&format!("export const MAX_PART_CHARS = {MAX_PART_CHARS}\n")));
         // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
@@ -1658,6 +1686,20 @@ pub(crate) mod tests {
         assert_eq!(bones, [("head", "bone_5"), ("leftHand", "#12")], "unknown bones, empty, long and control-character joints are dropped");
         let face: Vec<(&str, [f64; 3])> = l.face.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert_eq!(face, [("eyeL", [0.03, 0.07, 0.09]), ("mouth", [0.0, MAX_FACE_COORD, -MAX_FACE_COORD])], "unknown roles dropped, coordinates clamped");
+        // Swing zones: unknown kinds are dropped, numbers clamped, at most MAX_ZONES; a zone without its points is refused.
+        let zone = |kind: &str, x: f64, size: f64| json!({ "kind": kind, "root": [x, 1, 0], "tip": [0, 0.5, 0], "size": size });
+        let mut z: Look3d = serde_json::from_value(json!({ "zones": [zone("wing", 0.0, 4.0), zone("tail", 1e9, 99.0), zone("ear", 0.1, 0.0)], "autoChains": false })).unwrap();
+        z.clamp();
+        assert!(!z.auto_chains);
+        assert_eq!(z.zones, [
+            SwingZone { kind: "tail".into(), root: [MAX_FACE_COORD, 1.0, 0.0], tip: [0.0, 0.5, 0.0], size: ZONE_SIZE[1] },
+            SwingZone { kind: "ear".into(), root: [0.1, 1.0, 0.0], tip: [0.0, 0.5, 0.0], size: ZONE_SIZE[0] },
+        ]);
+        z.zones = vec![z.zones[0].clone(); MAX_ZONES + 3];
+        z.zones[0].size = f64::NAN;
+        z.clamp();
+        assert_eq!(z.zones.len(), MAX_ZONES);
+        assert!(serde_json::from_value::<Look3d>(json!({ "zones": [{ "kind": "tail", "size": 4 }] })).is_err());
         // Parts: absent (the model's default) and empty (everything shown) stay different.
         assert!(!serde_json::to_string(&Look3d::default()).unwrap().contains("hidden"));
         let mut l: Look3d = serde_json::from_value(json!({ "hidden": [] })).unwrap();

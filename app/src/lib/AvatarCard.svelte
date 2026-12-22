@@ -59,11 +59,14 @@
     return o ? `polygon(${o.map(([x, y]) => `${(x * 100).toFixed(2)}% ${(y * 100).toFixed(2)}%`).join(',')})` : undefined
   }
 
-  // The global spring sliders apply to the shown 3D character; a model without spring bones has nothing to move.
+  // The global spring sliders apply to the shown 3D character; a VRM model without spring bones and swing zones has nothing to move.
   const active3d = $derived(characters.find((c) => c.id === settings.avatarActive && c.engine === '3d'))
   /** The active character's own spring values (Edit model), which win over the global sliders. */
   const ownSprings = $derived(normLook3d(active3d?.look3d).springs)
-  const noSprings = $derived(!!active3d && models[active3d.id]?.stats.springChains === 0)
+  const noSprings = $derived(!!active3d && models[active3d.id]?.format === 'vrm' && models[active3d.id].stats.springChains === 0 && !active3d.look3d?.zones?.length)
+
+  /** Not a VRM and no zones: only bones with telling names swing (swing3d.ts), which is known once the model is loaded. */
+  const maybeStiff = $derived(!!active3d && !!models[active3d.id] && models[active3d.id].format !== 'vrm' && !active3d.look3d?.zones?.length)
 
   const facts3d = (m: ModelManifest | undefined) =>
     m ? `${formatText(m)} · ${formatBytes(m.bytes)} · ${m.stats.triangles.toLocaleString('en')} triangles` : '3D model'
@@ -534,10 +537,11 @@
         onclick={() => (settings.avatar3dStiffness = settings.avatar3dDamping = 100)}>Reset</button
       >
     </div>
-    {#if noSprings}<p class="help">This model has no spring bones: its hair and clothes do not move.</p>
+    {#if noSprings}<p class="help">This model has no spring bones: its hair and clothes do not move. Edit model can make parts swing.</p>
     {:else if ownSprings}<p class="help">
         {active3d.name} has its own values ({ownSprings.stiffness}% stiffness, {ownSprings.damping}% damping, set in Edit model): these sliders change the other 3D characters.
-      </p>{/if}
+      </p>
+    {:else if maybeStiff}<p class="help">Nothing swings on {active3d?.name}? Edit model can make hair, ears, tail and bust swing (Swinging parts).</p>{/if}
   {/if}
   <p class="help">
     Mood detection reads each sentence while it is being synthesised; whenever the chosen detector has no answer by

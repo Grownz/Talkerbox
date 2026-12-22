@@ -1,6 +1,6 @@
 <script lang="ts">
   // "Edit model" for a 3D character: which parts (meshes) are shown, which model expression drives each mouth shape, blink and mood, which joint is
-  // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera, spring values and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
+  // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera, swinging parts (bone chains found by name and zones placed on the model, swing3d.ts), spring values and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
   // lazily like in the avatar window) driven by the same PoseGen path. Saved as `look3d` in rig.json (look3d.ts).
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
@@ -19,7 +19,10 @@
     FRAMINGS,
     LIGHT_PRESETS,
     LIMITS,
+    MAX_ZONES,
+    SWING_KINDS,
     TARGETS,
+    ZONE_SIZE,
     afterSave,
     autoMap,
     buildKey,
@@ -30,6 +33,8 @@
     shownParts,
     type FaceRole,
     type Look3d,
+    type SwingKind,
+    type SwingZone,
     type Target,
     type Vec3,
   } from './look3d'
@@ -39,6 +44,7 @@
   import { MAX_SPRING_PCT, MIN_DAMPING_PCT, notice3d } from './view3d'
   import { testVisemes } from './viseme'
   import type { BoneTarget } from './look3d'
+  import type { ChainKind } from './swing3d'
   import type { VrmPuppet } from './vrmPuppet'
 
   /** `onSaved`: the look was stored; `onImage`: only the preview image was. */
@@ -69,6 +75,16 @@
     mouthL: 'Left mouth corner',
     mouthR: 'Right mouth corner',
   }
+  const ZONE_LABELS: Record<SwingKind, string> = { hair: 'Hair', ear: 'Ear', tail: 'Tail', bust: 'Bust' }
+  /** Where the two clicks of a zone go. */
+  const ZONE_SPOTS: Record<SwingKind, { root: string; tip: string }> = {
+    hair: { root: 'where the strand starts to hang loose', tip: 'the end of the strand' },
+    ear: { root: 'the middle of the base of the ear', tip: 'the tip of the ear' },
+    tail: { root: 'where the tail grows out of the body', tip: 'the tip of the tail' },
+    bust: { root: 'the top of one breast, where it starts', tip: 'its foremost point' },
+  }
+  const ZONE_DEFAULT: Record<SwingKind, number> = { hair: 4, ear: 3.5, tail: 6, bust: 5 }
+  const CHAIN_LABELS: Record<ChainKind, string> = { hair: 'hair', ear: 'ears', tail: 'tail', bust: 'bust', skirt: 'skirt', cloth: 'ribbons and cloth' }
   const PRESET_LABELS = { neutral: 'Neutral', warm: 'Warm', cool: 'Cool', dim: 'Dim' }
   const FRAMING_LABELS = { auto: 'Auto (by window shape)', bust: 'Head and chest', full: 'Whole figure' }
   const BONE_NAMES: Record<BoneTarget, string> = {
@@ -96,7 +112,7 @@
   let puppet = $state.raw<VrmPuppet | null>(null)
   let names = $state<string[]>([])
   let lookAt = $state(true)
-  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true, parts: [] })
+  let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true, parts: [], chains: [], noAnchor: [] })
   /** MMD, FBX and Blender models: textures and materials that are missing or could not be converted (from the manifest). */
   let missingTextures = $state<string[]>([])
   let plainMaterials = $state<string[]>([])
@@ -132,9 +148,68 @@
   }
 
   // Face parts: the landmark being placed (a click on the model sets it) or dragged, and whether the dots show.
-  let placing = $state<FaceRole | null>(null)
-  let drag = $state<{ role: FaceRole; p: Vec3 | null } | null>(null)
+  // Ends of swing zones are placed the same way: `root:<n>` and `tip:<n>` of zone n.
+  type Mark = FaceRole | `${'root' | 'tip'}:${number}`
+  let placing = $state<Mark | null>(null)
+  let drag = $state<{ role: Mark; p: Vec3 | null } | null>(null)
   let showDots = $state(true)
+
+  // Swing zones: the one being added (its second point follows) and the one whose skin is coloured.
+  let adding = $state<{ kind: SwingKind; root: Vec3 | null } | null>(null)
+  let activeZone = $state<number | null>(null)
+  const zoneOf = (m: Mark | null | undefined) => {
+    const [end, n] = (m ?? '').split(':')
+    return n === undefined ? null : { end: end as 'root' | 'tip', n: Number(n) }
+  }
+  const zoneName = (i: number) => {
+    const kind = draft.zones[i].kind
+    const same = draft.zones.filter((z) => z.kind === kind)
+    return `${ZONE_LABELS[kind]}${same.length > 1 ? ` ${draft.zones.slice(0, i + 1).filter((z) => z.kind === kind).length}` : ''}`
+  }
+  function addZone(kind: SwingKind) {
+    if (adding?.kind === kind) return stopPlacing()
+    adding = { kind, root: null }
+    placing = `root:${draft.zones.length}`
+    activeZone = null
+  }
+  function stopPlacing() {
+    placing = adding = null
+  }
+  function mirrorZone(i: number) {
+    if (!puppet || draft.zones.length >= MAX_ZONES) return
+    stopPlacing()
+    draft.zones.push(puppet.mirror($state.snapshot(draft.zones[i]) as SwingZone))
+    activeZone = draft.zones.length - 1
+  }
+  function removeZone(i: number) {
+    stopPlacing()
+    draft.zones.splice(i, 1)
+    activeZone = null
+  }
+  /** A click or drag set an end of a zone; after the start of a new one its end is next. */
+  function setZonePoint(end: 'root' | 'tip', n: number, p: Vec3) {
+    if (adding && placing) {
+      if (end === 'root') {
+        adding.root = p
+        placing = `tip:${n}`
+        return
+      }
+      draft.zones.push({ kind: adding.kind, root: adding.root!, tip: p, size: ZONE_DEFAULT[adding.kind] })
+      stopPlacing()
+    } else draft.zones[n][end] = p
+    activeZone = n
+  }
+  const zoneHint = $derived(
+    adding
+      ? `Click ${ZONE_SPOTS[adding.kind][adding.root ? 'tip' : 'root']} on the model in the preview; Esc cancels.`
+      : 'Choose what swings, then click where it starts and where it ends on the model. Drag a marker to move it.',
+  )
+  /** The found chains in words: `hair (3), tail`. */
+  const foundChains = $derived(
+    Object.entries(traits.chains.reduce<Record<string, number>>((n, c) => ({ ...n, [c.kind]: (n[c.kind] ?? 0) + 1 }), {}))
+      .map(([k, n]) => `${CHAIN_LABELS[k as ChainKind]}${n > 1 ? ` (${n})` : ''}`)
+      .join(', '),
+  )
 
   const key = () => JSON.stringify(draft)
   const dirty = $derived(loaded && key() !== clean)
@@ -146,8 +221,8 @@
   const ownAuto = $derived(autoMap(names.filter((n) => !n.startsWith(FACE_PREFIX))))
   const showFace = $derived(loaded && (FACE_TARGETS.every((t) => !ownAuto[t]) || Object.keys(draft.face).length > 0))
   const faceHint = $derived(
-    placing
-      ? `Click the ${FACE_LABELS[placing].toLowerCase()} on the model in the preview; Esc cancels.`
+    placing && placing in FACE_LABELS
+      ? `Click the ${FACE_LABELS[placing as FaceRole].toLowerCase()} on the model in the preview; Esc cancels.`
       : faceReady(draft.face)
         ? draft.face.lipU && draft.face.lipL
           ? 'Drag a marker to move it; the expressions are made again when you let go. Check them with Talk, Blink and the mood sliders.'
@@ -165,9 +240,13 @@
   function stageDown(e: PointerEvent) {
     if (!puppet || (e.button !== 0 && e.button !== 2)) return
     // The left button sets and drags face parts first; the right one always moves the view.
-    const role = e.button === 0 ? (placing ?? (showDots ? puppet.markerAt(e.clientX, e.clientY) : null)) : null
+    const role = e.button === 0 ? (placing ?? (showDots ? (puppet.markerAt(e.clientX, e.clientY) as Mark | null) : null)) : null
     e.preventDefault()
-    if (role) drag = { role, p: puppet.pick(e.clientX, e.clientY) ?? draft.face[role] ?? null }
+    if (role) {
+      const z = zoneOf(role)
+      if (z) activeZone = placing ? null : z.n
+      drag = { role, p: puppet.pick(e.clientX, e.clientY, !!z) ?? (z ? draft.zones[z.n]?.[z.end] : draft.face[role as FaceRole]) ?? null }
+    }
     else grab = { x: e.clientX, y: e.clientY, pan: draft.pan, panX: draft.panX }
     host.setPointerCapture(e.pointerId)
   }
@@ -184,7 +263,7 @@
     // One ray per frame: a ray over a large skinned mesh is not free.
     pickRaf = requestAnimationFrame(() => {
       pickRaf = 0
-      const p = drag && puppet?.pick(x, y)
+      const p = drag && puppet?.pick(x, y, !!zoneOf(drag.role))
       if (drag && p) drag = { ...drag, p }
     })
   }
@@ -194,13 +273,31 @@
     const { role, p } = drag
     drag = null
     if (!p) return
-    draft.face[role] = p
-    if (placing === role) placeNext(role)
+    const z = zoneOf(role)
+    if (z) return setZonePoint(z.end, z.n, p)
+    draft.face[role as FaceRole] = p
+    if (placing === role) placeNext(role as FaceRole)
   }
+  /** The zones with the one being added and the marker being dragged. */
+  const zonesNow = $derived.by(() => {
+    const zones: { kind: SwingKind; root: Vec3 | null; tip: Vec3 | null; size: number }[] = $state.snapshot(draft.zones)
+    if (adding) zones.push({ ...adding, tip: null, size: ZONE_DEFAULT[adding.kind] })
+    const z = zoneOf(drag?.role)
+    if (z && drag?.p && zones[z.n]) zones[z.n][z.end] = drag.p
+    return zones
+  })
   $effect(() => {
     const face = $state.snapshot(draft.face) as Look3d['face']
-    if (drag?.p) face[drag.role] = drag.p
-    puppet?.showMarkers(face, drag?.role ?? placing, showDots && showFace)
+    if (drag?.p && drag.role in FACE_LABELS) face[drag.role as FaceRole] = drag.p
+    const marks: { id: Mark; p: Vec3; on: SwingKind | null }[] = showFace ? FACE_ROLES.flatMap((r) => (face[r] ? [{ id: r, p: face[r], on: null }] : [])) : []
+    zonesNow.forEach((z, i) => (['root', 'tip'] as const).forEach((end) => z[end] && marks.push({ id: `${end}:${i}`, p: z[end], on: z.kind })))
+    puppet?.showMarkers(marks, drag?.role ?? placing, showDots)
+  })
+  // The skin of the zone in work, so its size can be judged (hidden parts are not coloured).
+  $effect(() => {
+    void draft.hidden
+    const z = zonesNow[activeZone ?? (adding ? draft.zones.length : -1)]
+    puppet?.tint(showDots && z?.root && z.tip ? (z as SwingZone) : null)
   })
 
   /** Select value of a target: `a:` detected, `n:` none, `e:<name>` a chosen expression. */
@@ -234,6 +331,8 @@
     const look = $state.snapshot(draft) as Look3d
     puppet?.setLook({ ...look, smooth })
   })
+  let turn = $state(0)
+  $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
   /** Own spring values start from the global ones, so nothing jumps; without them the global sliders apply. */
   function setOwnSprings(own: boolean) {
@@ -241,20 +340,19 @@
     else delete draft.springs
   }
 
-  // The preview: loaded at the start and again when the bone choices or the complete face landmarks change (the
-  // humanoid and the generated expressions are built at load).
+  // The preview: loaded at the start and again when the bone choices, the swinging parts or the complete face landmarks
+  // change (the humanoid, the springs and the generated expressions are built at load), once a slider rests.
   let alive = true
   let shownKey = ''
   let reloads = 0
   let reloadError = ''
   let bytes: Promise<ArrayBuffer> | null = null
   async function loadPreview() {
-    const bones = $state.snapshot(draft.bones) as Look3d['bones']
-    const face = $state.snapshot(draft.face) as Look3d['face']
+    const look = $state.snapshot(draft) as Look3d
     shownKey = buildKey(draft)
     const token = ++reloads
     const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones, face, $state.snapshot(draft.hidden))
+    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), look)
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
     smooth = draft.smooth
@@ -266,20 +364,23 @@
   }
   $effect(() => {
     if (!loaded || drag || buildKey(draft) === shownKey) return
-    const run = loadPreview()
-    const token = reloads
-    run.then(
-      () => {
-        if (reloadError && status === reloadError) [failed, status] = [false, '']
-        reloadError = ''
-      },
-      (e) => {
-        // A newer reload is on its way: this one no longer matters.
-        if (token !== reloads) return
-        failed = true
-        status = reloadError = `The preview could not be reloaded: ${errText(e)}`
-      },
-    )
+    const timer = setTimeout(() => {
+      const run = loadPreview()
+      const token = reloads
+      run.then(
+        () => {
+          if (reloadError && status === reloadError) [failed, status] = [false, '']
+          reloadError = ''
+        },
+        (e) => {
+          // A newer reload is on its way: this one no longer matters.
+          if (token !== reloads) return
+          failed = true
+          status = reloadError = `The preview could not be reloaded: ${errText(e)}`
+        },
+      )
+    }, 250)
+    return () => clearTimeout(timer)
   })
 
   function resetCamera() {
@@ -287,6 +388,8 @@
     Object.assign(draft, { framing: d.framing, zoom: d.zoom, pan: d.pan, panX: d.panX })
   }
   function resetAll() {
+    stopPlacing()
+    activeZone = null
     draft = defaultLook3d()
   }
 
@@ -346,7 +449,7 @@
       if (partsOpen) {
         closeParts()
         partsWrap?.querySelector('button')?.focus()
-      } else if (placing) placing = null
+      } else if (placing) stopPlacing()
       else void requestClose()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
@@ -482,6 +585,15 @@
           <button type="button" class="icon-only sm ghost" title="Blink and moods back to 0" aria-label="Reset pose" disabled={!loaded} onclick={resetPose}
             ><Icon name="refresh" /></button
           >
+          {#if traits.springs}
+            <button
+              type="button"
+              class="sm"
+              disabled={!loaded}
+              title="Push the figure as if its window was dragged, to see hair, tail and clothes swing"
+              onclick={() => puppet?.nudge(4, 1)}><Icon name="wave" />Nudge</button
+            >
+          {/if}
           <button
             type="button"
             class="sm"
@@ -489,6 +601,10 @@
             title="Use the preview as it is shown now (pose, camera, sliders) as the character's picture in the list"
             onclick={updateImage}><Icon name="user" />Update preview image</button
           >
+          <label class="field" title="Turns the preview around the figure, to reach a tail or the hair at the back (not saved)">
+            <span class="label">Turn view</span>
+            <span class="range"><input type="range" min="-180" max="180" step="5" bind:value={turn} disabled={!loaded} /><output>{turn}°</output></span>
+          </label>
           <label class="field" title="How far the eyes are closed">
             <span class="label">Blink</span>
             <span class="range"><input type="range" min="0" max="100" step="1" bind:value={blink} disabled={!loaded} /><output>{blink}%</output></span>
@@ -565,7 +681,7 @@
                       aria-pressed={placing === r}
                       disabled={!loaded}
                       title={`Click the ${FACE_LABELS[r].toLowerCase()} on the model in the preview`}
-                      onclick={() => (placing = placing === r ? null : r)}>{placing === r ? 'Cancel' : 'Place'}</button
+                      onclick={() => ((adding = null), (placing = placing === r ? null : r))}>{placing === r ? 'Cancel' : 'Place'}</button
                     >
                     <button type="button" class="sm ghost" disabled={!draft.face[r]} title={`Remove the ${FACE_LABELS[r].toLowerCase()}`} onclick={() => delete draft.face[r]}
                       >Clear</button
@@ -697,6 +813,70 @@
           <button type="button" class="sm" disabled={!loaded} title="Framing, zoom and position back to the automatic framing" onclick={resetCamera}><Icon name="refresh" />Reset camera</button>
         </section>
 
+        <section aria-labelledby="m3-swing">
+          <h3 id="m3-swing">Swinging parts</h3>
+          {#if traits.skeleton}
+            <div class="checks">
+              <label title="Bones whose names say hair, tail, skirt, bust, ear or ribbon swing by themselves"
+                ><input type="checkbox" bind:checked={draft.autoChains} disabled={!loaded || !traits.chains.length} />Swing the model's own bones</label
+              >
+            </div>
+            <p class="help" title={traits.chains.map((c) => c.name).join('\n')}>
+              {foundChains ? `Found by name: ${foundChains}.` : 'This model has no bones named as hair, tail, skirt or the like.'}
+            </p>
+          {/if}
+          <p class="help" role="status">
+            Zones make parts swing that have no bones. {zoneHint}
+          </p>
+          <div class="zone-add">
+            {#each SWING_KINDS as k (k)}
+              {@const off = traits.noAnchor.includes(k)}
+              <button
+                type="button"
+                class="sm"
+                aria-pressed={adding?.kind === k}
+                disabled={!loaded || off || draft.zones.length >= MAX_ZONES}
+                title={off ? `The bone the zone hangs on (${k === 'tail' ? 'hips' : k === 'bust' ? 'chest' : 'head'}) was not found: choose it under Bones first` : draft.zones.length >= MAX_ZONES ? `At most ${MAX_ZONES} zones` : `Add a zone: click ${ZONE_SPOTS[k].root}, then ${ZONE_SPOTS[k].tip}`}
+                onclick={() => addZone(k)}><Icon name={adding?.kind === k ? 'x' : 'plus'} />{ZONE_LABELS[k]}</button
+              >
+            {/each}
+          </div>
+          {#each draft.zones as z, i (i)}
+            {@const name = zoneName(i)}
+            <div class="zone">
+              <button
+                type="button"
+                class="sm"
+                aria-pressed={activeZone === i}
+                title="Colour the skin that swings with this zone in the preview"
+                onclick={() => (activeZone = activeZone === i ? null : i)}>{name}</button
+              >
+              <span class="range"
+                ><input
+                  type="range"
+                  aria-label="Size of {name}"
+                  title="How far around its line the zone reaches, percent of the figure's height"
+                  min={ZONE_SIZE[0]}
+                  max={ZONE_SIZE[1]}
+                  step="0.5"
+                  bind:value={z.size}
+                  onpointerdown={() => (activeZone = i)}
+                  onfocus={() => (activeZone = i)}
+                /><output>{z.size}%</output></span
+              >
+              {#if z.kind !== 'tail'}
+                <button type="button" class="sm ghost" disabled={draft.zones.length >= MAX_ZONES} title="Add the same zone on the other side" onclick={() => mirrorZone(i)}>Mirror</button>
+              {/if}
+              <button type="button" class="icon-only sm ghost" title={`Remove ${name}`} aria-label={`Remove ${name}`} onclick={() => removeZone(i)}><Icon name="trash" /></button>
+            </div>
+          {/each}
+          {#if draft.zones.length}
+            <div class="checks">
+              <label title="Dots at the ends of the zones (and at the face parts), and the skin of the zone in work in blue"><input type="checkbox" bind:checked={showDots} />Show markers and colour</label>
+            </div>
+          {/if}
+        </section>
+
         <section aria-labelledby="m3-phys">
           <h3 id="m3-phys">Hair and clothes</h3>
           {#if traits.springs}
@@ -724,7 +904,7 @@
               <p class="help">Now {settings.avatar3dStiffness}% stiffness and {settings.avatar3dDamping}% damping, set in the Avatar card for all 3D characters without values of their own.</p>
             {/if}
           {:else}
-            <p class="help">This model has no spring bones: its hair and clothes do not move.</p>
+            <p class="help">Nothing swings on this model. Add zones under Swinging parts{traits.chains.length ? " or turn on the model's own bones" : ''}.</p>
           {/if}
         </section>
       </div>
@@ -856,6 +1036,16 @@
   .face-row > span {
     flex: 1;
     font-size: var(--fs-sm);
+  }
+  .zone,
+  .zone-add {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .zone .range {
+    flex: 1 1 110px;
   }
   .dim {
     color: var(--text-3);

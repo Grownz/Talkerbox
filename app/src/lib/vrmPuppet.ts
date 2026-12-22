@@ -5,7 +5,8 @@
 // shadow under the feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync,
 // moods, blinking, thinking, arm gestures, sway and the bob with the feet planted (legIk.ts), plus breathing and eyes on the camera. The character's
 // look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`; its
-// face landmarks become generated expressions at load (addFaceMorphs, face3d.ts).
+// face landmarks become generated expressions at load (addFaceMorphs, face3d.ts), and swing zones and named bone chains
+// of models without spring data become spring bones (addZones, nameChains, addSprings; swing3d.ts).
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
@@ -16,9 +17,13 @@ import {
   VRMExpressionMorphTargetBind,
   VRMHumanoid,
   VRMLoaderPlugin,
+  VRMSpringBoneCollider,
+  VRMSpringBoneColliderShapeCapsule,
+  VRMSpringBoneJoint,
+  VRMSpringBoneLimitCone,
+  VRMSpringBoneManager,
   VRMUtils,
   type VRMHumanBones,
-  type VRMSpringBoneJoint,
 } from '@pixiv/three-vrm'
 import { ESSENTIAL_BONES, groupMorphs, resolveHumanoid, type HumanBone } from './humanoidMap.ts'
 import { jointKeys, shapeHumanoid } from './humanoidShape.ts'
@@ -27,7 +32,6 @@ import { REST, type Pose } from './rigRender.ts'
 import { faceDeltas, faceFrame, lidLines, lipPos, mouthInterior, solve3, surface, toPlane, type Extra } from './face3d.ts'
 import {
   FACE_PREFIX,
-  FACE_ROLES,
   FACE_TARGETS,
   MAX_PART_CHARS,
   THUMB_SIZE,
@@ -44,15 +48,17 @@ import {
   thumbLook,
   validName,
   type Face,
-  type FaceRole,
   type Look3d,
   type Part,
   type Springs,
+  type SwingKind,
+  type SwingZone,
   type Target,
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
 
@@ -69,6 +75,7 @@ const PLAIN_ROUGHNESS = 0.7
 /** three-vrm keeps a joint's Verlet tail positions in its `center` space (private fields of the pinned 3.6.1). */
 type Tails = { _currentTail: THREE.Vector3; _prevTail: THREE.Vector3 }
 const linear = new THREE.Matrix3()
+const UP = new THREE.Vector3(0, 1, 0)
 const toCenter = new THREE.Vector3()
 
 /**
@@ -120,7 +127,9 @@ export interface Vrm3d {
   skeleton: Skeleton | null
   /** The model's expression names at load (presets and custom ones), for the expression choices. */
   names: string[]
-  /** Spring-bone joints with the model's own stiffness and drag, which the global sliders scale; empty: a stiff model. */
+  /** Swinging parts of a model without spring data: chains found by name, and what the editor places zones with. */
+  swing: { found: SwingChain[]; anchors: Anchors; rest: (() => RestSkin) | null }
+  /** Spring-bone joints with the model's own (or the kind's, swing3d.SWING) stiffness and drag, which the global sliders scale; empty: a stiff model. */
   springs: { joint: VRMSpringBoneJoint; stiffness: number; dragForce: number }[]
   /** Sphere and capsule colliders with their own radius, which the collider slider scales. */
   colliders: { shape: { radius: number }; radius: number }[]
@@ -407,7 +416,7 @@ export interface Skeleton {
  * expression per morph target name, bound to every mesh that has it. No lookAt, spring bones or MToon. The model keeps
  * its rest pose: VRMHumanoid measures it as it is.
  */
-export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {}): { vrm: VRM; missing: HumanBone[]; skeleton: Skeleton } {
+export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {}): { vrm: VRM; missing: HumanBone[]; skeleton: Skeleton; joints: [THREE.Object3D, string][] } {
   const scene = gltf.scene
   const nodes = (gltf.parser.json as { nodes?: { name?: unknown }[] }).nodes ?? []
   // The original names: GLTFLoader drops ':' and '.' from object names (mixamorig:Hips becomes mixamorigHips).
@@ -459,15 +468,260 @@ export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {
     expressionManager.registerExpression(e)
   }
   const vrm = new VRM({ scene, humanoid, expressionManager, meta: { metaVersion: '1', name: '', authors: [], licenseUrl: '' } })
-  return { vrm, missing: ESSENTIAL_BONES.filter((b) => pick[b] === undefined), skeleton }
+  return { vrm, missing: ESSENTIAL_BONES.filter((b) => pick[b] === undefined), skeleton, joints }
+}
+
+/** A swinging chain: each bone with the object it points to; `name` is its first bone's in the file. */
+export interface SwingChain {
+  kind: ChainKind
+  name: string
+  links: [bone: THREE.Object3D, child: THREE.Object3D][]
+}
+/** The bone the zones of each kind hang on and the way from the model's space into the bone's, at rest; null without the bone. */
+export type Anchors = Record<SwingKind, { bone: THREE.Object3D; inv: THREE.Matrix4 } | null>
+/** The skin of a figure at rest, in the space of its scene (`look3d.zones`). */
+export interface RestSkin {
+  meshes: { mesh: THREE.SkinnedMesh; start: number; count: number }[]
+  surface: Surface
+  height: number
+  /** Vertex numbers of the triangles. */
+  tris: Uint32Array
+}
+/** Gap between separate shells of a model that counts as connected, in figure heights (6 mm on 1.6 m). */
+const SHELL_GAP = 0.004
+
+const skinnedMeshes = (root: THREE.Object3D) => {
+  const out: THREE.SkinnedMesh[] = []
+  root.traverse((o) => void ((o as THREE.SkinnedMesh).isSkinnedMesh && (o as THREE.SkinnedMesh).geometry.attributes.skinWeight && out.push(o as THREE.SkinnedMesh)))
+  return out
+}
+
+/** Keeps the present pose of `root` as its rest pose; the skin is only worked out when it is first asked for. */
+export function restSkin(root: THREE.Object3D): () => RestSkin {
+  root.updateMatrixWorld(true)
+  const toModel = root.matrixWorld.clone().invert()
+  const posed = skinnedMeshes(root).map((mesh) => ({ mesh, bones: mesh.skeleton.bones.map((b, i) => toModel.clone().multiply(b.matrixWorld).multiply(mesh.skeleton.boneInverses[i]).multiply(mesh.bindMatrix)) }))
+  let done: RestSkin | null = null
+  return () => {
+    if (done) return done
+    let start = 0
+    const meshes = posed.map(({ mesh }) => ({ mesh, start: (start += mesh.geometry.attributes.position.count) - mesh.geometry.attributes.position.count, count: mesh.geometry.attributes.position.count }))
+    const points = new Float32Array(start * 3)
+    const tris: number[] = []
+    let [lo, hi] = [Infinity, -Infinity]
+    const [v, w, p] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+    meshes.forEach(({ mesh, start, count }, m) => {
+      const { position, skinIndex, skinWeight } = mesh.geometry.attributes
+      for (let i = 0; i < count; i++) {
+        v.fromBufferAttribute(position, i)
+        p.set(0, 0, 0)
+        for (let c = 0; c < 4; c++) {
+          const k = skinWeight.getComponent(i, c)
+          const bone = k > 0 && posed[m].bones[skinIndex.getComponent(i, c)]
+          if (bone) p.addScaledVector(w.copy(v).applyMatrix4(bone), k)
+        }
+        p.toArray(points, (start + i) * 3)
+        if (p.y < lo) lo = p.y
+        if (p.y > hi) hi = p.y
+      }
+      const index = mesh.geometry.index
+      for (let i = 0; i + 2 < (index ? index.count : count); i += 3) for (let c = 0; c < 3; c++) tris.push(start + (index ? index.getX(i + c) : i + c))
+    })
+    const height = hi > lo ? hi - lo : 1
+    const all = Uint32Array.from(tris)
+    return (done = { meshes, tris: all, height, surface: surfaceGraph(points, all, SHELL_GAP * height) })
+  }
+}
+
+/** The bones the zones of each kind hang on, in the present (rest) pose. */
+export function swingAnchors(vrm: Pick<VRM, 'humanoid' | 'scene'>): Anchors {
+  const raw = (n: HumanBone) => vrm.humanoid.getRawBoneNode(n)
+  const at = (bone: THREE.Object3D | null) => bone && { bone, inv: bone.matrixWorld.clone().invert().multiply(vrm.scene.matrixWorld) }
+  const head = at(raw('head'))
+  return { hair: head, ear: head, tail: at(raw('hips')), bust: at(raw('upperChest') ?? raw('chest') ?? raw('spine')) }
 }
 
 /**
- * Starts WebGL and parses the model from `bytes` (only fetched once WebGL works). Throws a View3dError when WebGL is
+ * Bones and skin weights for the user's swing zones, in the rest pose: a chain of new bones below the head, hips or
+ * chest per zone (swing3d.zoneShape), added to every skeleton of the model. The new bones stand exactly as their parent
+ * does, so nothing moves by itself. A zone whose bone is missing or whose points are one place does nothing.
+ */
+export function addZones(root: THREE.Object3D, zones: readonly SwingZone[], anchors: Anchors, rest: () => RestSkin): SwingChain[] {
+  const out: SwingChain[] = []
+  const bones: THREE.Object3D[] = []
+  const parents: THREE.Object3D[] = []
+  const added = new Map<number, [number, number][]>()
+  for (const z of zones) {
+    const anchor = anchors[z.kind]
+    const shape = anchor && zoneShape(rest().surface, z, rest().height)
+    if (!shape) continue
+    const chain = shape.joints.map((p, i) => {
+      const b = new THREE.Bone()
+      b.name = `tb_${z.kind}_${out.length}_${i}`
+      b.position.set(...p)
+      return b
+    })
+    const first = bones.length
+    let above = anchor.bone
+    for (const b of chain) {
+      above.worldToLocal(root.localToWorld(b.position))
+      above.add(b)
+      b.updateMatrixWorld()
+      above = b
+    }
+    bones.push(...chain.slice(0, -1))
+    parents.push(...chain.slice(1).map(() => anchor.bone))
+    out.push({ kind: z.kind, name: chain[0].name, links: chain.slice(1).map((b, i) => [chain[i], b]) })
+    shape.vertices.forEach((v, i) => {
+      const list = added.get(v) ?? []
+      for (const [j, w] of chainWeights(shape.along[i], chain.length - 1)) list.push([first + j, w * shape.weight[i]])
+      added.set(v, list)
+    })
+  }
+  if (!out.length) return out
+  const base = new Map<THREE.Skeleton, number>()
+  const seen = new Set<THREE.BufferGeometry>()
+  for (const { mesh } of rest().meshes) {
+    const { skeleton } = mesh
+    if (seen.has(mesh.geometry)) mesh.geometry = mesh.geometry.clone()
+    seen.add(mesh.geometry)
+    if (base.has(skeleton)) continue
+    const own = skeleton.bones.length
+    base.set(skeleton, own)
+    bones.forEach((b, i) => {
+      // The skin stands as it does on the parent bone, or on the nearest one above it that this skeleton has.
+      let at = -1
+      for (let p: THREE.Object3D | null = parents[i]; p && at < 0; p = p.parent) at = skeleton.bones.indexOf(p as THREE.Bone)
+      const ref = Math.max(0, at)
+      skeleton.bones.push(b as THREE.Bone)
+      skeleton.boneInverses.push(b.matrixWorld.clone().invert().multiply(skeleton.bones[ref].matrixWorld).multiply(skeleton.boneInverses[ref]))
+    })
+    skeleton.init()
+  }
+  for (const { mesh, start, count } of rest().meshes) {
+    const { skinIndex, skinWeight } = mesh.geometry.attributes
+    const index = new THREE.BufferAttribute(new Uint16Array(count * 4), 4)
+    const weight = new THREE.BufferAttribute(new Float32Array(count * 4), 4)
+    const from = base.get(mesh.skeleton)!
+    for (let i = 0; i < count; i++) {
+      let own = [0, 1, 2, 3].map((c): [number, number] => [skinIndex.getComponent(i, c), skinWeight.getComponent(i, c)])
+      const more = added.get(start + i)
+      if (more) own = mixWeights(own, more.map(([b, w]) => [from + b, w]))
+      own.forEach(([b, w], c) => {
+        index.setComponent(i, c, b)
+        weight.setComponent(i, c, w)
+      })
+    }
+    mesh.geometry.setAttribute('skinIndex', index)
+    mesh.geometry.setAttribute('skinWeight', weight)
+  }
+  return out
+}
+
+/** The model's own bone chains that swing by their names (swing3d.findChains), in the rest pose. A chain's last bone points to the middle of its skin when nothing hangs below it. */
+export function nameChains(vrm: Pick<VRM, 'humanoid' | 'scene'>, joints: readonly [THREE.Object3D, string][]): SwingChain[] {
+  if (!joints.some(([, name]) => chainKind(name))) return []
+  const skin = new Map<THREE.Object3D, { weight: number; centre: THREE.Vector3 }>()
+  const p = new THREE.Vector3()
+  const box = new THREE.Box3()
+  for (const m of skinnedMeshes(vrm.scene)) {
+    const { position, skinIndex, skinWeight } = m.geometry.attributes
+    for (let i = 0; i < position.count; i++) {
+      m.getVertexPosition(i, p).applyMatrix4(m.matrixWorld)
+      if (!Number.isFinite(p.x + p.y + p.z)) continue
+      box.expandByPoint(p)
+      for (let c = 0; c < 4; c++) {
+        const [w, b] = [skinWeight.getComponent(i, c), m.skeleton.bones[skinIndex.getComponent(i, c)]]
+        if (!(w > 0) || !b) continue
+        let s = skin.get(b)
+        if (!s) skin.set(b, (s = { weight: 0, centre: new THREE.Vector3() }))
+        s.weight += w
+        s.centre.addScaledVector(p, w)
+      }
+    }
+  }
+  const height = box.isEmpty() ? 1 : box.max.y - box.min.y
+  const human = new Set(Object.values(vrm.humanoid.humanBones).map((b) => b?.node))
+  const nodes = joints.map(([o]) => o)
+  const at = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3())
+  return findChains(joints.map(([o, name]) => ({ name, parent: nodes.indexOf(o.parent!), human: human.has(o), weight: skin.get(o)?.weight ?? 0 }))).flatMap(({ kind, links }) => {
+    const out = links.map(([j, c]): [THREE.Object3D, THREE.Object3D] => {
+      if (c >= 0) return [nodes[j], nodes[c]]
+      const bone = nodes[j]
+      const { weight, centre } = skin.get(bone)!
+      const [root, end] = [at(bone), centre.divideScalar(weight)]
+      // Skin right around the bone says nothing: it points on away from its parent.
+      if (end.distanceTo(root) < 0.01 * height) end.copy(root).sub(at(bone.parent!)).setLength(0.04 * height).add(root)
+      const tip = new THREE.Object3D()
+      tip.position.copy(bone.worldToLocal(end))
+      bone.add(tip)
+      tip.updateMatrixWorld()
+      return [bone, tip]
+    })
+    // Two bones at one place cannot point anywhere.
+    const use = out.filter(([b, c]) => at(b).distanceTo(at(c)) > 0.001 * height)
+    return use.length ? [{ kind, name: joints[links[0][0]][1], links: use }] : []
+  })
+}
+
+/**
+ * Spring joints for the chains, with the figure at its final place and size (three-vrm's stiffness goes by world
+ * metres). Hair and what hangs lower is kept out of the head, the trunk and the thighs by capsules, none larger than
+ * leaves the chain where it is at rest; `box` are the figure's bounds.
+ */
+export function addSprings(vrm: VRM, chains: readonly SwingChain[], box: THREE.Box3) {
+  if (!chains.length) return
+  const manager = vrm.springBoneManager ?? new VRMSpringBoneManager()
+  ;(vrm as { springBoneManager?: VRMSpringBoneManager }).springBoneManager = manager
+  const raw = (n: HumanBone) => vrm.humanoid.getRawBoneNode(n)
+  const at = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3())
+  const height = box.max.y - box.min.y
+  const body: { bone: THREE.Object3D; line: THREE.Line3; radius: number; only?: ChainKind }[] = []
+  const add = (bone: THREE.Object3D | null, a: THREE.Vector3 | null, b: THREE.Vector3 | null, radius: number, only?: ChainKind) => void (bone && a && b && body.push({ bone, line: new THREE.Line3(a, b), radius, only }))
+  const [head, hips, trunk] = [raw('head'), raw('hips'), raw('upperChest') ?? raw('chest') ?? raw('spine')]
+  if (head) {
+    const top = Math.max(0, box.max.y - at(head).y)
+    const middle = at(head).setY(at(head).y + top / 2)
+    add(head, middle, middle, 0.45 * top, 'hair')
+  }
+  const neck = raw('neck') ?? head
+  add(trunk, hips && at(hips), neck && at(neck), 0.065 * height)
+  for (const s of SIDES) {
+    const [upper, lower] = [raw(`${s}UpperLeg`), raw(`${s}LowerLeg`)]
+    add(upper, upper && at(upper), lower && at(lower), 0.045 * height)
+  }
+  const near = new THREE.Vector3()
+  for (const { kind, links } of chains) {
+    const tails = links.map(([, child]) => at(child))
+    const colliders =
+      kind === 'ear' || kind === 'bust'
+        ? []
+        : body.flatMap((c) => {
+            const free = 0.95 * Math.min(...tails.map((t) => c.line.closestPointToPoint(t, true, near).distanceTo(t)))
+            if ((c.only && c.only !== kind) || free < 0.01 * height) return []
+            const [offset, tail] = [c.line.start, c.line.end].map((p) => c.bone.worldToLocal(p.clone()))
+            const collider = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({ offset, tail, radius: Math.min(free, c.radius) }))
+            c.bone.add(collider)
+            collider.updateWorldMatrix(false, false)
+            return [collider]
+          })
+    links.forEach(([bone, child], i) => {
+      const joint = new VRMSpringBoneJoint(bone, child, springOf(kind, at(bone).distanceTo(tails[i]), links.length), colliders.length ? [{ colliders }] : [])
+      joint.limit = new VRMSpringBoneLimitCone({ angle: THREE.MathUtils.degToRad(SWING[kind].limit) })
+      bone.updateMatrix()
+      joint.setInitState()
+      manager.addJoint(joint)
+    })
+  }
+}
+
+/**
+ * Starts WebGL and parses the model from `bytes` (only fetched once WebGL works), built after `look` (look3d.buildKey). Throws a View3dError when WebGL is
  * unavailable, runs in software (several CPU cores for one figure) or the model cannot be read; nothing is left
  * allocated then.
  */
-export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<Record<HumanBone, string>> = {}, face: Face = {}, hidden?: readonly string[]): Promise<Vrm3d> {
+export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look3d, 'bones' | 'face' | 'hidden' | 'zones' | 'autoChains'>): Promise<Vrm3d> {
+  const { bones, face, hidden } = look
   let renderer: THREE.WebGLRenderer
   try {
     renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true })
@@ -503,6 +757,11 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     VRMUtils.combineSkeletons(vrm.scene)
     // VRM 0.x models face -z; this turns them like 1.0 models (not yet tried with a real 0.x model).
     VRMUtils.rotateVRM0(vrm)
+    const rest = restSkin(vrm.scene)
+    const anchors = swingAnchors(vrm)
+    // By name before the zones, whose bones are not the model's. VRM models have their own spring data.
+    const found = glb ? nameChains(vrm, glb.joints) : []
+    const chains = [...(look.autoChains ? found : []), ...addZones(vrm.scene, look.zones, anchors, rest)]
     // The model's own meshes that may get smooth shading (look3d `smooth`): plain glTF models only, before the generated ones.
     const smoothable = new Set<THREE.BufferGeometry>()
     if (glb)
@@ -540,6 +799,29 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
       if (upper) upper.rotation.z = xz * s * armDown[i]
       if (lower) lower.rotation.z = xz * s * ELBOW
     }
+    vrm.update(0)
+    vrm.scene.updateMatrixWorld(true)
+    // With the arms down, not in the T-pose of the geometry. The scale goes by the model's default parts, so that it
+    // stays the same whatever the user switches off.
+    measureParts(parts)
+    showParts(fit)
+    const height = fit.box.max.y - fit.box.min.y
+    // Made in centimetres or at another scale: brought to human size (a plain glTF model's springs are made afterwards).
+    const k = glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1]) ? GLB_HEIGHT / height : 1
+    vrm.scene.scale.setScalar(k)
+    vrm.scene.updateMatrixWorld(true)
+    const anchor = (vrm.humanoid.getRawBoneNode('hips') ?? head)?.getWorldPosition(new THREE.Vector3())
+    const offset = centreOffset(fit.box.min.multiplyScalar(k), fit.box.max.multiplyScalar(k), anchor)
+    if (offset.x || offset.z) {
+      vrm.scene.position.set(offset.x, 0, offset.z)
+      vrm.scene.updateMatrixWorld(true)
+      // The chains keep world positions: they start at the new place at rest.
+      vrm.springBoneManager?.reset()
+    }
+    if (k !== 1 || offset.x || offset.z) measureParts(parts)
+    // The figure's bounds with its default parts, as for the scale.
+    showParts(fit)
+    addSprings(vrm, chains, fit.box)
     const sb = vrm.springBoneManager
     if (sb) {
       // Each frame in steps of at most 1/60 s (view3d.springSteps); the rest of vrm.update keeps the whole frame time.
@@ -554,26 +836,6 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
       const shape = c.shape as unknown as { radius?: number }
       return typeof shape.radius === 'number' ? [{ shape: shape as { radius: number }, radius: shape.radius }] : []
     })
-    vrm.update(0)
-    vrm.scene.updateMatrixWorld(true)
-    // With the arms down, not in the T-pose of the geometry. The scale goes by the model's default parts, so that it
-    // stays the same whatever the user switches off.
-    measureParts(parts)
-    showParts(fit)
-    const height = fit.box.max.y - fit.box.min.y
-    // Made in centimetres or at another scale: brought to human size (a plain glTF model has no spring bones to upset).
-    const k = glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1]) ? GLB_HEIGHT / height : 1
-    vrm.scene.scale.setScalar(k)
-    vrm.scene.updateMatrixWorld(true)
-    const anchor = (vrm.humanoid.getRawBoneNode('hips') ?? head)?.getWorldPosition(new THREE.Vector3())
-    const offset = centreOffset(fit.box.min.multiplyScalar(k), fit.box.max.multiplyScalar(k), anchor)
-    if (offset.x || offset.z) {
-      vrm.scene.position.set(offset.x, 0, offset.z)
-      vrm.scene.updateMatrixWorld(true)
-      // The chains keep world positions: they start at the new place at rest.
-      sb?.reset()
-    }
-    if (k !== 1 || offset.x || offset.z) measureParts(parts)
     showParts(fit, hidden)
     const { box, reach } = fit
     const legs = legRig(vrm)
@@ -595,7 +857,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -821,11 +1083,14 @@ export class VrmPuppet implements Puppet {
   private splits: Split[] = []
   private driven = new Set<string>()
   private weights = new Map<string, number>()
-  /** Editor only: the landmark dots and their shared geometry and materials (freed with the scene). */
-  private dots: THREE.Group | null = null
+  /** Editor only: the marker dots and their shared geometry and materials (freed with the scene), and the coloured skin of a swing zone. */
+  private dots: THREE.Mesh[] = []
+  private tinted: THREE.SkinnedMesh[] = []
   private dotLook: { geo: THREE.SphereGeometry; idle: THREE.Material; active: THREE.Material } | null = null
   /** The model editor's preview: zoom and position always apply there (elsewhere only to head and chest). */
   private editor: boolean
+  /** Editor only: how far the view is turned around the figure, radians. */
+  private yaw = 0
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
   constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d(), editor = false) {
@@ -833,6 +1098,8 @@ export class VrmPuppet implements Puppet {
     this.editor = editor
     this.v = v
     this.docked = docked
+    // Only the editor places zones: the skin at rest takes some megabytes.
+    if (!editor) v.swing.rest = null
     this.setLook(look)
     const c = v.renderer.domElement
     c.setAttribute('role', 'img')
@@ -863,8 +1130,8 @@ export class VrmPuppet implements Puppet {
     // The whole figure always fills the view as far as it fits; zoom and position are for the head and chest.
     const c = full && !this.editor ? { x: 0, ...fit } : adjustCamera(fit, zoom, pan, panX)
     camera.aspect = w / h
-    camera.position.set(c.x, c.y, c.dist)
-    camera.lookAt(c.x, c.y, 0)
+    camera.position.set(c.x, c.y, c.dist).applyAxisAngle(UP, this.yaw)
+    camera.lookAt(new THREE.Vector3(c.x, c.y, 0).applyAxisAngle(UP, this.yaw))
     camera.updateProjectionMatrix()
     // Setting the size clears the canvas; paint again now, or the window flickers while it is resized (as in rigPuppet.ts).
     renderer.render(this.v.scene, camera)
@@ -896,8 +1163,8 @@ export class VrmPuppet implements Puppet {
       if (m && this.driven.has(m + MOUTH_PART)) add(m + MOUTH_PART, p[`${n}${MOUTH_PART}`])
     }
     // Eyes up: through vrm.lookAt (bones or the model's lookUp expression), else the expression chosen for lookUp.
-    this.look.position.copy(camera.position)
-    this.look.position.y += camera.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
+    this.look.position.copy(camera.position).applyAxisAngle(UP, -this.yaw)
+    this.look.position.y += this.look.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
     add(this.map.lookUp, p.lookUp / THINK_LOOK_UP)
     if (em) for (const n of this.driven) em.setValue(n, Math.min(1, w.get(n) ?? 0))
     const head = bone('head')
@@ -1037,7 +1304,7 @@ export class VrmPuppet implements Puppet {
     return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
   }
 
-  /** For the editor: the parts that can be switched off; outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone. */
+  /** For the editor: the parts that can be switched off; outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone; the bone chains found by name; the zone kinds whose bone is missing. */
   get traits() {
     return {
       outline: this.v.outlines.length > 0,
@@ -1046,69 +1313,144 @@ export class VrmPuppet implements Puppet {
       skeleton: this.v.skeleton,
       head: !!this.v.vrm.humanoid.getRawBoneNode('head'),
       parts: this.v.parts as Part[],
+      chains: this.v.swing.found.map(({ kind, name }) => ({ kind, name })),
+      noAnchor: (Object.keys(this.v.swing.anchors) as SwingKind[]).filter((k) => !this.v.swing.anchors[k]),
     }
   }
 
-  /** Editor: the model surface under the client point (x, y), head-local (look3d.face) and with the face at rest, or null (nothing hit, no head). */
-  pick(x: number, y: number): Vec3 | null {
+  /**
+   * Editor: the model surface under the client point (x, y) with the face at rest, or null (nothing hit, no head):
+   * head-local (look3d.face) or, for a swing zone, where that skin is at rest in the model's own space.
+   */
+  pick(x: number, y: number, zone = false): Vec3 | null {
     const head = this.v.vrm.humanoid.getRawBoneNode('head')
     const r = this.v.renderer.domElement.getBoundingClientRect()
-    if (!head || !r.width || !r.height) return null
+    if (!(head || zone) || !r.width || !r.height) return null
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2), this.v.camera)
     const hit = withoutMorphs(this.v.vrm.scene, () => ray.intersectObject(this.v.vrm.scene, true)[0])
-    return hit ? (head.worldToLocal(hit.point.clone()).toArray() as Vec3) : null
+    if (!hit || !zone) return hit && head ? (head.worldToLocal(hit.point.clone()).toArray() as Vec3) : null
+    const rest = this.v.swing.rest!()
+    const part = rest.meshes.find((m) => m.mesh === hit.object)
+    if (!part || !hit.face) return null
+    const corners = [hit.face.a, hit.face.b, hit.face.c]
+    // A corner made by the lip cut has no place at rest of its own: not a spot for a zone.
+    if (corners.some((i) => i >= part.count)) return null
+    const [a, b, c] = corners.map((i) => part.mesh.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(part.mesh.matrixWorld))
+    const bary = THREE.Triangle.getBarycoord(hit.point, a, b, c, new THREE.Vector3())
+    if (!bary) return null
+    const p = new THREE.Vector3()
+    corners.forEach((i, k) => p.addScaledVector(new THREE.Vector3().fromArray(rest.surface.points, (part.start + i) * 3), bary.getComponent(k)))
+    return p.toArray() as Vec3
   }
 
-  /** Editor: dots at the face landmarks (on top of the model, moving with the head), `active` highlighted. */
-  showMarkers(face: Face, active: FaceRole | null, visible: boolean) {
-    const head = this.v.vrm.humanoid.getRawBoneNode('head')
-    if (!head) return
-    if (!this.dots) {
-      this.dots = new THREE.Group()
-      head.add(this.dots)
+  /** Editor: turns the view around the figure, degrees (0: from the front), to reach a tail or the hair at the back. */
+  turn(deg: number) {
+    this.yaw = THREE.MathUtils.degToRad(deg)
+    this.resize()
+  }
+
+  /** Editor: the zone on the other side of the figure. */
+  mirror(z: SwingZone): SwingZone {
+    const anchor = this.v.swing.anchors[z.kind]
+    const middle = anchor ? new THREE.Vector3().setFromMatrixPosition(anchor.inv.clone().invert()).x : 0
+    const flip = ([x, y, d]: Vec3): Vec3 => [2 * middle - x, y, d]
+    return { ...z, root: flip(z.root), tip: flip(z.tip) }
+  }
+
+  /** Editor: colours the skin that swings with the zone, the stronger the more it follows; null: none. Returns how many vertices that are. */
+  tint(z: SwingZone | null): number {
+    for (const m of this.tinted) {
+      m.removeFromParent()
+      m.geometry.dispose()
+      ;(m.material as THREE.Material).dispose()
     }
+    this.tinted = []
+    const rest = z && this.v.swing.anchors[z.kind] ? this.v.swing.rest!() : null
+    const shape = rest && zoneShape(rest.surface, z!, rest.height)
+    if (!shape) return 0
+    const weight = new Map(shape.vertices.map((v, i) => [v, shape.weight[i]]))
+    for (const { mesh, start, count } of rest.meshes) {
+      // Its own small copy of the skin: geometries that share attributes cannot be freed one by one.
+      const used = new Map<number, number>()
+      const index: number[] = []
+      for (let t = 0; t < rest.tris.length; t += 3) {
+        const tri = [rest.tris[t], rest.tris[t + 1], rest.tris[t + 2]]
+        if (tri[0] < start || tri[0] >= start + count || !tri.some((v) => weight.has(v))) continue
+        for (const v of tri) {
+          if (!used.has(v)) used.set(v, used.size)
+          index.push(used.get(v)!)
+        }
+      }
+      if (!index.length) continue
+      const geo = new THREE.BufferGeometry()
+      for (const name of ['position', 'skinIndex', 'skinWeight']) {
+        const a = mesh.geometry.attributes[name]
+        const out = new THREE.Float32BufferAttribute(new Float32Array(used.size * a.itemSize), a.itemSize)
+        for (const [v, i] of used) for (let c = 0; c < a.itemSize; c++) out.setComponent(i, c, a.getComponent(v - start, c))
+        geo.setAttribute(name, out)
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute([...used.keys()].flatMap((v) => [0, 0.8, 1, 0.75 * (weight.get(v) ?? 0)]), 4))
+      geo.setIndex(index)
+      const m = new THREE.SkinnedMesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }))
+      m.renderOrder = 998
+      mesh.add(m)
+      m.updateMatrixWorld(true)
+      m.bind(mesh.skeleton, mesh.bindMatrix)
+      m.frustumCulled = false
+      m.layers.mask = mesh.layers.mask
+      m.raycast = () => {}
+      this.tinted.push(m)
+    }
+    return shape.vertices.length
+  }
+
+  /** Editor: dots at the face landmarks (`on` null) and at the ends of the swing zones, on top of the model and moving with their bone; `active` is highlighted. */
+  showMarkers(marks: readonly { id: string; p: Vec3; on: SwingKind | null }[], active: string | null, visible: boolean) {
+    for (const d of this.dots) d.removeFromParent()
+    this.dots = []
+    if (!visible) return
+    const head = this.v.vrm.humanoid.getRawBoneNode('head')
     const dot = (c: number) => new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true, opacity: 0.9 })
     this.dotLook ??= { geo: new THREE.SphereGeometry(1, 12, 8), idle: dot(0xff7a00), active: dot(0xffffff) }
-    // About 6 mm in the scene, whatever the model's units.
-    const size = 0.006 / Math.max(1e-9, head.getWorldScale(new THREE.Vector3()).x)
-    this.dots.visible = visible
-    this.dots.clear()
-    for (const r of FACE_ROLES) {
-      const p = face[r]
-      if (!p) continue
-      const m = new THREE.Mesh(this.dotLook.geo, r === active ? this.dotLook.active : this.dotLook.idle)
+    for (const { id, p, on } of marks) {
+      const anchor = on && this.v.swing.anchors[on]
+      const bone = on ? anchor?.bone : head
+      if (!bone) continue
+      const m = new THREE.Mesh(this.dotLook.geo, id === active ? this.dotLook.active : this.dotLook.idle)
       m.position.set(...p)
-      m.scale.setScalar(size)
+      if (anchor) m.position.applyMatrix4(anchor.inv)
+      // About 6 mm in the scene, whatever the model's units.
+      m.scale.setScalar(0.006 / Math.max(1e-9, bone.getWorldScale(new THREE.Vector3()).x))
       m.renderOrder = 999
-      m.userData.role = r
+      m.userData.id = id
       // Clicks go through to the model.
       m.raycast = () => {}
-      this.dots.add(m)
+      bone.add(m)
+      this.dots.push(m)
     }
   }
 
-  /** Editor: the landmark whose dot is within `px` of the client point, or null. */
-  markerAt(x: number, y: number, px = 12): FaceRole | null {
-    if (!this.dots?.visible) return null
+  /** Editor: the marker whose dot is within `px` of the client point, or null. */
+  markerAt(x: number, y: number, px = 12): string | null {
     const r = this.v.renderer.domElement.getBoundingClientRect()
-    let best: FaceRole | null = null
+    let best: string | null = null
     let near = px
-    for (const m of this.dots.children) {
+    for (const m of this.dots) {
       const s = m.getWorldPosition(new THREE.Vector3()).project(this.v.camera)
       const d = Math.hypot(r.left + ((s.x + 1) / 2) * r.width - x, r.top + ((1 - s.y) / 2) * r.height - y)
-      if (d < near) [best, near] = [m.userData.role as FaceRole, d]
+      if (d < near) [best, near] = [m.userData.id as string, d]
     }
     return best
   }
 
-  /** The view as it is now as a PNG of at most `side` px per side (landmark dots left out), or null if it cannot be encoded. */
+  /** The view as it is now as a PNG of at most `side` px per side (markers and the coloured zone left out), or null if it cannot be encoded. */
   snapshot(side = THUMB_SIZE): Promise<Blob | null> {
     const { renderer, scene, camera } = this.v
-    const dots = this.dots?.visible ?? false
-    if (this.dots) this.dots.visible = false
+    const marks = [...this.dots, ...this.tinted]
+    for (const m of marks) m.visible = false
     renderer.render(scene, camera)
-    if (this.dots) this.dots.visible = dots
+    for (const m of marks) m.visible = true
     // Copied right after rendering: the WebGL canvas keeps no drawing buffer once the frame is shown.
     const src = renderer.domElement
     const out = document.createElement('canvas')
@@ -1150,7 +1492,7 @@ export async function modelThumbnail(bytes: () => Promise<ArrayBuffer>, look: Lo
   document.body.append(host)
   let p: VrmPuppet | null = null
   try {
-    const v = await loadVrm(bytes, look.bones, look.face, look.hidden)
+    const v = await loadVrm(bytes, look)
     p = new VrmPuppet(host, v, false, '', thumbLook(look, v.box.min.y, v.box.max.y, v.headY))
     p.frame(REST, 0)
     return { png: await p.snapshot(THUMB_SIZE), missingBones: v.missingBones }

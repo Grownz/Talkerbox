@@ -105,7 +105,7 @@
             const key = buildKey(look)
             if (token !== loading) return
             if (live?.id === id && live.key === key) return live.puppet.setLook(look)
-            const v = await loadVrm(() => api.avatarModel(id), look.bones, look.face, look.hidden)
+            const v = await loadVrm(() => api.avatarModel(id), look)
             if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look)) }
             else release(v.renderer, v.scene)
           } else {
