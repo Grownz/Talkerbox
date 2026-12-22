@@ -457,6 +457,12 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the model lacks; they are shown as a notice on the Characters card, like the Bones section of Edit model does.
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
+- **Graphics settings of the 3D view** (`Settings.avatarGraphics`, `GraphicsMenu.svelte`; choices, presets and render
+  resolution in `src/lib/graphics3d.ts`, checked again in `config.rs`): without edge smoothing, sharpening, bloom or a
+  colour look the scene is drawn straight to the canvas. With one of them `src/lib/post3d.ts` draws it into a multisampled
+  half-float buffer and runs three.js passes over premultiplied colours; three's FXAA and SMAA shaders are changed at run
+  time to respect alpha (a test fails when an update of three.js changes those lines). `src/lib/envLight.ts` renders the
+  surroundings of PBR materials.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
   200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D

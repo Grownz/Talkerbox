@@ -41,6 +41,7 @@
   import { missingExpressionPresets } from './pose3d'
   import { PoseGen } from './poseGen'
   import type { Rig } from './rig'
+  import { graphicsOf } from './graphics3d'
   import { MAX_SPRING_PCT, MIN_DAMPING_PCT, notice3d } from './view3d'
   import { testVisemes } from './viseme'
   import type { BoneTarget } from './look3d'
@@ -334,6 +335,7 @@
   let turn = $state(0)
   $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
+  $effect(() => puppet?.graphics(graphicsOf(settings.avatarGraphics)))
   /** Own spring values start from the global ones, so nothing jumps; without them the global sliders apply. */
   function setOwnSprings(own: boolean) {
     if (own) draft.springs = { stiffness: settings.avatar3dStiffness, damping: settings.avatar3dDamping }
@@ -356,7 +358,7 @@
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
     smooth = draft.smooth
-    const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true)
+    const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true, graphicsOf(settings.avatarGraphics))
     names = p.expressions.names
     lookAt = p.expressions.lookAt
     traits = p.traits

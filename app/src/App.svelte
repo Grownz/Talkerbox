@@ -7,6 +7,7 @@
   import { updater } from './lib/update.svelte'
   import JobStatus from './lib/JobStatus.svelte'
   import AvatarCard from './lib/AvatarCard.svelte'
+  import { defaultGraphics } from './lib/graphics3d'
   import Btn from './lib/Btn.svelte'
   import Chat from './lib/Chat.svelte'
   import { DOCK_MIN_WIDTH, dockNeedHeight, growWindow } from './lib/dockSize'
@@ -156,6 +157,7 @@
     moods: { ...settings?.avatarMoods },
     stiffness: settings?.avatar3dStiffness ?? 100,
     damping: settings?.avatar3dDamping ?? 100,
+    graphics: $state.snapshot(settings?.avatarGraphics) ?? defaultGraphics(),
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
   })

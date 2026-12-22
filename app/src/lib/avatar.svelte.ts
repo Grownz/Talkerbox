@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { emitTo, listen } from '@tauri-apps/api/event'
 import type { AvatarSentence } from './avatarQueue'
 import type { Mood } from './emotion'
+import type { GraphicsSettings } from './graphics3d'
 import type { VoiceDetail } from './voices'
 import { LocalBus } from './localBus'
 
@@ -17,6 +18,8 @@ export interface AvatarOptions {
   /** Percent of a 3D model's own spring-bone stiffness (0-200) and damping (10-200) (hair, clothes); see Settings.avatar3dStiffness. */
   stiffness: number
   damping: number
+  /** Graphics settings of the 3D view (see Settings.avatarGraphics). */
+  graphics: GraphicsSettings
   /** Saved character id; null = built-in demo figure. */
   character: string | null
   /** Bumped when a saved character changes, so the puppet reloads it. */

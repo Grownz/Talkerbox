@@ -2,7 +2,8 @@
 // window (contain, centred, crisp on HiDPI). Textures are cut once per load; each frame only transforms and blits.
 // Without a mask the whole image is shown; without parts it only sways, and bobs with the speech when there is no mouth.
 import type { Puppet } from './demoPuppet'
-import type { Rig } from './rig'
+import { headAndChest, type Rig } from './rig'
+import { fullBody } from './view3d'
 import { SoftBodies } from './softMesh'
 import { drawRig, rigSprites, type Pose, type RigSprites } from './rigRender'
 
@@ -17,6 +18,7 @@ export class RigPuppet implements Puppet {
   private h: number
   private bob: boolean
   private soft: SoftBodies
+  private bust: ReturnType<typeof headAndChest>
   private ro: ResizeObserver
 
   /** `img` must already be decoded (see PuppetView), so a broken image never replaces the current figure. */
@@ -34,6 +36,7 @@ export class RigPuppet implements Puppet {
     this.h = Math.max(1, Math.round(ih * s))
     this.sprites = rigSprites(rig, img, this.w, this.h, fill)
     this.soft = new SoftBodies(rig, this.w, this.h)
+    this.bust = headAndChest(rig, this.w, this.h)
     this.bob = !rig.parts.some((p) => p.role === 'mouth')
     this.ctx = this.canvas.getContext('2d')!
     this.canvas.setAttribute('role', 'img')
@@ -69,12 +72,14 @@ export class RigPuppet implements Puppet {
 
   private paint(pose: Pose, bob: number, swing: ReturnType<SoftBodies['step']>) {
     const { canvas, ctx, w, h } = this
-    // Contain, with a little room for the sway (about the bottom centre) and the bob.
-    const z = Math.min(canvas.width / (w * 1.04), canvas.height / (h * 1.03))
+    // The whole picture in a tall view, else head and chest (as for 3D characters). Contain, with a little room for the
+    // sway (about the bottom centre) and the bob.
+    const v = (!fullBody(canvas.width, canvas.height) && this.bust) || { x: 0, y: 0, w, h }
+    const z = Math.min(canvas.width / (v.w * 1.04), canvas.height / (v.h * 1.03))
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.clearRect(0, 0, canvas.width, canvas.height)
     ctx.imageSmoothingQuality = 'high'
-    ctx.setTransform(z, 0, 0, z, (canvas.width - w * z) / 2, (canvas.height - h * z) / 2 + bob * z)
+    ctx.setTransform(z, 0, 0, z, canvas.width / 2 - (v.x + v.w / 2) * z, canvas.height / 2 - (v.y + v.h / 2) * z + bob * z)
     drawRig(ctx, this.rig, this.img, w, h, pose, this.sprites, null, swing)
   }
 

@@ -9,6 +9,7 @@
   import { puppetClose, type AvatarOptions, type AvatarVoices } from './avatar.svelte'
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
+  import { defaultGraphics, graphicsOf } from './graphics3d'
   import Icon from './Icon.svelte'
   import { buildKey, normLook3d } from './look3d'
   import { MoveImpulse } from './moveImpulse'
@@ -25,7 +26,7 @@
     ready = () => void api.puppetReady(),
   }: { docked?: boolean; listen?: Listen; ready?: () => void } = $props()
 
-  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, character: null, rev: 0 })
+  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, graphics: defaultGraphics(), character: null, rev: 0 })
   let host: HTMLDivElement
   // Why a 3D character is shown as the demo figure (no WebGL, software rendering, broken model); '' otherwise.
   let notice = $state('')
@@ -106,7 +107,7 @@
             if (token !== loading) return
             if (live?.id === id && live.key === key) return live.puppet.setLook(look)
             const v = await loadVrm(() => api.avatarModel(id), look)
-            if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look)) }
+            if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look, false, graphicsOf(opts.graphics))) }
             else release(v.renderer, v.scene)
           } else {
             url = URL.createObjectURL(await api.avatarImage(rig))
@@ -195,6 +196,7 @@
         opts = sliding ? { ...e.payload, opacity: opts.opacity } : e.payload
         gen.setExpression(opts.expression, opts.moods)
         puppet.springs?.(opts.stiffness, opts.damping)
+        puppet.graphics?.(graphicsOf(opts.graphics))
         // A saved edit (new rev) reloads the same character.
         const key = opts.character ? `${opts.character}#${opts.rev ?? 0}` : 'demo'
         if (key !== shown) {

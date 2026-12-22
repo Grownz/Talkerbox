@@ -9,7 +9,6 @@
 // of models without spring data become spring bones (addZones, nameChains, addSprings; swing3d.ts).
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import {
   VRM,
   VRMExpression,
@@ -28,6 +27,9 @@ import {
 import { ESSENTIAL_BONES, groupMorphs, resolveHumanoid, type HumanBone } from './humanoidMap.ts'
 import { jointKeys, shapeHumanoid } from './humanoidShape.ts'
 import type { Puppet } from './demoPuppet'
+import { envLight } from './envLight.ts'
+import { GRAPHICS_OFF, needsPost, renderRatio, type Graphics } from './graphics3d.ts'
+import { Post, TONE_MAPPING } from './post3d.ts'
 import { REST, type Pose } from './rigRender.ts'
 import { faceDeltas, faceFrame, lidLines, lipPos, mouthInterior, solve3, surface, toPlane, type Extra } from './face3d.ts'
 import {
@@ -57,7 +59,7 @@ import {
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
@@ -135,6 +137,8 @@ export interface Vrm3d {
   colliders: { shape: { radius: number }; radius: number }[]
   lights: { ambient: THREE.AmbientLight; key: THREE.DirectionalLight; fill: THREE.DirectionalLight; rim: THREE.DirectionalLight }
   shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
+  /** Plain glTF: the generated surroundings (envLight.ts) behind `scene.environment`; null for VRM. */
+  env: THREE.WebGLRenderTarget | null
   /** MToon outline materials (three-vrm draws the outline as a second material of each mesh). */
   outlines: THREE.Material[]
 }
@@ -395,14 +399,14 @@ export function withoutMorphs<T>(root: THREE.Object3D, fn: () => T): T {
   }
 }
 
-/** The generated room light (image-based light) of plain glTF models: PBR materials reflect their surroundings; without any, metals turn black. */
-function roomLight(renderer: THREE.WebGLRenderer): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const room = new RoomEnvironment()
-  const map = pmrem.fromScene(room, 0.04).texture
-  room.dispose()
-  pmrem.dispose()
-  return map
+/** The textures of a model's materials; MToon keeps its own in uniforms. */
+function modelTextures(root: THREE.Object3D): Set<THREE.Texture> {
+  const out = new Set<THREE.Texture>()
+  root.traverse((o) => {
+    for (const m of [(o as THREE.Mesh).material ?? []].flat())
+      for (const v of [...Object.values(m), ...Object.values((m as THREE.ShaderMaterial).uniforms ?? {}).map((u) => u?.value)]) if ((v as THREE.Texture | null)?.isTexture) out.add(v)
+  })
+  return out
 }
 
 /** Frees the GPU side of a model (geometries, materials, textures, skeletons, room light) and the WebGL context. */
@@ -856,8 +860,9 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     const { box, reach } = fit
     const legs = legRig(vrm)
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
-    if (glb) {
-      scene.environment = roomLight(renderer)
+    const env = glb && envLight(renderer, GRAPHICS_OFF.environment)
+    if (env) {
+      scene.environment = env.texture
       scene.environmentIntensity = ENV_INTENSITY
     }
 
@@ -873,7 +878,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, env, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -1107,15 +1112,25 @@ export class VrmPuppet implements Puppet {
   private editor: boolean
   /** Editor only: how far the view is turned around the figure, radians. */
   private yaw = 0
+  /** The graphics settings (graphics3d.ts), and the post-processing passes while they need any. */
+  private gfx = GRAPHICS_OFF
+  private post: Post | null = null
+  /** Longest side of a buffer the GPU can draw into, px. */
+  private maxSide: number
+  /** Size of the view, CSS px. */
+  private size: [number, number] = [1, 1]
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
-  constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d(), editor = false) {
+  constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d(), editor = false, gfx = GRAPHICS_OFF) {
     this.host = host
     this.editor = editor
     this.v = v
     this.docked = docked
     // Only the editor places zones: the skin at rest takes some megabytes.
     if (!editor) v.swing.rest = null
+    const gl = v.renderer.getContext()
+    this.maxSide = Math.min(v.renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number)
+    this.graphics(gfx)
     this.setLook(look)
     const c = v.renderer.domElement
     c.setAttribute('role', 'img')
@@ -1126,20 +1141,66 @@ export class VrmPuppet implements Puppet {
     this.ro.observe(host)
     this.resize()
     if (v.vrm.lookAt) v.vrm.lookAt.target = this.look
-    if (v.scene.environment) c.addEventListener('webglcontextrestored', this.relight)
+    if (v.env) c.addEventListener('webglcontextrestored', this.relight)
   }
 
-  /** After a lost WebGL context (driver reset) three.js uploads everything again except the room light, which was rendered. */
+  /** The surroundings of the graphics settings; also after a lost WebGL context (driver reset), when three.js uploads everything again except this map, which was rendered. */
   private relight = () => {
-    this.v.scene.environment = roomLight(this.v.renderer)
+    const old = this.v.env
+    this.v.env = envLight(this.v.renderer, this.gfx.environment)
+    this.v.scene.environment = this.v.env.texture
+    old?.dispose()
+  }
+
+  /** The graphics settings of the app (graphics3d.graphicsOf), applied live. */
+  graphics(g: Graphics) {
+    const old = this.gfx
+    if ((Object.keys(g) as (keyof Graphics)[]).every((k) => g[k] === old[k])) return
+    this.gfx = g
+    const { renderer, scene, camera, vrm, env, lights } = this.v
+    if (g.anisotropy !== old.anisotropy) for (const t of modelTextures(vrm.scene)) Object.assign(t, { anisotropy: g.anisotropy, needsUpdate: true })
+    if (env && g.environment !== old.environment) this.relight()
+    if (g.shadowMap !== old.shadowMap) {
+      const s = lights.key.shadow
+      s.mapSize.set(g.shadowMap, g.shadowMap)
+      // three.js makes the map (and its depth texture) again in the new size.
+      s.map?.depthTexture?.dispose()
+      s.map?.dispose()
+      s.map = null
+    }
+    const key = needsPost(g) ? Post.key(g) : null
+    if (this.post && this.post.key !== key) {
+      this.post.dispose()
+      this.post = null
+    }
+    if (key) {
+      this.post ??= new Post(renderer, scene, camera, g)
+      this.post.set(g)
+    }
+    // The passes do the tone mapping themselves.
+    renderer.toneMapping = key ? THREE.NoToneMapping : TONE_MAPPING[g.toneMapping]
+    renderer.toneMappingExposure = g.exposure / 100
+    // The shadow's bias goes by the size of its map; paints again.
+    if (this.ro) this.setLook(this.settings)
+  }
+
+  private draw() {
+    if (this.post) this.post.render()
+    else this.v.renderer.render(this.v.scene, this.v.camera)
+  }
+
+  private ratio() {
+    return renderRatio(devicePixelRatio, this.docked, this.gfx.supersampling, this.size[0], this.size[1], this.maxSide)
   }
 
   private resize() {
     const { renderer, camera, box, headY } = this.v
     const w = Math.max(1, this.host.clientWidth)
     const h = Math.max(1, this.host.clientHeight)
-    renderer.setPixelRatio(pixelRatio(devicePixelRatio, this.docked))
+    this.size = [w, h]
+    renderer.setPixelRatio(this.ratio())
     renderer.setSize(w, h, false)
+    this.post?.setSize(renderer.domElement.width, renderer.domElement.height)
     const { framing, zoom, pan, panX } = this.settings
     const full = framingFull(framing, w, h)
     const fit = frameCamera(full, box.min.y, box.max.y, box.max.x - box.min.x, headY, w / h, box.max.z, this.v.reach)
@@ -1150,7 +1211,7 @@ export class VrmPuppet implements Puppet {
     camera.lookAt(new THREE.Vector3(c.x, c.y, 0).applyAxisAngle(UP, this.yaw))
     camera.updateProjectionMatrix()
     // Setting the size clears the canvas; paint again now, or the window flickers while it is resized (as in rigPuppet.ts).
-    renderer.render(this.v.scene, camera)
+    this.draw()
   }
 
   /** `hold`: no time passes (the model editor, while a face part is set); the springs stay where they are. */
@@ -1161,7 +1222,7 @@ export class VrmPuppet implements Puppet {
     const dt = hold || this.lastMs < 0 ? 0 : Math.min(0.1, (now - this.lastMs) / 1000)
     this.lastMs = now
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
-    if (this.v.renderer.getPixelRatio() !== pixelRatio(devicePixelRatio, this.docked)) this.resize()
+    if (this.v.renderer.getPixelRatio() !== this.ratio()) this.resize()
     const { vrm, camera, box, xz, offset } = this.v
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
     const p = pose3d(pose, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
@@ -1212,7 +1273,7 @@ export class VrmPuppet implements Puppet {
       vrm.scene.position.set(offset.x + this.shift.x, this.shift.y + up, offset.z)
     }
     vrm.update(dt)
-    this.v.renderer.render(this.v.scene, this.v.camera)
+    this.draw()
   }
 
   /** One arm (`s` -1 left, 1 right); Euler XYZ turns about z first: down (further: towards the body), then forward about x. */
@@ -1258,7 +1319,7 @@ export class VrmPuppet implements Puppet {
     v.shadow.position.y = v.box.min.y + 0.002
     // The key light shines from its direction onto the figure: its shadow camera fits the figure's box.
     const level = shadowLevel(look)
-    const sf = shadowFrustum(v.box.min.toArray(), v.box.max.toArray(), l.key.position)
+    const sf = shadowFrustum(v.box.min.toArray(), v.box.max.toArray(), l.key.position, undefined, this.gfx.shadowMap)
     const key = v.lights.key
     key.castShadow = level > 0 && !!sf
     v.renderer.shadowMap.enabled = key.castShadow
@@ -1462,13 +1523,12 @@ export class VrmPuppet implements Puppet {
 
   /** The view as it is now as a PNG of at most `side` px per side (markers and the coloured zone left out), or null if it cannot be encoded. */
   snapshot(side = THUMB_SIZE): Promise<Blob | null> {
-    const { renderer, scene, camera } = this.v
     const marks = [...this.dots, ...this.tinted]
     for (const m of marks) m.visible = false
-    renderer.render(scene, camera)
+    this.draw()
     for (const m of marks) m.visible = true
     // Copied right after rendering: the WebGL canvas keeps no drawing buffer once the frame is shown.
-    const src = renderer.domElement
+    const src = this.v.renderer.domElement
     const out = document.createElement('canvas')
     ;[out.width, out.height] = fitSide(src.width, src.height, side)
     out.getContext('2d')?.drawImage(src, 0, 0, out.width, out.height)
@@ -1489,6 +1549,7 @@ export class VrmPuppet implements Puppet {
 
   destroy() {
     this.ro.disconnect()
+    this.post?.dispose()
     this.v.renderer.domElement.removeEventListener('webglcontextrestored', this.relight)
     release(this.v.renderer, this.v.scene)
   }

@@ -99,6 +99,46 @@ export interface Rig {
 const LIMBS: PartRole[] = ['armL', 'armR', 'legL', 'legR']
 export const deriveKind = (parts: { role: PartRole }[]): RigKind => (parts.some((p) => LIMBS.includes(p.role)) ? 'fullbody' : 'portrait')
 
+/**
+ * The head-and-chest area of a `w` x `h` px character, shown instead of the whole figure in a view that is not tall
+ * (view3d.fullBody): from the top of the figure to one head height below the chin, as wide as it is high at most. The
+ * head is the `head` part, else it is estimated from the eyes and the mouth. Null when neither says where the head is,
+ * or when the picture is about head and chest already.
+ */
+export function headAndChest(rig: Rig, w: number, h: number): { x: number; y: number; w: number; h: number } | null {
+  const bounds = (pts: Point[]) => {
+    const xs = pts.map((p) => p[0] * w)
+    const ys = pts.map((p) => p[1] * h)
+    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }
+  }
+  const of = (...roles: PartRole[]) => rig.parts.filter((p) => roles.includes(p.role)).flatMap((p) => p.polygon)
+  const figure = bounds(maskOutline(rig) ?? [[0, 0], [1, 1]])
+  const head = of('head')
+  let cx: number
+  let bottom: number
+  if (head.length) {
+    const b = bounds(head)
+    cx = (b.x0 + b.x1) / 2
+    bottom = b.y1 + (b.y1 - b.y0)
+  } else {
+    const eyes = of('eyeL', 'eyeR')
+    const mouth = of('mouth')
+    if (!eyes.length || !mouth.length) return null
+    const e = bounds(eyes)
+    const m = bounds(mouth)
+    const mouthY = (m.y0 + m.y1) / 2
+    const face = mouthY - (e.y0 + e.y1) / 2
+    if (face <= 0) return null
+    cx = (e.x0 + e.x1) / 2
+    // The chin is about one eye-to-mouth distance below the mouth, a head about four of them high.
+    bottom = mouthY + 5 * face
+  }
+  const height = Math.min(bottom, figure.y1) - figure.y0
+  if (height <= 0 || height > 0.8 * (figure.y1 - figure.y0)) return null
+  const width = Math.min(height, figure.x1 - figure.x0)
+  return { x: Math.min(figure.x1 - width, Math.max(figure.x0, cx - width / 2)), y: figure.y0, w: width, h: height }
+}
+
 /** Image pixel position -> normalised point, clamped into the image. */
 export function normalizePoint(x: number, y: number, width: number, height: number): Point {
   const c = (v: number) => (Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)))

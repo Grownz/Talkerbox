@@ -1,0 +1,133 @@
+<script lang="ts">
+  // The "Graphics" button of the Avatar card and its menu: the graphics settings of all 3D characters (graphics3d.ts).
+  // A popover without a backdrop, so the docked figure stays visible while a value is changed.
+  import {
+    CHOICES,
+    GRAPHICS_LIMITS,
+    GRAPHICS_OFF,
+    PRESETS,
+    changeGraphics,
+    choosePreset,
+    graphicsOf,
+    type Graphics,
+    type GraphicsSettings,
+    type Preset,
+  } from './graphics3d'
+  import Icon from './Icon.svelte'
+
+  let { value = $bindable(), note }: { value: GraphicsSettings; note: string } = $props()
+
+  const shown = $derived(graphicsOf(value))
+  const PRESET_LABELS: Record<Preset, string> = { off: 'Off', low: 'Low', medium: 'Medium', high: 'High', custom: 'Custom' }
+
+  function set(key: keyof Graphics, v: string) {
+    value = changeGraphics(value, { [key]: typeof GRAPHICS_OFF[key] === 'number' ? +v : v })
+  }
+</script>
+
+{#snippet pick(key: keyof typeof CHOICES, label: string, title: string)}
+  <label class="field" {title}>
+    <span class="label">{label}</span>
+    <span class="select-wrap">
+      <select value={String(shown[key])} onchange={(e) => set(key, e.currentTarget.value)}>
+        {#each Object.entries(CHOICES[key]) as [v, text] (v)}<option value={v}>{text}</option>{/each}
+      </select><Icon name="chev-down" />
+    </span>
+  </label>
+{/snippet}
+{#snippet slide(key: keyof typeof GRAPHICS_LIMITS, label: string, title: string, disabled = false)}
+  <label class="field" {title}>
+    <span class="label">{label}</span>
+    <span class="range">
+      <input type="range" min={GRAPHICS_LIMITS[key][0]} max={GRAPHICS_LIMITS[key][1]} step="5" value={shown[key]} {disabled} oninput={(e) => set(key, e.currentTarget.value)} />
+      <output>{shown[key] ? `${shown[key]}%` : 'Off'}</output>
+    </span>
+  </label>
+{/snippet}
+
+<button type="button" class="sm" popovertarget="graphics-menu" title="Rendering quality and effects of 3D characters"><Icon name="sliders" />Graphics</button>
+<div id="graphics-menu" popover="auto" role="dialog" aria-labelledby="graphics-h">
+  <div class="head">
+    <h3 id="graphics-h">Graphics of 3D characters</h3>
+    <button type="button" class="icon-only sm ghost" popovertarget="graphics-menu" popovertargetaction="hide" title="Close (Escape)" aria-label="Close"><Icon name="x" /></button>
+  </div>
+  {#if note}<p class="help" role="note">{note}</p>{/if}
+  <label class="field" title="Off draws the figure without any extra effect; changing a value below makes it Custom">
+    <span class="label">Preset</span>
+    <span class="select-wrap">
+      <select value={value.preset} onchange={(e) => (value = choosePreset(value, e.currentTarget.value as Preset))}>
+        {#each PRESETS as p (p)}<option value={p}>{PRESET_LABELS[p]}</option>{/each}
+      </select><Icon name="chev-down" />
+    </span>
+  </label>
+  <div class="grid">
+    {@render pick('aa', 'Edge smoothing', 'Smooths edges in the finished picture, also inside textures. Standard is the multisampling that is always on')}
+    {@render pick('supersampling', 'Supersampling', 'Draws the picture larger and scales it down: the finest result and the highest cost')}
+    {@render pick('anisotropy', 'Texture filtering', 'Keeps textures sharp on surfaces seen at an angle (anisotropic filtering)')}
+    {@render pick('shadowMap', 'Shadow detail', 'Resolution of the shadow the figure casts on itself; whether it has one is set per character in Edit model')}
+    {@render slide('sharpen', 'Sharpening', 'Brings out fine detail')}
+    {@render slide('bloom', 'Bloom', 'A soft glow around bright areas')}
+    {@render pick('toneMapping', 'Tone mapping', 'How bright light is brought into the range of the screen; changes the colours a little')}
+    {@render slide('exposure', 'Exposure', shown.toneMapping === 'none' ? 'Choose a tone mapping first' : 'Brightness before tone mapping', shown.toneMapping === 'none')}
+    {@render pick('environment', 'Surroundings', 'Light and reflections from around the figure; VRM models with toon materials do not use them')}
+    {@render pick('look', 'Colour look', 'Changes the colours of the finished picture')}
+  </div>
+  <p class="help">
+    For the avatar window, the docked view and the preview in Edit model. Docked, the picture is drawn at no more than 1.5x, because it
+    shares its time with the chat; supersampling has little or no effect there. Light, shadow and outline of a character are in Edit model.
+  </p>
+</div>
+
+<style>
+  button[popovertarget] {
+    anchor-name: --graphics-button;
+  }
+  .head button {
+    anchor-name: none;
+    margin-left: auto;
+  }
+  [popover] {
+    width: min(460px, calc(100vw - 16px));
+    max-height: calc(100vh - 16px);
+    padding: 12px 16px;
+    overflow-y: auto;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-3);
+  }
+  [popover]:popover-open {
+    display: grid;
+    gap: 12px;
+  }
+  /* Below the button, or above it where there is more room. A WebView2 without anchor positioning centres the menu. */
+  @supports (position-area: bottom) {
+    [popover] {
+      position-anchor: --graphics-button;
+      position-area: bottom span-right;
+      position-try: most-height flip-block;
+      margin: 4px 0;
+      max-height: calc(100% - 8px);
+    }
+  }
+  .head {
+    display: flex;
+    align-items: center;
+  }
+  h3 {
+    margin: 0;
+    font: 650 var(--fs) var(--font-display);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px 16px;
+  }
+  .select-wrap select {
+    width: 100%;
+  }
+  p {
+    margin: 0;
+  }
+</style>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deriveKind, inImage, maskOutline, normalizePoint, validateRig, validId, wouldLoop, type Point, type Rig, type RigPart } from '../src/lib/rig.ts'
+import { deriveKind, headAndChest, inImage, maskOutline, normalizePoint, validateRig, validId, wouldLoop, type Point, type Rig, type RigPart } from '../src/lib/rig.ts'
 
 const part = (id: string, role: RigPart['role'], parent?: string): RigPart => ({
   id,
@@ -168,4 +168,15 @@ test('limb joints: elbows and knees on arms and legs only, inside the image', ()
   assert.match(validateRig(rig({ parts: [{ ...part('a', 'handL'), joint: [0.15, 0.2] }] })) ?? '', /elbow or knee/)
   for (const bad of [[1.2, 0.5], [-0.1, 0.5], [NaN, 0.5], [0.5, Infinity]] as const)
     assert.match(validateRig(rig({ parts: [{ ...part('a', 'armL'), joint: [...bad] }] })) ?? '', /invalid joint/, `${bad}`)
+})
+
+test('headAndChest frames the top of a full figure and leaves a portrait alone', () => {
+  const box = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  const part = (role: string, polygon: [number, number][]) => ({ id: role, role, polygon, pivot: [0.5, 0.5], z: 0 })
+  const rig = (parts: unknown[]) => ({ mask: { points: [] }, parts }) as unknown as Parameters<typeof headAndChest>[0]
+  assert.deepEqual(headAndChest(rig([part('head', box(0.4, 0, 0.6, 0.2))]), 1000, 1000), { x: 300, y: 0, w: 400, h: 400 })
+  const face = [part('eyeL', box(0.45, 0.09, 0.47, 0.11)), part('eyeR', box(0.53, 0.09, 0.55, 0.11)), part('mouth', box(0.48, 0.14, 0.52, 0.16))]
+  assert.equal(Math.round(headAndChest(rig(face), 1000, 1000)!.h), 400)
+  assert.equal(headAndChest(rig([part('head', box(0.2, 0, 0.8, 0.6))]), 1000, 1000), null)
+  assert.equal(headAndChest(rig([]), 1000, 1000), null)
 })

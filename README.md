@@ -68,7 +68,8 @@ On the **Avatar** page (or the Avatar button in the chat) you open a second wind
 spoken replies:
 
 - **Your own character**: import a PNG, JPEG or WebP picture of a portrait or a full figure; keep several
-  characters and choose which one is shown. Without one, a built-in demo figure is used.
+  characters and choose which one is shown. A square or wide window shows head and chest (once a head, or eyes and mouth,
+  are marked), a tall one the whole figure. Without a character, a built-in demo figure is used.
 - **3D models (VRM, GLB, FBX, Blender, MMD)**: "Import 3D model…" adds a VRM model (`.vrm`, VRM 0.x or 1.0), a rigged glTF
   model (`.glb`), a rigged FBX model (`.fbx`, see below), a rigged Blender file (`.blend`, see below) or an MMD model (`.pmx`, see below) as a character and shows its author and licence in plain words (who may use it, commercial use, credit, changes,
   sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, shadows on the floor and on the figure itself, hair and
@@ -90,6 +91,11 @@ spoken replies:
   the wheel), and the collision size that keeps hair and clothes out
   of the body. "Parts / outfit" shows and hides the meshes of a model that has several, for example alternative
   clothes; only whole meshes can be switched, so clothes that are one mesh with the body stay. The settings are saved with the character and exported with it.
+  **Graphics** next to the "Avatar window" switch sets the rendering quality of all 3D characters, for the window, the
+  docked view and the preview in Edit model: presets (Off, Low, Medium, High) or your own mix of edge smoothing,
+  supersampling, texture filtering, shadow detail, sharpening, bloom, tone mapping with exposure, surroundings (light and
+  reflections; not used by the toon materials of VRM models) and colour looks. Off is the default; supersampling costs
+  the most graphics power. The presets do not use tone mapping, surroundings or colour looks.
   A `.glb` model needs a skeleton (a skinned mesh); unrigged models are refused. Its bones are recognised by their
   names (Mixamo, Ready Player Me/Avaturn, VRoid, Unreal, Blender Rigify, Daz, Character Creator, 3ds Max Biped, Maya HumanIK and generic
   Left/Right or .L/.R names). When the names say nothing (auto-riggers often write `bone_0`, `bone_1` …), the bones are

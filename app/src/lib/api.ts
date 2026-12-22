@@ -2,6 +2,7 @@
 import type { AvatarBg } from './avatar.svelte'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { Detector, Emotion, Mood } from './emotion'
+import type { GraphicsSettings } from './graphics3d'
 import type { ModelManifest } from './model3d'
 import type { Point, Rig } from './rig'
 import type { SystemPromptChoice } from './systemPrompts'
@@ -41,6 +42,8 @@ export interface Settings {
   avatar3dStiffness: number
   /** 10-200 % of a 3D model's own spring-bone drag (how soon the swinging calms down); 100 = as the model sets it. */
   avatar3dDamping: number
+  /** Graphics settings of the 3D characters, in the window, docked and in Edit model (Avatar card, "Graphics"). */
+  avatarGraphics: GraphicsSettings
   /** What reads the mood of a spoken sentence; the word list also stands in whenever the others cannot answer. */
   avatarEmotion: Detector
   /** Character shown in the avatar window; null = built-in demo figure. */

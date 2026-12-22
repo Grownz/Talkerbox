@@ -1,4 +1,5 @@
 // Renderer interface for the avatar window, plus the built-in vector demo figure (Phase 0 rig).
+import type { Graphics } from './graphics3d'
 import type { Pose } from './rigRender'
 
 export interface Puppet {
@@ -8,6 +9,8 @@ export interface Puppet {
   nudge?(sx: number, sy: number): void
   /** Global spring-bone stiffness and damping in percent (100 = the model's own); only 3D models have spring bones, and a character's own values win. */
   springs?(stiffness: number, damping: number): void
+  /** Graphics settings of the 3D view. */
+  graphics?(g: Graphics): void
   /** Releases observers; the next puppet replaces the DOM. */
   destroy?(): void
 }

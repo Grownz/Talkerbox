@@ -75,17 +75,17 @@ export function centreOffset(min: { x: number; z: number }, max: { x: number; z:
 export const isBareMetal = (m: { metalness: number; roughness: number; color: { r: number; g: number; b: number }; map: unknown; metalnessMap: unknown; roughnessMap: unknown }) =>
   m.metalness === 1 && m.roughness === 1 && m.color.r === 1 && m.color.g === 1 && m.color.b === 1 && !m.map && !m.metalnessMap && !m.roughnessMap
 
-/** Side (px) of the key light's shadow map: about 2 mm per texel on a 1.6 m figure. */
+/** Side (px) of the key light's shadow map without graphics settings: about 2 mm per texel on a 1.6 m figure. */
 export const SHADOW_MAP = 1024
 
 /**
  * The orthographic shadow camera of a directional light shining from `dir` (towards the light) onto the box `min` ..
  * `max`, grown by `pad` of its size on every side (gestures, sway, swinging hair): its bounds in the light's view (as
  * three's DirectionalLightShadow camera looks from `position` at `target`, up +y), so the shadow map covers just the
- * figure whatever the window, and `normalBias` (1.5 texels of a SHADOW_MAP map) against shadow acne. Null for an empty
+ * figure whatever the window, and `normalBias` (1.5 texels of a `map` px wide map) against shadow acne. Null for an empty
  * box or no direction.
  */
-export function shadowFrustum(min: readonly number[], max: readonly number[], dir: readonly number[], pad = 0.15) {
+export function shadowFrustum(min: readonly number[], max: readonly number[], dir: readonly number[], pad = 0.15, map = SHADOW_MAP) {
   const len = Math.hypot(dir[0], dir[1], dir[2])
   const size = [0, 1, 2].map((i) => max[i] - min[i])
   if (!(len > 0) || !size.every((s) => Number.isFinite(s) && s >= 0) || !size.some((s) => s > 0)) return null
@@ -114,7 +114,7 @@ export function shadowFrustum(min: readonly number[], max: readonly number[], di
         b.near = Math.min(b.near, depth)
         b.far = Math.max(b.far, depth)
       }
-  const normalBias = (1.5 * Math.max(b.right - b.left, b.top - b.bottom)) / SHADOW_MAP
+  const normalBias = (1.5 * Math.max(b.right - b.left, b.top - b.bottom)) / map
   return { ...b, near: Math.max(0.001, b.near), position, target, normalBias }
 }
 

@@ -51,6 +51,8 @@ pub struct Settings {
     pub avatar3d_stiffness: u32,
     /// 10-200 % of a 3D model's own spring-bone drag; 100 = the model's value.
     pub avatar3d_damping: u32,
+    /// Graphics settings of the 3D characters (avatar window, docked view and model editor).
+    pub avatar_graphics: Graphics,
     /// What reads the mood of a spoken sentence; the word list also stands in whenever the other two cannot answer.
     pub avatar_emotion: EmotionDetector,
     /// Avatar window position and inner size in logical px [x, y, w, h]; owned by the backend.
@@ -94,6 +96,80 @@ impl Default for MoodIntensity {
     }
 }
 
+/// Graphics settings of the 3D view: the preset and the values its "custom" uses (src/lib/graphics3d.ts knows what the
+/// other presets set; a test keeps the choices in step).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Graphics {
+    pub preset: String,
+    pub anisotropy: u32,
+    /// Percent.
+    pub supersampling: u32,
+    pub shadow_map: u32,
+    pub tone_mapping: String,
+    /// Percent.
+    pub exposure: u32,
+    pub environment: String,
+    pub aa: String,
+    /// Percent.
+    pub sharpen: u32,
+    pub look: String,
+    /// Percent.
+    pub bloom: u32,
+}
+
+impl Default for Graphics {
+    fn default() -> Self {
+        Self {
+            preset: "off".into(),
+            anisotropy: 1,
+            supersampling: 100,
+            shadow_map: 1024,
+            tone_mapping: "none".into(),
+            exposure: 100,
+            environment: "room".into(),
+            aa: "none".into(),
+            sharpen: 0,
+            look: "none".into(),
+            bloom: 0,
+        }
+    }
+}
+
+const PRESETS: &[&str] = &["off", "low", "medium", "high", "custom"];
+const ANISOTROPY: &[u32] = &[1, 4, 8, 16];
+const SUPERSAMPLING: &[u32] = &[100, 150, 200];
+const SHADOW_MAPS: &[u32] = &[1024, 2048, 4096];
+const TONE_MAPPINGS: &[&str] = &["none", "neutral", "agx", "aces"];
+const ENVIRONMENTS: &[&str] = &["room", "studio", "sunset", "neon"];
+const ANTI_ALIASING: &[&str] = &["none", "fxaa", "smaa"];
+const LOOKS: &[&str] = &["none", "warm", "film", "pastel"];
+
+impl Graphics {
+    /// Unknown choices become their default (the first one), the sliders are clamped.
+    fn check(&mut self) {
+        for (v, all) in [
+            (&mut self.preset, PRESETS),
+            (&mut self.tone_mapping, TONE_MAPPINGS),
+            (&mut self.environment, ENVIRONMENTS),
+            (&mut self.aa, ANTI_ALIASING),
+            (&mut self.look, LOOKS),
+        ] {
+            if !all.contains(&v.as_str()) {
+                *v = all[0].into();
+            }
+        }
+        for (v, all) in [(&mut self.anisotropy, ANISOTROPY), (&mut self.supersampling, SUPERSAMPLING), (&mut self.shadow_map, SHADOW_MAPS)] {
+            if !all.contains(v) {
+                *v = all[0];
+            }
+        }
+        self.exposure = self.exposure.clamp(25, 200);
+        self.sharpen = self.sharpen.min(100);
+        self.bloom = self.bloom.min(100);
+    }
+}
+
 /// Highest value of the 3D spring sliders (`MAX_SPRING_PCT` in src/lib/view3d.ts).
 pub const MAX_SPRING_PCT: u32 = 200;
 /// Lowest damping (`MIN_DAMPING_PCT` in src/lib/view3d.ts): without drag hair and clothes would never come to rest.
@@ -110,6 +186,7 @@ fn clamp_percents(s: &mut Settings) {
         *v = (*v).min(MAX_SPRING_PCT);
     }
     s.avatar3d_damping = s.avatar3d_damping.max(MIN_DAMPING_PCT);
+    s.avatar_graphics.check();
 }
 
 /// Template ids the UI offers (`TEMPLATES` in src/lib/systemPrompts.ts; a test keeps both lists in step).
@@ -158,6 +235,7 @@ impl Default for Settings {
             avatar_moods: MoodIntensity::default(),
             avatar3d_stiffness: 100,
             avatar3d_damping: 100,
+            avatar_graphics: Graphics::default(),
             avatar_emotion: EmotionDetector::Lexicon,
             avatar_bounds: None,
             avatar_active: None,
@@ -481,6 +559,40 @@ mod tests {
         std::fs::write(&f, br#"{"avatar3dDamping":0}"#).unwrap();
         assert_eq!(load_from(&f).avatar3d_damping, MIN_DAMPING_PCT);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn graphics_default_to_off_and_are_checked() {
+        // A settings file from before the graphics settings existed.
+        assert_eq!(parse(br#"{"avatarOpacity":80}"#).unwrap().avatar_graphics, Graphics::default());
+        // Unknown choices fall back one by one, sliders are clamped, the rest stays.
+        let g = parse(br#"{"avatarGraphics":{"preset":"custom","anisotropy":7,"shadowMap":2048,"aa":"taa","look":"film","exposure":5,"bloom":900}}"#).unwrap().avatar_graphics;
+        let want = Graphics { preset: "custom".into(), shadow_map: 2048, look: "film".into(), exposure: 25, bloom: 100, ..Graphics::default() };
+        assert_eq!(g, want);
+        // Saved from the UI and read back; a wrongly typed value resets only the graphics settings.
+        let mut s = Settings::default();
+        from_ui(&mut s, Settings { avatar_graphics: want.clone(), ..Settings::default() });
+        assert_eq!(parse(&serde_json::to_vec(&s).unwrap()).unwrap().avatar_graphics, want);
+        let s = parse(br#"{"avatarOpacity":80,"avatarGraphics":{"bloom":-1}}"#).unwrap();
+        assert_eq!((s.avatar_opacity, s.avatar_graphics), (80, Graphics::default()));
+    }
+
+    #[test]
+    fn graphics_choices_match_the_ui() {
+        let ts = include_str!("../../src/lib/graphics3d.ts");
+        // `name: { key: 'Label', ... }` in CHOICES: the keys.
+        let keys = |name: &str| -> Vec<String> {
+            let line = ts.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(": { ")?.strip_suffix(" },")).unwrap();
+            line.split("', ").map(|p| p.split(':').next().unwrap().to_string()).collect()
+        };
+        for (name, all) in [("toneMapping", TONE_MAPPINGS), ("environment", ENVIRONMENTS), ("aa", ANTI_ALIASING), ("look", LOOKS)] {
+            assert_eq!(keys(name), all);
+        }
+        for (name, all) in [("anisotropy", ANISOTROPY), ("supersampling", SUPERSAMPLING), ("shadowMap", SHADOW_MAPS)] {
+            assert_eq!(keys(name), all.iter().map(u32::to_string).collect::<Vec<_>>());
+        }
+        let presets = ts.lines().find_map(|l| l.strip_prefix("export const PRESETS = [")?.strip_suffix("] as const")).unwrap();
+        assert_eq!(presets.replace('\'', "").split(", ").collect::<Vec<_>>(), PRESETS);
     }
 
     #[test]

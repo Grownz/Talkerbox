@@ -24,6 +24,7 @@
   import { testEnvelope } from './envelope'
   import { testVisemes } from './viseme'
   import { fit } from './fit'
+  import GraphicsMenu from './GraphicsMenu.svelte'
   import Icon from './Icon.svelte'
   import ImportBar from './ImportBar.svelte'
   import type { ImportStage } from './importBar'
@@ -398,20 +399,26 @@
 <div class="card">
   <div class="card-h"><h2>Avatar</h2></div>
   <div class="top">
-    <button
-      type="button"
-      class="switch"
-      role="switch"
-      aria-checked={avatarShown()}
-      aria-label="Avatar window"
-      title={avatar.docked
-        ? 'Hide the avatar docked in the sidebar'
-        : avatar.open
-          ? 'Close the avatar window'
-          : 'Open a window with a figure that moves its mouth while replies are spoken'}
-      onclick={() => toggleAvatar(settings.avatarBg).catch((e) => onError(errText(e)))}
-      ><span class="track"></span><span class="swl">Avatar window</span></button
-    >
+    <div class="window">
+      <button
+        type="button"
+        class="switch"
+        role="switch"
+        aria-checked={avatarShown()}
+        aria-label="Avatar window"
+        title={avatar.docked
+          ? 'Hide the avatar docked in the sidebar'
+          : avatar.open
+            ? 'Close the avatar window'
+            : 'Open a window with a figure that moves its mouth while replies are spoken'}
+        onclick={() => toggleAvatar(settings.avatarBg).catch((e) => onError(errText(e)))}
+        ><span class="track"></span><span class="swl">Avatar window</span></button
+      >
+      <GraphicsMenu
+        bind:value={settings.avatarGraphics}
+        note={active3d ? '' : `These settings only change 3D characters. ${characters.find((c) => c.id === settings.avatarActive)?.name ?? 'The demo figure'} is a 2D character.`}
+      />
+    </div>
     <button
       type="button"
       class="sm"
@@ -856,6 +863,12 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 8px 16px;
+  }
+  .window {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 8px 16px;
   }
   .card-h > .fit,
