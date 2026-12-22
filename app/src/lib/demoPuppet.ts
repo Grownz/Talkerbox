@@ -6,7 +6,7 @@ export interface Puppet {
   frame(pose: Pose, t: number): void
   /** Pushes the soft parts (part lengths per second, x right, y down), e.g. when the window is dragged. */
   nudge?(sx: number, sy: number): void
-  /** Global spring-bone stiffness and damping in percent (100 = the model's own); only 3D models have spring bones. */
+  /** Global spring-bone stiffness and damping in percent (100 = the model's own); only 3D models have spring bones, and a character's own values win. */
   springs?(stiffness: number, damping: number): void
   /** Releases observers; the next puppet replaces the DOM. */
   destroy?(): void

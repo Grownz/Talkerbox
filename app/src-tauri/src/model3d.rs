@@ -4,6 +4,7 @@
 //! model is decoded or run here: only the GLB header, its chunk table and the JSON chunk are read; embedded images are
 //! checked by their header bytes, and one is at most sliced out as the thumbnail.
 
+use crate::config::{MAX_SPRING_PCT, MIN_DAMPING_PCT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -252,11 +253,29 @@ pub struct Look3d {
     pub framing: String,
     pub zoom: f64,
     pub pan: f64,
+    pub pan_x: f64,
     pub collider_radius: f64,
     pub smooth: f64,
     /// Parts (meshes) switched off: node name or `#<n>`. None: the model's own default (parts hidden in Blender).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<Vec<String>>,
+    /// The character's own spring stiffness and damping. None: the global settings (`Settings::avatar3d_stiffness`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub springs: Option<Springs>,
+}
+
+/// Percent of the model's own spring-bone values, in the range of the global sliders.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Springs {
+    pub stiffness: f64,
+    pub damping: f64,
+}
+
+impl Default for Springs {
+    fn default() -> Self {
+        Self { stiffness: 100.0, damping: 100.0 }
+    }
 }
 
 impl Default for Look3d {
@@ -276,9 +295,11 @@ impl Default for Look3d {
             framing: "auto".into(),
             zoom: 100.0,
             pan: 0.0,
+            pan_x: 0.0,
             collider_radius: 100.0,
             smooth: 60.0,
             hidden: None,
+            springs: None,
         }
     }
 }
@@ -296,8 +317,13 @@ impl Look3d {
         fit(&mut self.shadow_strength, SHADOW_PCT);
         fit(&mut self.zoom, ZOOM_PCT);
         fit(&mut self.pan, PAN_PCT);
+        fit(&mut self.pan_x, PAN_PCT);
         fit(&mut self.collider_radius, COLLIDER_PCT);
         fit(&mut self.smooth, SMOOTH_DEG);
+        if let Some(s) = &mut self.springs {
+            fit(&mut s.stiffness, [0.0, f64::from(MAX_SPRING_PCT)]);
+            fit(&mut s.damping, [f64::from(MIN_DAMPING_PCT), f64::from(MAX_SPRING_PCT)]);
+        }
         if !LIGHT_PRESETS.contains(&self.light.as_str()) {
             self.light = d.light;
         }
@@ -1523,6 +1549,7 @@ pub(crate) mod tests {
             ("shadowStrength", SHADOW_PCT),
             ("zoom", ZOOM_PCT),
             ("pan", PAN_PCT),
+            ("panX", PAN_PCT),
             ("colliderRadius", COLLIDER_PCT),
             ("smooth", SMOOTH_DEG),
         ];
@@ -1610,7 +1637,7 @@ pub(crate) mod tests {
         assert_eq!((l.zoom, l.outline, l.shadow, l.collider_radius), (150.0, false, true, 100.0));
         let mut l: Look3d = serde_json::from_value(json!({
             "lightAzimuth": 999, "lightElevation": -90, "lightIntensity": 500, "ambient": -1, "shadowStrength": 101,
-            "zoom": 10, "pan": 80, "colliderRadius": 300, "smooth": 400, "light": "sunset", "framing": "wide",
+            "zoom": 10, "pan": 80, "panX": -80, "springs": { "stiffness": 900, "damping": 0 }, "colliderRadius": 300, "smooth": 400, "light": "sunset", "framing": "wide",
             "map": { "aa": "A", "happy": "", "nose": "x", "blink": "x".repeat(MAX_EXPRESSION_CHARS + 1), "sad": "bad\nname" },
             "bones": { "head": "bone_5", "leftHand": "#12", "tail": "bone_1", "neck": "", "hips": "x".repeat(MAX_EXPRESSION_CHARS + 1), "chest": "a\tb" },
             "face": { "eyeL": [0.03, 0.07, 0.09], "mouth": [0, 1e9, -1e9], "nose": [0, 0, 0] }
@@ -1618,7 +1645,12 @@ pub(crate) mod tests {
         .unwrap();
         l.clamp();
         assert_eq!((l.light_azimuth, l.light_elevation, l.light_intensity, l.ambient, l.shadow_strength), (180.0, -30.0, 200.0, 0.0, 100.0));
-        assert_eq!((l.zoom, l.pan, l.collider_radius, l.smooth), (50.0, 50.0, COLLIDER_PCT[1], SMOOTH_DEG[1]));
+        assert_eq!((l.zoom, l.pan, l.pan_x, l.collider_radius, l.smooth), (50.0, 50.0, -50.0, COLLIDER_PCT[1], SMOOTH_DEG[1]));
+        assert_eq!(l.springs, Some(Springs { stiffness: 200.0, damping: 10.0 }));
+        // Own springs: absent (follow the global sliders) is not written; a partial entry is completed.
+        assert!(!serde_json::to_string(&Look3d::default()).unwrap().contains("springs"));
+        let own: Look3d = serde_json::from_value(json!({ "springs": { "stiffness": 40 } })).unwrap();
+        assert_eq!(own.springs, Some(Springs { stiffness: 40.0, damping: 100.0 }));
         assert_eq!((l.light.as_str(), l.framing.as_str()), ("neutral", "auto"));
         let map: Vec<(&str, &str)> = l.map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(map, [("aa", "A"), ("happy", "")], "unknown targets, long names and control characters are dropped");

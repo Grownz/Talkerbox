@@ -61,6 +61,8 @@
 
   // The global spring sliders apply to the shown 3D character; a model without spring bones has nothing to move.
   const active3d = $derived(characters.find((c) => c.id === settings.avatarActive && c.engine === '3d'))
+  /** The active character's own spring values (Edit model), which win over the global sliders. */
+  const ownSprings = $derived(normLook3d(active3d?.look3d).springs)
   const noSprings = $derived(!!active3d && models[active3d.id]?.stats.springChains === 0)
 
   const facts3d = (m: ModelManifest | undefined) =>
@@ -510,14 +512,14 @@
   </fieldset>
   {#if active3d}
     <div class="row expr">
-      <label class="field" title="How firmly hair and clothes of the 3D model spring back into shape; 100 % is the model's own setting">
+      <label class="field" title="How firmly hair and clothes of 3D characters without values of their own spring back into shape; 100 % is the model's own setting">
         <span class="label">Hair and clothes: stiffness</span>
         <span class="range">
           <input type="range" min="0" max={MAX_SPRING_PCT} step="5" bind:value={settings.avatar3dStiffness} disabled={noSprings} />
           <output>{settings.avatar3dStiffness}%</output>
         </span>
       </label>
-      <label class="field" title="How soon hair and clothes of the 3D model stop swinging; 100 % is the model's own setting, 10 % (the lowest) lets them swing long">
+      <label class="field" title="How soon hair and clothes of 3D characters without values of their own stop swinging; 100 % is the model's own setting, 10 % (the lowest) lets them swing long">
         <span class="label">Hair and clothes: damping</span>
         <span class="range">
           <input type="range" min={MIN_DAMPING_PCT} max={MAX_SPRING_PCT} step="5" bind:value={settings.avatar3dDamping} disabled={noSprings} />
@@ -532,7 +534,10 @@
         onclick={() => (settings.avatar3dStiffness = settings.avatar3dDamping = 100)}>Reset</button
       >
     </div>
-    {#if noSprings}<p class="help">This model has no spring bones: its hair and clothes do not move.</p>{/if}
+    {#if noSprings}<p class="help">This model has no spring bones: its hair and clothes do not move.</p>
+    {:else if ownSprings}<p class="help">
+        {active3d.name} has its own values ({ownSprings.stiffness}% stiffness, {ownSprings.damping}% damping, set in Edit model): these sliders change the other 3D characters.
+      </p>{/if}
   {/if}
   <p class="help">
     Mood detection reads each sentence while it is being synthesised; whenever the chosen detector has no answer by
@@ -715,8 +720,8 @@
     legs gesture while it speaks. Use Test speech above to watch it. You can also drop images, .vrm, .glb, .fbx, .blend or .pmx models
     (or a .zip with a .pmx or .fbx model) or .tbavatar files on this card to add them as characters. 3D models (VRM, rigged glTF
     as .glb, or FBX, Blender and MMD, converted at import) are stored with their licence; the hair and clothes of a VRM swing with its spring bones (stiffness and damping in the Avatar card
-    above). Edit model chooses which of the model's expressions show the mouth shapes, blink and moods, and sets light,
-    outline, shadow, camera and collision size.
+    above, or per character in Edit model). Edit model chooses which of the model's expressions show the mouth shapes, blink and moods, and sets light,
+    outline, shadow, camera, hair and clothes.
   </p>
 </div>
 

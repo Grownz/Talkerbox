@@ -1,5 +1,5 @@
 // Maps the animation Pose (poseGen.ts) onto a 3D (VRM) figure: expression weights for the mouth, moods and blink, and
-// bone angles for the head, arms and elbows. Pure and without three.js, so it is unit-tested in node
+// angles for the head, arms, elbows and the weight shift of the hips. Pure and without three.js, so it is unit-tested in node
 // (tests/pose3d.test.ts); vrmPuppet.ts only writes the result to the model.
 // The Pose is already smoothed by PoseGen and carries the user's expression strength, so nothing here eases or scales
 // it again. Its mouth already includes the viseme hiss (`fric`) and lip closure (`close`): they narrow and shut it.
@@ -44,6 +44,8 @@ export const ARM_FWD_MAX = 25
  * shorter, so the 2D angle is doubled, up to ELBOW_MAX. */
 export const ELBOW_GAIN = 2
 export const ELBOW_MAX = 70
+/** Share of the body's sway that also moves the hips over the feet; the rest is the spine's lean alone. */
+export const SWAY_HIPS = 0.5
 
 export interface Pose3d {
   aa: number
@@ -74,6 +76,9 @@ export interface Pose3d {
   armFwdR: number
   elbowL: number
   elbowR: number
+  /** Radians: how far the straight legs lean about the feet (+ hips to the figure's left), and the roll of the hips (+ left side up). */
+  lean: number
+  hipRoll: number
 }
 
 const clamp = (v: number, lo: number, hi: number) => (v > hi ? hi : v < lo ? lo : v || 0)
@@ -82,7 +87,7 @@ const RAD = Math.PI / 180
 export const blankPose3d = (): Pose3d => ({
   aa: 0, ih: 0, ee: 0, oh: 0, ou: 0, blink: 0, happy: 0, sad: 0, angry: 0, surprised: 0,
   happy__mouth: 0, sad__mouth: 0, angry__mouth: 0, surprised__mouth: 0,
-  headRoll: 0, headYaw: 0, headPitch: 0, lookUp: 0, armInL: 0, armInR: 0, armFwdL: 0, armFwdR: 0, elbowL: 0, elbowR: 0,
+  headRoll: 0, headYaw: 0, headPitch: 0, lookUp: 0, armInL: 0, armInR: 0, armFwdL: 0, armFwdR: 0, elbowL: 0, elbowR: 0, lean: 0, hipRoll: 0,
 })
 
 /**
@@ -196,6 +201,10 @@ export function pose3d(pose: Pose, out: Pose3d = blankPose3d(), speech = 0): Pos
   out.armFwdR = armFwd(-pose.armR)
   out.elbowL = clamp(pose.elbowL * ELBOW_GAIN, 0, ELBOW_MAX) * RAD
   out.elbowR = clamp(-pose.elbowR * ELBOW_GAIN, 0, ELBOW_MAX) * RAD
+  // The feet stand still (legIk.ts), so legs turned about the hips in the picture lean the other way about the feet, and
+  // the unweighted knee's bend (kneeL > 0 while they lean left, kneeR < 0 while right) lets that side of the hips sink.
+  out.lean = ((pose.legL + pose.legR) / 2 - pose.sway * SWAY_HIPS) * RAD
+  out.hipRoll = (pose.kneeL + pose.kneeR) * RAD
   return out
 }
 

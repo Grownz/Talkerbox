@@ -238,6 +238,17 @@ test('a window-drag push swings chains with a center node like world-space chain
   assert.equal(swing(true, false).most, 0, 'without holding, a center chain moves along and does not swing')
   const held = swing(true, true)
   assert.ok(Math.abs(held.most - world.most) < 1e-6, `held center chain ${held.most} vs world ${world.most}`)
+  // Planted feet stop the body: a push it does not follow swings world-space chains just the same.
+  const { root, bone, m } = chain(false)
+  const b = new BodyShift()
+  let most = 0
+  for (let f = 0; f < 120; f++) {
+    if (f === 10) b.push(4, 0)
+    holdCenterChains(m.joints, ...b.step(1 / 60), true)
+    m.update(1 / 60)
+    most = Math.max(most, (2 * Math.acos(Math.min(1, Math.abs(bone.quaternion.w))) * 180) / Math.PI)
+  }
+  assert.ok(Math.abs(most - world.most) < 1e-6 && root.position.x === 0, `stopped ${most} vs world ${world.most}`)
   assert.ok(held.rest < 0.01 && world.rest < 0.01, 'both settle back')
 })
 

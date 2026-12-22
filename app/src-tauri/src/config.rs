@@ -95,9 +95,9 @@ impl Default for MoodIntensity {
 }
 
 /// Highest value of the 3D spring sliders (`MAX_SPRING_PCT` in src/lib/view3d.ts).
-const MAX_SPRING_PCT: u32 = 200;
+pub const MAX_SPRING_PCT: u32 = 200;
 /// Lowest damping (`MIN_DAMPING_PCT` in src/lib/view3d.ts): without drag hair and clothes would never come to rest.
-const MIN_DAMPING_PCT: u32 = 10;
+pub const MIN_DAMPING_PCT: u32 = 10;
 
 /// Caps the percent fields at 100, the spring sliders at `MAX_SPRING_PCT` and raises the damping to at least
 /// `MIN_DAMPING_PCT` (a hand-edited file, an older settings file or a UI bug must not over-drive the face or the physics).

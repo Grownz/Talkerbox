@@ -99,6 +99,16 @@ test('arms: outward as given up to a limit, inward turns into a forward swing', 
   near(pose3d({ ...REST, elbowL: 500 }).elbowL, ELBOW_MAX * RAD)
 })
 
+test('the weight shifts to one side and the other side of the hips sinks; the sway leans the hips with the spine', () => {
+  const left = pose3d({ ...REST, legL: 3, legR: 3, kneeL: 4 })
+  near(left.lean, 3 * RAD)
+  near(left.hipRoll, 4 * RAD)
+  const right = pose3d({ ...REST, legL: -3, legR: -3, kneeR: -4 })
+  near(right.lean, -left.lean)
+  near(right.hipRoll, -left.hipRoll)
+  assert.ok(pose3d({ ...REST, sway: 2 }).lean < 0)
+})
+
 test('pose3d fills and returns the given object', () => {
   const out = blankPose3d()
   assert.equal(pose3d({ ...REST, mouth: 1 }, out), out)

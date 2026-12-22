@@ -31,7 +31,7 @@ import {
   shownParts,
 } from '../src/lib/look3d.ts'
 import { missingExpressionPresets } from '../src/lib/pose3d.ts'
-import { FOV, frameCamera } from '../src/lib/view3d.ts'
+import { FOV, MAX_SPRING_PCT, MIN_DAMPING_PCT, frameCamera } from '../src/lib/view3d.ts'
 import { measureParts, meshParts, showParts, splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`)
@@ -77,6 +77,8 @@ test('stored looks are completed and clamped like in model3d.rs', () => {
   const l = normLook3d({
     zoom: 999,
     pan: -80,
+    panX: 70,
+    springs: { stiffness: 900, damping: 0 },
     colliderRadius: 300,
     lightAzimuth: NaN,
     ambient: -5,
@@ -91,6 +93,9 @@ test('stored looks are completed and clamped like in model3d.rs', () => {
   assert.deepEqual(l.map, { aa: 'A', happy: '' })
   assert.deepEqual(l.bones, { head: 'bone_5', leftHand: '#12' }, 'unknown bones, empty, long or non-text joints are dropped')
   assert.deepEqual(normLook3d({ bones: 'x' as never }).bones, {})
+  assert.deepEqual([l.panX, l.springs], [LIMITS.panX[1], { stiffness: MAX_SPRING_PCT, damping: MIN_DAMPING_PCT }])
+  assert.ok(!('springs' in normLook3d({ springs: 'x' as never })), 'absent: the global sliders apply')
+  assert.deepEqual(normLook3d({ springs: { stiffness: 40, damping: NaN } }).springs, { stiffness: 40, damping: 100 })
   // A saved look comes back unchanged (serialisation round trip).
   assert.deepEqual(normLook3d(JSON.parse(JSON.stringify(l))), l)
 })
@@ -121,11 +126,11 @@ test('camera: framing mode, zoom and pan are clamped and keep the auto framing a
   assert.equal(framingFull('full', 600, 300), true)
   assert.equal(framingFull('bust', 300, 600), false)
   const c = { y: 0.8, dist: 4 }
-  assert.deepEqual(adjustCamera(c, 100, 0), c)
+  assert.deepEqual(adjustCamera(c, 100, 0), { x: 0, ...c })
   near(adjustCamera(c, 200, 0).dist, 2)
   assert.deepEqual(adjustCamera(c, 999, 0), adjustCamera(c, LIMITS.zoom[1], 0))
   assert.deepEqual(adjustCamera(c, 1, 0), adjustCamera(c, LIMITS.zoom[0], 0))
-  assert.deepEqual(adjustCamera(c, NaN, NaN), c)
+  assert.deepEqual(adjustCamera(c, NaN, NaN), { x: 0, ...c })
   // Pan 50 % moves the view up by half of its height at that distance.
   const up = adjustCamera(c, 100, 50)
   near(up.y - c.y, 0.5 * 2 * 4 * Math.tan(((FOV / 2) * Math.PI) / 180))
@@ -227,6 +232,17 @@ test('preview image: head and shoulders from the top of the figure, the characte
   assert.deepEqual(fitSide(512, 512, THUMB_SIZE), [256, 256])
   assert.deepEqual(fitSide(100, 50, THUMB_SIZE), [100, 50])
   assert.deepEqual(fitSide(0, 0, THUMB_SIZE), [1, 1])
+})
+
+test('the camera moves sideways and up by shares of the view height at the current zoom, within the limits', () => {
+  const tan = Math.tan(((FOV / 2) * Math.PI) / 180)
+  assert.equal(adjustCamera({ y: 1, dist: 4 }, 100, 0).x, 0)
+  const c = adjustCamera({ y: 1, dist: 4 }, 200, 10, -25)
+  near(c.dist, 2)
+  near(c.x, -0.25 * 2 * 2 * tan)
+  near(c.y, 1 + 0.1 * 2 * 2 * tan)
+  near(adjustCamera({ y: 1, dist: 4 }, 100, 0, 999).x, 0.5 * 2 * 4 * tan)
+  near(adjustCamera({ y: 1, dist: 4 }, 100, 0, NaN).x, 0)
 })
 
 test('one slider darkens the floor shadow and the self-shadow alike; off or 0 means no shadow (and no shadow map)', () => {

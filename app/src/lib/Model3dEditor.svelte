@@ -1,6 +1,6 @@
 <script lang="ts">
   // "Edit model" for a 3D character: which parts (meshes) are shown, which model expression drives each mouth shape, blink and mood, which joint is
-  // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
+  // which bone (plain glTF models), face landmarks for models without expressions (face3d.ts), light, outline, shadow, camera, spring values and the spring-bone collider size, with a live preview of the real 3D view (vrmPuppet.ts, loaded
   // lazily like in the avatar window) driven by the same PoseGen path. Saved as `look3d` in rig.json (look3d.ts).
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
@@ -36,7 +36,7 @@
   import { missingExpressionPresets } from './pose3d'
   import { PoseGen } from './poseGen'
   import type { Rig } from './rig'
-  import { notice3d } from './view3d'
+  import { MAX_SPRING_PCT, MIN_DAMPING_PCT, notice3d } from './view3d'
   import { testVisemes } from './viseme'
   import type { BoneTarget } from './look3d'
   import type { VrmPuppet } from './vrmPuppet'
@@ -160,15 +160,25 @@
     placing = FACE_REQUIRED.includes(role) ? (FACE_REQUIRED.find((r) => !draft.face[r]) ?? null) : null
   }
   let pickRaf = 0
+  /** Moving the camera with the mouse: where the pointer and the view were when the button went down. */
+  let grab = $state.raw<{ x: number; y: number; pan: number; panX: number } | null>(null)
   function stageDown(e: PointerEvent) {
-    if (!puppet || e.button !== 0) return
-    const role = placing ?? (showDots ? puppet.markerAt(e.clientX, e.clientY) : null)
-    if (!role) return
+    if (!puppet || (e.button !== 0 && e.button !== 2)) return
+    // The left button sets and drags face parts first; the right one always moves the view.
+    const role = e.button === 0 ? (placing ?? (showDots ? puppet.markerAt(e.clientX, e.clientY) : null)) : null
     e.preventDefault()
-    drag = { role, p: puppet.pick(e.clientX, e.clientY) ?? draft.face[role] ?? null }
+    if (role) drag = { role, p: puppet.pick(e.clientX, e.clientY) ?? draft.face[role] ?? null }
+    else grab = { x: e.clientX, y: e.clientY, pan: draft.pan, panX: draft.panX }
     host.setPointerCapture(e.pointerId)
   }
   function stageMove(e: PointerEvent) {
+    if (grab) {
+      // The figure follows the pointer: percent of the view height, as the sliders.
+      const to = (k: 'pan' | 'panX', v: number) => (draft[k] = Math.min(LIMITS[k][1], Math.max(LIMITS[k][0], Math.round(v * 10) / 10)))
+      to('pan', grab.pan + ((e.clientY - grab.y) / host.clientHeight) * 100)
+      to('panX', grab.panX - ((e.clientX - grab.x) / host.clientHeight) * 100)
+      return
+    }
     if (!drag || pickRaf) return
     const [x, y] = [e.clientX, e.clientY]
     // One ray per frame: a ray over a large skinned mesh is not free.
@@ -179,6 +189,7 @@
     })
   }
   function stageUp() {
+    grab = null
     if (!drag) return
     const { role, p } = drag
     drag = null
@@ -224,6 +235,11 @@
     puppet?.setLook({ ...look, smooth })
   })
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
+  /** Own spring values start from the global ones, so nothing jumps; without them the global sliders apply. */
+  function setOwnSprings(own: boolean) {
+    if (own) draft.springs = { stiffness: settings.avatar3dStiffness, damping: settings.avatar3dDamping }
+    else delete draft.springs
+  }
 
   // The preview: loaded at the start and again when the bone choices or the complete face landmarks change (the
   // humanoid and the generated expressions are built at load).
@@ -268,7 +284,7 @@
 
   function resetCamera() {
     const d = defaultLook3d()
-    Object.assign(draft, { framing: d.framing, zoom: d.zoom, pan: d.pan })
+    Object.assign(draft, { framing: d.framing, zoom: d.zoom, pan: d.pan, panX: d.panX })
   }
   function resetAll() {
     draft = defaultLook3d()
@@ -420,7 +436,7 @@
     <span class="label">{label}</span>
     <span class="range">
       <input type="range" min={LIMITS[k][0]} max={LIMITS[k][1]} {step} bind:value={draft[k]} disabled={!loaded} />
-      <output>{draft[k]}{unit}</output>
+      <output>{Math.round(draft[k])}{unit}</output>
     </span>
   </label>
 {/snippet}
@@ -440,15 +456,18 @@
 
     <div class="body">
       <div class="preview">
-        <!-- svelte-ignore a11y_no_static_element_interactions (placing face parts needs a pointer on the model; the parts list has the buttons) -->
+        <!-- svelte-ignore a11y_no_static_element_interactions (placing face parts needs a pointer on the model, the parts list has the buttons; the camera also has sliders) -->
         <div
           class="stage"
           class:placing
+          class:grab={!!grab}
           bind:this={host}
+          title={placing || drag ? undefined : 'Drag to move the view (with the right button also over a marker); the wheel zooms'}
           onpointerdown={stageDown}
           onpointermove={stageMove}
           onpointerup={stageUp}
-          onpointercancel={() => (drag = null)}
+          onpointercancel={() => (drag = grab = null)}
+          oncontextmenu={(e) => e.preventDefault()}
         ></div>
         {#if !loaded}<div class="stage-msg">{failed ? status : 'Loading model…'}</div>{/if}
         <div class="pv-bar">
@@ -669,8 +688,13 @@
             </span>
           </label>
           {@render slider('zoom', 'Zoom', '%', 'How close the camera is (also the mouse wheel over the preview). In the avatar window and the dock only Head and chest uses it; the whole figure always fills the view', 5)}
-          {@render slider('pan', 'Height', '%', 'Moves the view up (positive) or down, as a share of its height')}
-          <button type="button" class="sm" disabled={!loaded} title="Framing, zoom and height back to the automatic framing" onclick={resetCamera}><Icon name="refresh" />Reset camera</button>
+          {@render slider('pan', 'Height', '%', 'Moves the view up (positive) or down, as a share of its height (also by dragging the preview). Used like the zoom')}
+          {@render slider('panX', 'Sideways', '%', 'Moves the view to the right (positive) or left, as a share of its height (also by dragging the preview). Used like the zoom')}
+          <p class="help">
+            Drag the preview to move the view; the wheel zooms. Use the right button to drag over a face marker or while one
+            is being placed. The avatar window and the dock use this for head and chest only; the whole figure always fills the view.
+          </p>
+          <button type="button" class="sm" disabled={!loaded} title="Framing, zoom and position back to the automatic framing" onclick={resetCamera}><Icon name="refresh" />Reset camera</button>
         </section>
 
         <section aria-labelledby="m3-phys">
@@ -679,8 +703,26 @@
             {@render slider('colliderRadius', 'Collision size', '%', "Size of the model's collision shapes that keep hair and clothes out of the body; 100 % is the model's own size", 5)}
             <p class="help">
               Use sparingly: larger values lift hair and clothes off the body, which helps where they cut into it but looks
-              puffed up quickly. Stiffness and damping apply to all 3D characters and are set in the Avatar card.
+              puffed up quickly.
             </p>
+            <div class="checks">
+              <label title="Off: this character has its own stiffness and damping"
+                ><input type="checkbox" checked={!draft.springs} disabled={!loaded} onchange={(e) => setOwnSprings(!e.currentTarget.checked)} />Use the global stiffness and damping</label
+              >
+            </div>
+            {#if draft.springs}
+              <label class="field" title="How firmly this character's hair and clothes spring back into shape; 100 % is the model's own setting">
+                <span class="label">Stiffness</span>
+                <span class="range"><input type="range" min="0" max={MAX_SPRING_PCT} step="5" bind:value={draft.springs.stiffness} disabled={!loaded} /><output>{draft.springs.stiffness}%</output></span>
+              </label>
+              <label class="field" title="How soon this character's hair and clothes stop swinging; 100 % is the model's own setting, 10 % (the lowest) lets them swing long">
+                <span class="label">Damping</span>
+                <span class="range"><input type="range" min={MIN_DAMPING_PCT} max={MAX_SPRING_PCT} step="5" bind:value={draft.springs.damping} disabled={!loaded} /><output>{draft.springs.damping}%</output></span>
+              </label>
+              <p class="help">The sliders in the Avatar card do not change this character.</p>
+            {:else}
+              <p class="help">Now {settings.avatar3dStiffness}% stiffness and {settings.avatar3dDamping}% damping, set in the Avatar card for all 3D characters without values of their own.</p>
+            {/if}
           {:else}
             <p class="help">This model has no spring bones: its hair and clothes do not move.</p>
           {/if}
@@ -749,8 +791,14 @@
   .pv-bar > .field {
     flex: 1 1 140px;
   }
+  .stage {
+    cursor: grab;
+  }
   .stage.placing {
     cursor: crosshair;
+  }
+  .stage.grab {
+    cursor: grabbing;
   }
   .parts {
     position: relative;

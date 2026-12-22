@@ -1924,6 +1924,7 @@ mod tests {
         let mut look = Look3d { zoom: 999.0, collider_radius: 120.0, outline: false, ..Look3d::default() };
         look.map.insert("aa".into(), "A".into());
         look.bones.insert("head".into(), "bone_5".into());
+        look.springs = Some(crate::model3d::Springs { stiffness: 40.0, damping: 150.0 });
         let saved = save(&avatars, Rig { look3d: Some(look.clone()), ..rig.clone() }).unwrap();
         let want = Look3d { zoom: crate::model3d::ZOOM_PCT[1], ..look.clone() };
         assert_eq!(saved.look3d.as_ref(), Some(&want));

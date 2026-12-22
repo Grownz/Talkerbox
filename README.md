@@ -74,13 +74,16 @@ spoken replies:
   sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, a soft shadow, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
-  and looks up while thinking, and gestures with its arms. A model without one of these expressions simply does not
-  show it; the legs stay still. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
-  page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later. A model
+  and looks up while thinking, gestures with its arms, and shifts its weight with soft knees while its feet stay in place (models without
+  complete leg bones move as a whole). A model without one of these expressions simply does not
+  show it. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
+  page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later;
+  "Edit model" can give a character its own values instead. A model
   without spring bones stays stiff. "Edit model" on a 3D character opens an editor with a live preview: choose which
   of the model's expressions show each mouth shape, the blink and each mood (detected automatically for VRM 0.x and
   1.0 names, common viseme names and VRoid morph names; parts without an expression are flagged), set the light (presets, direction,
-  strength), outline, shadow, camera framing, zoom and height, and the collision size that keeps hair and clothes out
+  strength), outline, shadow, camera framing, zoom and position (also with the mouse: drag the preview, turn
+  the wheel), and the collision size that keeps hair and clothes out
   of the body. "Parts / outfit" shows and hides the meshes of a model that has several, for example alternative
   clothes; only whole meshes can be switched, so clothes that are one mesh with the body stay. The settings are saved with the character and exported with it.
   A `.glb` model needs a skeleton (a skinned mesh); unrigged models are refused. Its bones are recognised by their

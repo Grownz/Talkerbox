@@ -5,7 +5,7 @@
 // are the same as in `Look3d` in src-tauri/src/model3d.rs, which clamps what is stored.
 import type { HumanBone } from './humanoidMap.ts'
 import { NEEDED_PRESETS } from './pose3d.ts'
-import { FOV, frameCamera, fullBody } from './view3d.ts'
+import { FOV, MAX_SPRING_PCT, MIN_DAMPING_PCT, frameCamera, fullBody } from './view3d.ts'
 
 /** Animation targets a model expression can be chosen for (pose3d.ts); lookUp only matters without lookAt bones. */
 export type Target = (typeof NEEDED_PRESETS)[number]
@@ -60,6 +60,8 @@ export interface Look3d {
   zoom: number
   /** Camera height, percent of the framed view height (+ up). */
   pan: number
+  /** Camera sideways, percent of the framed view height (+ to the right, as seen). */
+  panX: number
   /** Percent of the model's own spring-bone collider radii; larger lifts hair and clothes off the body. */
   colliderRadius: number
   /**
@@ -72,6 +74,12 @@ export interface Look3d {
    * empty or not unique (vrmPuppet.ts). Absent: the model's own default (parts that were hidden in Blender).
    */
   hidden?: string[]
+  /** This character's own spring stiffness and damping (percent of the model's); absent: the global sliders (Settings.avatar3dStiffness). */
+  springs?: Springs
+}
+export interface Springs {
+  stiffness: number
+  damping: number
 }
 
 /** [min, max] of each number; the defaults match the fixed look before the editor (key light at about 27/34 degrees). */
@@ -83,6 +91,7 @@ export const LIMITS = {
   shadowStrength: [0, 100],
   zoom: [50, 200],
   pan: [-50, 50],
+  panX: [-50, 50],
   colliderRadius: [100, 125],
   smooth: [0, 90],
 } as const satisfies Partial<Record<keyof Look3d, readonly [number, number]>>
@@ -109,6 +118,7 @@ export const defaultLook3d = (): Look3d => ({
   framing: 'auto',
   zoom: 100,
   pan: 0,
+  panX: 0,
   colliderRadius: 100,
   smooth: 60,
 })
@@ -138,6 +148,10 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
   for (const b of BONE_TARGETS) if (validName(bones[b]) && bones[b] !== '') out.bones[b] = bones[b]
   out.face = normFace(raw.face)
   if (Array.isArray(raw.hidden)) out.hidden = [...new Set(raw.hidden.filter((v) => validName(v, MAX_PART_CHARS) && v !== ''))].slice(0, MAX_HIDDEN_PARTS)
+  if (raw.springs && typeof raw.springs === 'object') {
+    const pct = (v: unknown, lo: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_SPRING_PCT, Math.max(lo, v)) : 100)
+    out.springs = { stiffness: pct(raw.springs.stiffness, 0), damping: pct(raw.springs.damping, MIN_DAMPING_PCT) }
+  }
   return out
 }
 
@@ -293,7 +307,7 @@ export function thumbLook(look: Look3d, minY: number, maxY: number, headY: numbe
   const y = maxY - 0.46 * h
   const zoom = Math.min(LIMITS.zoom[1], Math.max(LIMITS.zoom[0], (100 * view) / h))
   const pan = Math.min(LIMITS.pan[1], Math.max(LIMITS.pan[0], ((y - bust.y) / ((view * 100) / zoom)) * 100))
-  return { ...look, framing: 'bust', zoom: Number.isFinite(zoom) ? zoom : 100, pan: Number.isFinite(pan) ? pan : 0 }
+  return { ...look, framing: 'bust', zoom: Number.isFinite(zoom) ? zoom : 100, pan: Number.isFinite(pan) ? pan : 0, panX: 0 }
 }
 
 /** Pixel size of a `w` x `h` picture scaled down (never up) to at most `side` px per side. */
@@ -302,12 +316,13 @@ export function fitSide(w: number, h: number, side: number): [number, number] {
   return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))]
 }
 
-/** The framed camera (view3d.frameCamera) moved by zoom (closer) and pan (up, a share of the view height there). */
-export function adjustCamera(c: { y: number; dist: number }, zoom: number, pan: number) {
+/** The framed camera (view3d.frameCamera) moved by zoom (closer), pan (up) and panX (right), shares of the view height there. */
+export function adjustCamera(c: { y: number; dist: number }, zoom: number, pan: number, panX = 0) {
   const z = Math.min(LIMITS.zoom[1], Math.max(LIMITS.zoom[0], Number.isFinite(zoom) ? zoom : 100))
-  const p = Math.min(LIMITS.pan[1], Math.max(LIMITS.pan[0], Number.isFinite(pan) ? pan : 0))
+  const by = (k: 'pan' | 'panX', v: number) => Math.min(LIMITS[k][1], Math.max(LIMITS[k][0], Number.isFinite(v) ? v : 0)) / 100
   const dist = (c.dist * 100) / z
-  return { y: c.y + (p / 100) * 2 * dist * Math.tan((FOV / 2) * RAD), dist }
+  const view = 2 * dist * Math.tan((FOV / 2) * RAD)
+  return { x: by('panX', panX) * view, y: c.y + by('pan', pan) * view, dist }
 }
 
 /** A collider radius at `pct` of the model's own `radius` (captured at load, so values never compound), 100-125 %. */

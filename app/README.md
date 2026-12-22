@@ -529,19 +529,31 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   camera) by 15 degrees, which turns the eyes with bones or the model's `lookUp` expression (without `lookAt`, the
   expression chosen for `lookUp` directly). `armL`/`armR` (degrees) raise the upper arms outward up to 50 degrees; inward past 4
   degrees they swing forward instead (up to 25), so they do not cut into the torso; `elbowL`/`elbowR` bend the lower
-  arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the root (share of the figure's
-  height). `legL`/`legR` and the knees are not used (no foot IK). Expression presets a model lacks are skipped;
+  arms forward (2D angle x 2, at most 70). `sway` turns the spine, `lift` moves the body (share of the figure's
+  height). The feet stay planted (`src/lib/legIk.ts`, tested): `legL`/`legR` and half of `sway` move the hips sideways
+  (`Pose3d.lean`), the knees roll them (`hipRoll`, taken back by the spine), `lift` and the window-drag shift move them
+  up and down, and a two-bone IK per leg on the normalized bones puts each foot back at its rest position and rotation,
+  the knee bending forward (or in its own plane if it is bent at rest). It is worked out from the rest pose every
+  frame, so nothing drifts. The hips go at most 20 % of the leg length and only as high as both legs reach at 99.7 % of
+  their length, eased over the last 1 %, so a straight knee never snaps; figures with straight legs stand about
+  0.5 % of the leg length lower than their rest pose. `vrmPuppet.legRig` decides at load whether the feet can be planted: complete leg
+  bones in one hierarchy (hips above legs and head), a standing figure (`canStand`), and skin that hangs on the
+  leg bones (at least 30 % of the weight around each knee and ankle); twist bones between or below the leg bones (Daz, Character Creator,
+  Unreal) move along. MMD models with the leg skin on "D" bones (`左足D` …) have these joined to the leg bones
+  (`followLegs`: any joint outside the leg standing exactly at a leg bone), as the inherited rotation of PMX is not
+  imported. Otherwise the figure moves as a whole, as before. Expression presets a model lacks are skipped;
   the model editor flags them (`missingExpressionPresets`). Breathing comes from the time. `nudge` (window drag, see
-  `moveImpulse.ts`) shifts the model root by 1.5 cm per unit of push, up to 10 cm, easing back with a 0.12 s time
+  `moveImpulse.ts`) shifts the hips (without planted feet: the model root) by 1.5 cm per unit of push, up to 10 cm, easing back with a 0.12 s time
   constant and snapping to exactly 0 below 0.01 mm (`BodyShift` in `view3d.ts`), so spring bones lag. Chains with a
   `center` node keep their Verlet tails relative to it and would move along without swinging; `holdCenterChains` moves
   their tails (the private `_currentTail`/`_prevTail` of three-vrm 3.6.1) back by each frame's shift, so they swing
-  exactly like world-space chains. Spring bones run in steps of at most 1/60 s (`springSteps`, at most 4 a frame;
+  exactly like world-space chains. What the planted feet stop of a push is applied to the tails of every chain, so the
+  springs react to a window drag as if the body had followed it. Spring bones run in steps of at most 1/60 s (`springSteps`, at most 4 a frame;
   three-vrm's inertia is per step, so docked at 15-30 fps they would swing longer). Settings `avatar3dStiffness` and
   `avatar3dDamping` (stiffness 0-200 %, damping 10-200 % so the swinging always comes to rest; default 100; clamped in
   `config.rs`, older files with a lower damping are raised on load) scale every joint's `stiffness` and `dragForce` from
   the values captured at load (`scaleSpring`: never compounding, drag kept within 0..1), live through
-  `avatar://options` and `Puppet.springs`. The import counts `stats.springChains` (VRM 1.0 `springs`, VRM 0.x bone
+  `avatar://options` and `Puppet.springs`; a character's own `look3d.springs` replaces both. The import counts `stats.springChains` (VRM 1.0 `springs`, VRM 0.x bone
   group roots; absent for characters imported earlier); with 0 the Avatar page shows "This model has no spring
   bones" and disables the sliders; a model without spring bones stays stiff. Whether hair passes through clothes
   depends on the model's colliders: the sample's front strand rests on its chest collider but the shirt mesh sticks out
@@ -557,7 +569,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `src/lib/look3d.ts`; the 2D mask, parts and fill editors are not offered for 3D characters): a live preview of the
   real 3D view (`VrmPuppet`, loaded lazily like in the avatar window) fed by its own `EnvelopeQueue` + `PoseGen`
   (Talk repeats the silent test sentence of "Test speech"; a Blink slider and one slider per mood, 0..100 % like the
-  parts editor's preview, set the Pose directly; the global stiffness/damping apply), and the settings stored as `look3d` in `rig.json`
+  parts editor's preview, set the Pose directly; the global stiffness/damping apply unless the character has its own), and the settings stored as `look3d` in `rig.json`
   (3D characters only; absent = defaults, so older characters are unchanged; 2D rigs drop it on save):
   `map` (target `aa`/`ih`/`ee`/`oh`/`ou`/`blink`/`happy`/`sad`/`angry`/`surprised`/`lookUp` -> expression name, `""` =
   none, missing = auto; `lookUp` is only listed for models without `lookAt`), `bones` (plain glTF, MMD and FBX models:
@@ -572,8 +584,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
   `ambient` (0..200 %, default 100), `outline` and `shadow` (default on; the shadow under the feet and the self-shadow), `shadowStrength` (0..100 %, default 100; both shadows),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
-  the view height, default 0; outside the editor only the head and chest framing uses zoom and pan, the whole figure always
-  fills the view as far as it fits), `colliderRadius` (100..125 %, default 100) and `smooth` (0..90 degrees, default 60;
+  the view height, default 0, + up) and `panX` (the same sideways, + right; also in percent of the height; outside the
+  editor only the head and chest framing uses zoom, pan and panX, the whole figure always fills the view as far as it fits),
+  `springs` (`stiffness` 0..200 % and `damping` 10..200 %, the limits of the global sliders; absent = follow them;
+  "Use the global stiffness and damping" in Edit model), `colliderRadius` (100..125 %, default 100) and `smooth` (0..90 degrees, default 60;
   plain glTF, FBX and MMD models only: `smoothNormals.creasedNormals` gives every vertex the area-weighted normal of
   all triangles at its position, so UV seams and the per-polygon vertices of FBX files no longer shade each triangle
   on its own, except across edges sharper than the angle, which stay hard; 0 = the model's own normals, which are
@@ -597,7 +611,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the avatar window and the docked view read the character again (`avatar.rev`): new bones or face landmarks
   (`look3d.buildKey`) reload the model, anything else is applied to the shown one (`setLook`). A change made while a save
   is running is kept and stays unsaved (`look3d.afterSave`). Reset camera, Reset to defaults (saved
-  with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms.
+  with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms and dragging it moves the view
+  (left button, except on a face marker or while Place is armed; the right button always).
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
   a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or

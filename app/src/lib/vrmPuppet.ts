@@ -3,7 +3,7 @@
 // bone names and an expression per morph target, so the animation below drives both alike. PuppetView and the model editor import this module dynamically, so both libraries are a separate chunk
 // that is loaded only when a 3D character is shown. MToon materials with their outlines, three lights, a soft blob
 // shadow under the feet, spring bones (hair, clothes) and procedural animation from the Pose (pose3d.ts): lip-sync,
-// moods, blinking, thinking, arm gestures, sway and the bob, plus breathing and eyes on the camera. The character's
+// moods, blinking, thinking, arm gestures, sway and the bob with the feet planted (legIk.ts), plus breathing and eyes on the camera. The character's
 // look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`; its
 // face landmarks become generated expressions at load (addFaceMorphs, face3d.ts).
 import * as THREE from 'three'
@@ -47,11 +47,13 @@ import {
   type FaceRole,
   type Look3d,
   type Part,
+  type Springs,
   type Target,
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
 
 /** Elbows slightly bent, radians. */
@@ -72,13 +74,15 @@ const toCenter = new THREE.Vector3()
 /**
  * The body moved by (dx, dy, 0) world metres. Chains without a `center` simulate in world space, so their tails stay
  * behind and swing. Chains with one keep their tails relative to it and would move along without swinging: their
- * tails are moved back by the same distance (in center space), so they swing exactly like the others.
+ * tails are moved back by the same distance (in center space), so they swing exactly like the others. `world`: the
+ * chains without a center too, for a push the body did not follow (planted feet).
  */
-export function holdCenterChains(joints: Iterable<VRMSpringBoneJoint>, dx: number, dy: number) {
+export function holdCenterChains(joints: Iterable<VRMSpringBoneJoint>, dx: number, dy: number, world = false) {
   if (!dx && !dy) return
   for (const j of joints) {
-    if (!j.center) continue
-    toCenter.set(-dx, -dy, 0).applyMatrix3(linear.setFromMatrix4(j.center.matrixWorld).invert())
+    if (!j.center && !world) continue
+    toCenter.set(-dx, -dy, 0)
+    if (j.center) toCenter.applyMatrix3(linear.setFromMatrix4(j.center.matrixWorld).invert())
     const t = j as unknown as Tails
     t._currentTail.add(toCenter)
     t._prevTail.add(toCenter)
@@ -108,6 +112,8 @@ export interface Vrm3d {
   xz: number
   /** Left and right upper arm turn from the rest pose to hang (ARM_DOWN for VRM's T-pose; measured for plain glTF). */
   armDown: [number, number]
+  /** The legs that keep the feet planted; null: incomplete legs, or a mesh that does not follow them (legRig). */
+  legs: LegRig | null
   /** Plain glTF: essential humanoid bones not found (they do not move); empty for VRM. */
   missingBones: HumanBone[]
   /** Plain glTF: the joints and how the bones were found (for the editor's Bones section); null for VRM. */
@@ -122,6 +128,112 @@ export interface Vrm3d {
   shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
   /** MToon outline materials (three-vrm draws the outline as a second material of each mesh). */
   outlines: THREE.Material[]
+}
+
+/** The normalized bones moved to keep the feet planted, in the space of their rig. */
+export interface LegRig {
+  hips: THREE.Object3D
+  /** Rest position of the hips. */
+  rest: THREE.Vector3
+  legs: (Leg & Record<'upper' | 'lower' | 'foot', THREE.Object3D>)[]
+  /** Spring joints simulated relative to a node that moves with the hips, and all others. */
+  carried: VRMSpringBoneJoint[]
+  others: VRMSpringBoneJoint[]
+}
+
+const SIDES = ['left', 'right'] as const
+const under = (o: THREE.Object3D | null, top: THREE.Object3D): boolean => o !== null && (o === top || under(o.parent, top))
+
+/**
+ * Second leg chains join the humanoid one: MMD models carry the leg skin on `左足D`, `左ひざD` and `左足首D`, which stand
+ * exactly at the leg bones, beside them in the hierarchy, and copy their turns by a rule the import does not keep. Every
+ * joint outside a leg that stands at one of its bones becomes a child of that bone, where it is.
+ */
+function followLegs(joints: readonly THREE.Object3D[], leg: readonly (THREE.Object3D | undefined)[]) {
+  const [upper, lower, foot] = leg
+  if (!upper || !lower || !foot) return
+  const at = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3())
+  const near = 0.01 * at(upper).distanceTo(at(foot))
+  const outside = joints.filter((o) => !under(o, upper) && !under(upper, o))
+  for (const b of [upper, lower, foot]) {
+    const p = at(b)
+    for (const o of outside) if (at(o).distanceTo(p) < near) b.attach(o)
+  }
+}
+
+/** Least share of the skin around a knee and an ankle (if it has vertices there) that must hang on the leg bones for the feet to be planted. */
+const LEG_SKIN = 0.3
+/** Vertices looked at per mesh for it. */
+const SKIN_SAMPLES = 20_000
+
+/**
+ * The legs for legIk.ts, or null when the figure keeps standing as it is and moves as a whole: a leg bone is missing,
+ * the bones are not one hierarchy (hips above both legs and the head), the figure does not stand on them (canStand), or
+ * the skin hangs on other joints (none on the leg bones, or most around a knee or an ankle) and would stay behind. Called in the rest pose, matrices current.
+ */
+export function legRig(vrm: Pick<VRM, 'humanoid' | 'scene' | 'springBoneManager'>): LegRig | null {
+  const raw = (n: HumanBone) => vrm.humanoid.getRawBoneNode(n)
+  const node = (n: HumanBone) => vrm.humanoid.getNormalizedBoneNode(n)
+  const [hips, rawHips, body] = [node('hips'), raw('hips'), raw('head') ?? raw('spine')]
+  if (!hips || !rawHips || !under(body, rawHips)) return null
+  const legs: LegRig['legs'] = []
+  const zones: { at: THREE.Vector3; r: number; top: THREE.Object3D; any: boolean; on: number; all: number }[] = []
+  for (const s of SIDES) {
+    const [upper, lower, foot] = [node(`${s}UpperLeg`), node(`${s}LowerLeg`), node(`${s}Foot`)]
+    const [u, l, f] = [raw(`${s}UpperLeg`), raw(`${s}LowerLeg`), raw(`${s}Foot`)]
+    if (!upper || !lower || !foot || !u || !l || !f || !under(f, l) || !under(l, u) || !under(u, rawHips)) return null
+    legs.push({ hip: upper.position.clone(), thigh: lower.position.clone(), shin: foot.position.clone(), upper, lower, foot })
+    const [knee, ankle] = [l, f].map((o) => o.getWorldPosition(new THREE.Vector3()))
+    const r = 0.25 * knee.distanceTo(ankle)
+    zones.push({ at: knee, r, top: u, any: false, on: 0, all: 0 }, { at: ankle, r, top: l, any: false, on: 0, all: 0 })
+  }
+  if (!canStand(legs)) return null
+  const p = new THREE.Vector3()
+  vrm.scene.traverse((o) => {
+    const m = o as THREE.SkinnedMesh
+    if (!m.isSkinnedMesh) return
+    const { position, skinIndex, skinWeight } = m.geometry.attributes
+    const on = zones.map((z) => m.skeleton.bones.map((b) => under(b, z.top)))
+    for (let i = 0, step = Math.max(1, Math.floor(position.count / SKIN_SAMPLES)); i < position.count; i += step) {
+      m.getVertexPosition(i, p).applyMatrix4(m.matrixWorld)
+      zones.forEach((z, k) => {
+        const near = p.distanceTo(z.at) <= z.r
+        for (let c = 0; c < 4; c++) {
+          const w = skinWeight.getComponent(i, c) * step
+          const own = w > 0 && on[k][skinIndex.getComponent(i, c)]
+          z.any ||= own
+          if (!near) continue
+          z.all += w
+          if (own) z.on += w
+        }
+      })
+    }
+  })
+  if (!zones.every((z) => z.any && z.on >= LEG_SKIN * z.all)) return null
+  const joints = [...(vrm.springBoneManager?.joints ?? [])]
+  const carried = (j: VRMSpringBoneJoint) => under(j.center, rawHips)
+  return { hips, rest: hips.position.clone(), legs, carried: joints.filter(carried), others: joints.filter((j) => !carried(j)) }
+}
+
+/**
+ * The hips moved by (`x`, `y`) world metres, leant by `lean` and rolled by `roll` radians (Pose3d) over planted feet
+ * (legIk.stand), of which (`sx`, `sy`) is the window-drag shift; returns how far (world metres) that shift got.
+ */
+export function standOn(r: LegRig, scale: number, xz: number, y: number, lean: number, roll: number, sx: number, sy: number): [number, number] {
+  const fwd = xz < 0 ? -1 : 1
+  const x = Math.sin(lean) * Math.min(...r.legs.map(legLength))
+  const at = (dx: number, dy: number) => stand(r.legs, fwd * (x + dx / scale), (y + dy) / scale, fwd * roll, fwd)
+  const s = at(sx, sy)
+  r.hips.position.set(r.rest.x + s.x, r.rest.y + s.y, r.rest.z)
+  r.hips.rotation.set(0, 0, fwd * roll)
+  r.legs.forEach((l, i) => {
+    l.upper.quaternion.copy(s.legs[i].upper)
+    l.lower.quaternion.copy(s.legs[i].lower)
+    l.foot.quaternion.copy(s.legs[i].foot)
+  })
+  if (!sx && !sy) return [0, 0]
+  const still = at(0, 0)
+  return [(s.x - still.x) * fwd * scale, (s.y - still.y) * scale]
 }
 
 /** One mesh of the glTF file (one three.js mesh per material) and its bounds at rest. */
@@ -334,6 +446,7 @@ export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {
     return `${names[i] || '(unnamed)'}${keys[i] !== names[i] ? ` ${keys[i]}` : ''}${p >= 0 ? ` (child of ${names[p] || keys[p]})` : ''}`
   }
   const skeleton: Skeleton = { joints: keys.map((key, i) => ({ key, label: label(i) })), auto, guessed }
+  for (const s of SIDES) followLegs(joints.map(([o]) => o), [human[`${s}UpperLeg`]?.node, human[`${s}LowerLeg`]?.node, human[`${s}Foot`]?.node])
   const humanoid = new VRMHumanoid(human as VRMHumanBones)
   // As VRMHumanoidLoaderPlugin does: the normalized bones move with the scene.
   scene.add(humanoid.normalizedHumanBonesRoot)
@@ -463,6 +576,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     if (k !== 1 || offset.x || offset.z) measureParts(parts)
     showParts(fit, hidden)
     const { box, reach } = fit
+    const legs = legRig(vrm)
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
     if (glb) {
       scene.environment = roomLight(renderer)
@@ -481,7 +595,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -693,6 +807,10 @@ export class VrmPuppet implements Puppet {
   private budget = new FrameBudget(MAX_FPS)
   private lastMs = -1
   private shift = new BodyShift()
+  /** How far the body followed the shift in the last frame (planted feet), world metres. */
+  private moved: [number, number] = [0, 0]
+  /** The global spring sliders (percent); look3d `springs` replaces them. */
+  private globalSprings: Springs = { stiffness: 100, damping: 100 }
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   /** What the eyes follow: the camera, raised while thinking. */
@@ -706,7 +824,7 @@ export class VrmPuppet implements Puppet {
   /** Editor only: the landmark dots and their shared geometry and materials (freed with the scene). */
   private dots: THREE.Group | null = null
   private dotLook: { geo: THREE.SphereGeometry; idle: THREE.Material; active: THREE.Material } | null = null
-  /** The model editor's preview: zoom and height always apply there (elsewhere only to head and chest). */
+  /** The model editor's preview: zoom and position always apply there (elsewhere only to head and chest). */
   private editor: boolean
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
@@ -739,14 +857,14 @@ export class VrmPuppet implements Puppet {
     const h = Math.max(1, this.host.clientHeight)
     renderer.setPixelRatio(pixelRatio(devicePixelRatio, this.docked))
     renderer.setSize(w, h, false)
-    const { framing, zoom, pan } = this.settings
+    const { framing, zoom, pan, panX } = this.settings
     const full = framingFull(framing, w, h)
     const fit = frameCamera(full, box.min.y, box.max.y, box.max.x - box.min.x, headY, w / h, box.max.z, this.v.reach)
-    // The whole figure always fills the view as far as it fits; zoom and height are for the head and chest.
-    const c = full && !this.editor ? fit : adjustCamera(fit, zoom, pan)
+    // The whole figure always fills the view as far as it fits; zoom and position are for the head and chest.
+    const c = full && !this.editor ? { x: 0, ...fit } : adjustCamera(fit, zoom, pan, panX)
     camera.aspect = w / h
-    camera.position.set(0, c.y, c.dist)
-    camera.lookAt(0, c.y, 0)
+    camera.position.set(c.x, c.y, c.dist)
+    camera.lookAt(c.x, c.y, 0)
     camera.updateProjectionMatrix()
     // Setting the size clears the canvas; paint again now, or the window flickers while it is resized (as in rigPuppet.ts).
     renderer.render(this.v.scene, camera)
@@ -788,18 +906,28 @@ export class VrmPuppet implements Puppet {
     this.arm(1, bone('rightUpperArm'), bone('rightLowerArm'), p.armInR, p.armFwdR, p.elbowR)
     // Breathing at 0.25 Hz; `t` is 0 with reduced motion, which holds the figure still.
     const breath = t ? Math.sin((t / 1000) * Math.PI * 0.5) : 0
+    const { legs } = this.v
     const spine = bone('spine')
     if (spine) {
       spine.rotation.x = xz * 0.02 * breath
-      spine.rotation.z = xz * THREE.MathUtils.degToRad(pose.sway * 1.25)
+      // The hips roll below the spine: the chest stays level.
+      spine.rotation.z = xz * (THREE.MathUtils.degToRad(pose.sway * 1.25) - (legs ? p.hipRoll : 0))
     }
     const chest = bone('upperChest') ?? bone('chest')
     if (chest) chest.rotation.x = xz * 0.015 * breath
-    // shortcut: legs and knees (legL/R, kneeL/R) are not used: without foot IK turning them slides the feet; add a two-bone IK if the weight shift is wanted.
     const [dx, dy] = this.shift.step(dt)
-    holdCenterChains(vrm.springBoneManager?.joints ?? [], dx, dy)
     // `lift` is a share of the figure's height, positive down (rigRender.ts).
-    vrm.scene.position.set(offset.x + this.shift.x, this.shift.y - pose.lift * (box.max.y - box.min.y), offset.z)
+    const up = -pose.lift * (box.max.y - box.min.y)
+    if (legs) {
+      const [mx, my] = standOn(legs, vrm.scene.scale.x, xz, up, p.lean, spine ? p.hipRoll : 0, this.shift.x, this.shift.y)
+      // The planted feet stop part of a push (upwards nearly all): the chains swing as if the body had followed it.
+      holdCenterChains(legs.carried, dx, dy)
+      holdCenterChains(legs.others, dx - (mx - this.moved[0]), dy - (my - this.moved[1]), true)
+      this.moved = [mx, my]
+    } else {
+      holdCenterChains(vrm.springBoneManager?.joints ?? [], dx, dy)
+      vrm.scene.position.set(offset.x + this.shift.x, this.shift.y + up, offset.z)
+    }
     vrm.update(dt)
     this.v.renderer.render(this.v.scene, this.v.camera)
   }
@@ -817,7 +945,7 @@ export class VrmPuppet implements Puppet {
 
   /**
    * The character's look3d: expression choices (mood splits are redone for the chosen expressions), light, outline,
-   * shadow, camera and collider size. Applied live; colliders always from the model's own radii.
+   * shadow, camera, spring values and collider size. Applied live; colliders always from the model's own radii.
    */
   setLook(look: Look3d) {
     const v = this.v
@@ -866,6 +994,7 @@ export class VrmPuppet implements Puppet {
     v.shadow.visible = level > 0
     v.shadow.material.opacity = level
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
+    this.applySprings()
     this.smooth(look.smooth)
     if (this.ro) this.resize()
   }
@@ -988,8 +1117,15 @@ export class VrmPuppet implements Puppet {
     return new Promise((done) => out.toBlob(done, 'image/png'))
   }
 
-  /** The global spring sliders (percent, 100 = the model's own); applied live, always from the model's values. */
+  /** The global spring sliders (percent, 100 = the model's own); a character's own values (look3d `springs`) win. */
   springs(stiffness: number, damping: number) {
+    this.globalSprings = { stiffness, damping }
+    this.applySprings()
+  }
+
+  /** Applied live, always from the model's values. */
+  private applySprings() {
+    const { stiffness, damping } = this.settings.springs ?? this.globalSprings
     for (const s of this.v.springs) Object.assign(s.joint.settings, scaleSpring(s.stiffness, s.dragForce, stiffness, damping))
   }
 
