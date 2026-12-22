@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-22
+
 ### Added
 
 - Graphics menu for 3D characters: a "Graphics" button next to the "Avatar window" switch opens settings that apply to the avatar window, the docked view and the Edit model preview alike, take effect at once and are saved with the other settings. Presets Off (default, the picture as before, without extra passes), Low, Medium, High and Custom. Settings: edge smoothing (FXAA or SMAA, on top of the multisampling), supersampling (1.5x, 2x; docked the picture stays at no more than 1.5x), anisotropic texture filtering, shadow map resolution (1024, 2048, 4096), sharpening, bloom, tone mapping (Neutral, AgX, ACES) with exposure, generated surroundings for the light and reflections of PBR materials (Room, Studio, Sunset, Neon) and colour looks (Warm, Film, Pastel). The background stays transparent with every effect.
@@ -431,7 +433,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Grownz/Talkerbox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Grownz/Talkerbox/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/Grownz/Talkerbox/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Grownz/Talkerbox/compare/v0.9.0...v0.10.0
