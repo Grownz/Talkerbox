@@ -340,10 +340,11 @@ export const api = {
    * or dropped into a new 3D character. A .blend file is converted by an installed Blender in Rust. FBX takes a round trip: Rust checks the file and hands it back, fbxConvert.ts (loaded here on
    * demand) turns it into glTF, and Rust adds the textures and stores it; a failed conversion cancels the import.
    */
-  avatarImportModel: async (path: string) => {
+  avatarImportModel: async (path: string, onStage: (s: 'melt' | 'store') => void = () => {}) => {
     const r = await invoke<Rig | { fbx: string }>('avatar_import_model', { path })
     if (!('fbx' in r)) return r
     let glb: ArrayBuffer
+    onStage('melt')
     try {
       const { fbxToGlb } = await import('./fbxConvert.ts')
       glb = await fbxToGlb(await invoke<ArrayBuffer>('avatar_fbx_source'))
@@ -351,6 +352,7 @@ export const api = {
       await invoke('avatar_fbx_finish', new Uint8Array()).catch(() => {})
       throw `The FBX model could not be read: ${e instanceof Error ? e.message : String(e)}`
     }
+    onStage('store')
     return invoke<Rig>('avatar_fbx_finish', new Uint8Array(glb))
   },
   /** Licence data and statistics of a 3D character. */

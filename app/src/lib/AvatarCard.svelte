@@ -25,6 +25,8 @@
   import { testVisemes } from './viseme'
   import { fit } from './fit'
   import Icon from './Icon.svelte'
+  import ImportBar from './ImportBar.svelte'
+  import type { ImportStage } from './importBar'
   import { Job } from './job.svelte'
   import JobStatus from './JobStatus.svelte'
   import MaskEditor from './MaskEditor.svelte'
@@ -45,6 +47,8 @@
   let importing = $state(false)
   /** A .blend file is being converted by Blender (up to minutes with baking). */
   let converting = $state(false)
+  /** The step of the running 3D model import; null while none runs. */
+  let stage = $state<ImportStage | null>(null)
   /** After an import: essential bones the model lacks (they can be chosen in Edit model, Bones). */
   let notice = $state('')
   let blender = $state<BlenderStatus | null>(null)
@@ -205,15 +209,25 @@
       for (const { path, kind } of files) {
         try {
           converting = kind === 'model' && isBlend(path)
-          const rig = await (kind === 'image' ? api.avatarImportImage(path) : kind === 'model' ? api.avatarImportModel(path) : api.avatarImportPackage(path))
+          if (kind === 'model') stage = converting ? 'blender' : 'read'
+          const rig = await (kind === 'image' ? api.avatarImportImage(path) : kind === 'model' ? api.avatarImportModel(path, (s) => (stage = s)) : api.avatarImportPackage(path))
           converting = false
           await refresh()
           settings.avatarActive = rig.id
-          if (rig.engine === '3d' && models[rig.id]?.thumbnail === false) await renderThumbnail(rig)
+          if (rig.engine === '3d' && models[rig.id]?.thumbnail === false) {
+            stage = 'portrait'
+            await renderThumbnail(rig)
+          }
+          if (stage) {
+            // A moment to see the full bar.
+            stage = 'done'
+            await new Promise((r) => setTimeout(r, 900))
+          }
         } catch (e) {
           onError(`Import failed: ${errText(e)}`)
         } finally {
           converting = false
+          stage = null
         }
       }
     } finally {
@@ -583,6 +597,7 @@
       />
     </div>
   </div>
+  {#if stage}<ImportBar {stage} />{/if}
   {#if converting}<p class="help" role="status">Blender is converting the file in the background{settings.blenderBake ? '; baking complex materials can take a few minutes' : '; this can take a minute'}.</p>{/if}
   {#if notice}
     <p class="notice" role="status">
