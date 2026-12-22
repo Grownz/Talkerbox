@@ -75,7 +75,7 @@
     {@render slide('exposure', 'Exposure', shown.toneMapping === 'none' ? 'Choose a tone mapping first' : 'Brightness before tone mapping', shown.toneMapping === 'none')}
     {@render pick('environment', 'Surroundings', 'Light and reflections from around the figure; VRM models with toon materials do not use them')}
     {@render pick('look', 'Colour look', 'Changes the colours of the finished picture')}
-    {@render slide('lightWrap', 'Light wrap', "The background's colour (app theme or green screen) on the edges of the figure. On a green screen it tints the edges green, which makes keying harder")}
+    {@render slide('lightWrap', 'Light wrap', "The background's colour (app theme, green screen or the average of the background image) on the edges of the figure. On a green screen it tints the edges green, which makes keying harder")}
     <div class="checks">
       {@render check('groundShadow', 'Ground shadow', "The figure's own shadow on the floor, from the main light, instead of the round one; its strength is set per character in Edit model. With the main light lower than 10 degrees the round one stays")}
       {@render check('animeLook', 'Anime look', 'Draws glTF, FBX, Blender and MMD models like VRM ones: toon shading with outlines. The model file stays as it is; VRM models do not change. Outlines are switched per character in Edit model')}

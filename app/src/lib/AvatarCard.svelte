@@ -18,6 +18,8 @@
   import { BONE_LABELS } from './humanoidMap'
   import { api, errText, formatBytes, progressText, type BlenderStatus, type Settings } from './api'
   import { avatar, avatarShown, puppetOpen, sendToPuppet, toggleAvatar } from './avatar.svelte'
+  import { shownBackground } from './background'
+  import BackgroundLayer from './BackgroundLayer.svelte'
   import Btn from './Btn.svelte'
   import type { AvatarSentence } from './avatarQueue'
   import { MOODS, type Mood } from './emotion'
@@ -271,6 +273,31 @@
     if (typeof path === 'string') await addFiles([{ path, kind: 'image' }])
   }
 
+  let bgBusy = $state(false)
+  async function chooseBackground() {
+    const path = await open({ title: 'Choose a background image', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] })
+    if (typeof path !== 'string') return
+    bgBusy = true
+    try {
+      settings.avatarBgImage = await api.avatarBackgroundImport(path)
+    } catch (e) {
+      onError(`The background image could not be added: ${errText(e)}`)
+    } finally {
+      bgBusy = false
+    }
+  }
+  async function removeBackground() {
+    bgBusy = true
+    try {
+      await api.avatarBackgroundRemove()
+      settings.avatarBgImage = null
+    } catch (e) {
+      onError(`Removing the background image failed: ${errText(e)}`)
+    } finally {
+      bgBusy = false
+    }
+  }
+
   async function importModel() {
     const path = await open({
       title: 'Choose a 3D model',
@@ -440,7 +467,7 @@
     </label>
     <label
       class="field"
-      title={settings.avatarBg === 'transparent' ? 'How opaque the window background is; the figure stays solid' : 'How opaque the figure is'}
+      title={settings.avatarBg === 'transparent' ? 'How opaque the window background or the background image is; the figure stays solid' : 'How opaque the figure is'}
     >
       <span class="label">{settings.avatarBg === 'transparent' ? 'Background opacity' : 'Figure opacity'}</span>
       <span class="range">
@@ -449,6 +476,28 @@
       </span>
     </label>
   </div>
+  {#if settings.avatarBg === 'transparent'}
+    <div class="bgimg" role="group" aria-labelledby="bg-h">
+      <span class="label" id="bg-h">Background image</span>
+      {#if settings.avatarBgImage}
+        <span class="bgthumb"><BackgroundLayer name={settings.avatarBgImage} onError={(e) => onError(`The background image could not be shown: ${errText(e)}`)} /></span>
+      {/if}
+      <button
+        type="button"
+        class="sm"
+        disabled={bgBusy}
+        title="Show a picture behind the avatar, the same one for every character (PNG, JPEG or WebP, max 20 MB, 8192 px per side; it is copied into the app data folder)"
+        onclick={chooseBackground}><Icon name="folder" />{settings.avatarBgImage ? 'Replace image…' : 'Choose image…'}</button
+      >
+      {#if settings.avatarBgImage}
+        <button type="button" class="sm" disabled={bgBusy} title="Remove the background image (Talkerbox deletes its copy; your file stays)" onclick={removeBackground}><Icon name="trash" />Remove</button>
+        <p class="help">
+          Size and position are set per character, in Edit model or Edit parts.
+          {#if settings.avatarOpacity === 0}At 0 % background opacity the image cannot be seen in the avatar window.{/if}
+        </p>
+      {/if}
+    </div>
+  {/if}
   <div class="row expr">
     <label class="field" title="How strongly the face shows the mood of what is said (smile, frown, raised brows); 0 turns it off. Mouth, blinking and gestures are not affected.">
       <span class="label">Expression</span>
@@ -570,7 +619,7 @@
     about 7 GB of VRAM next to the chat model; with too little, Ollama swaps models and replies get slow.
     Transparency can only be set when the window is created, so switching to or from Transparent reopens it. Below 100 %
     opacity a transparent window's title bar shows only while the pointer is over it. The dock button in the title bar
-    moves the avatar into the sidebar (on the sidebar background); double-click it there to get the window back.
+    moves the avatar into the sidebar (on the sidebar background, or the background image); double-click it there to get the window back.
   </p>
 </div>
 
@@ -817,7 +866,7 @@
   />
 {/if}
 {#if editingParts}
-  <PartEditor rig={editingParts} onClose={() => (editingParts = null)} onSaved={maskSaved} />
+  <PartEditor rig={editingParts} image={shownBackground(settings.avatarBg, settings.avatarBgImage)} onClose={() => (editingParts = null)} onSaved={maskSaved} />
 {/if}
 {#if editingModel}
   <Model3dEditor rig={editingModel} {settings} onClose={() => (editingModel = null)} onSaved={maskSaved} onImage={refresh} />
@@ -837,6 +886,24 @@
   }
   .row > .field {
     flex: 1 1 200px;
+  }
+  .bgimg {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .bgimg .help {
+    flex: 1 1 200px;
+    margin: 0;
+  }
+  .bgthumb {
+    position: relative;
+    width: 48px;
+    height: 32px;
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    background: var(--surface-2);
   }
   .expr {
     align-items: flex-end;

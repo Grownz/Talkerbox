@@ -1173,8 +1173,8 @@ export class VrmPuppet implements Puppet {
   private post: Post | null = null
   /** The toon materials while the anime look is on (not for VRM models). */
   private toon: Toon | null = null
-  /** The figure stands before the green screen, not the app theme (for the light wrap, which also follows the theme switch). */
-  private green = false
+  /** Colour of the green screen or the background image behind the figure; '' = the app theme (for the light wrap, which also follows the theme switch). */
+  private behind = ''
   private themed = new MutationObserver(() => this.post?.set(this.gfx, this.backdrop()))
   /** Longest side of a buffer the GPU can draw into, px. */
   private maxSide: number
@@ -1216,15 +1216,15 @@ export class VrmPuppet implements Puppet {
 
   /** The colour of the avatar background as displayed. */
   private backdrop() {
-    return new THREE.Color(this.green ? '#00ff00' : getComputedStyle(document.documentElement).getPropertyValue('--win-bg').trim() || '#fff').convertLinearToSRGB()
+    return new THREE.Color(this.behind || getComputedStyle(document.documentElement).getPropertyValue('--win-bg').trim() || '#fff').convertLinearToSRGB()
   }
 
-  /** The graphics settings of the app (graphics3d.graphicsOf), applied live. `green`: the figure stands before the green screen. */
-  graphics(g: Graphics, green = false) {
+  /** The graphics settings of the app (graphics3d.graphicsOf), applied live. `behind`: the colour behind the figure if it is not the app theme's. */
+  graphics(g: Graphics, behind = '') {
     const old = this.gfx
-    if (green === this.green && (Object.keys(g) as (keyof Graphics)[]).every((k) => g[k] === old[k])) return
+    if (behind === this.behind && (Object.keys(g) as (keyof Graphics)[]).every((k) => g[k] === old[k])) return
     this.gfx = g
-    this.green = green
+    this.behind = behind
     const { renderer, scene, camera, vrm, env, lights } = this.v
     if (g.anisotropy !== old.anisotropy) for (const t of modelTextures(vrm.scene, this.toon?.originals)) Object.assign(t, { anisotropy: g.anisotropy, needsUpdate: true })
     if (env && g.environment !== old.environment) this.relight()

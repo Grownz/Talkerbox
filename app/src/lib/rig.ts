@@ -1,6 +1,7 @@
 // Avatar character rig (mirror of src-tauri/src/rig.rs, format version 1) and pure helpers.
 // Coordinates are normalised to the image: [0, 0] top left, [1, 1] bottom right.
 
+import type { Background } from './background.ts'
 import type { Look3d } from './look3d.ts'
 
 export const RIG_VERSION = 1
@@ -91,6 +92,8 @@ export interface Rig {
   fill?: RigFill
   /** 3D characters: expression choices, light, camera and colliders from "Edit model" (look3d.ts); absent = defaults. */
   look3d?: Partial<Look3d>
+  /** Where the background image lies behind this character (background.ts); absent = covers the view, centred. Out of range is clamped. */
+  background?: Partial<Background>
   /** Epoch ms. */
   createdAt: number
   updatedAt: number

@@ -94,8 +94,8 @@ spoken replies:
   **Graphics** next to the "Avatar window" switch sets the rendering quality of all 3D characters, for the window, the
   docked view and the preview in Edit model: presets (Off, Low, Medium, High) or your own mix of edge smoothing,
   supersampling, texture filtering, shadow detail, sharpening, bloom, tone mapping with exposure, surroundings (light and
-  reflections; not used by the toon materials of VRM models), colour looks, light wrap (the colour of the app theme or
-  the green screen on the edges of the figure; on a green screen it makes keying harder), ground shadow (the figure's own
+  reflections; not used by the toon materials of VRM models), colour looks, light wrap (the colour of the app theme, the
+  green screen or the background image on the edges of the figure; on a green screen it makes keying harder), ground shadow (the figure's own
   shadow on the floor instead of the round one) and Anime look (glTF, FBX, Blender and MMD models get the toon shading
   and outlines of VRM models; the file is not changed). Off is the default; supersampling costs
   the most graphics power. The presets do not use tone mapping, surroundings, colour looks, light wrap or Anime look.
@@ -200,8 +200,13 @@ spoken replies:
 - **Background**: the app theme, green screen (#00ff00) for streaming and video tools, or fully transparent so only
   the figure floats on your desktop; plus an opacity slider. The window remembers its position and size. On a
   see-through background its title bar hides and shows again while the mouse is over the window.
+- **Background image**: with Background set to Transparent, "Choose image…" puts a picture (PNG, JPEG or WebP, max 20 MB
+  and 8192 px per side) behind the figure, the same one for every character, in the window and in the dock. It covers
+  the view at first; "Background image" in Edit model and Edit parts sets its size and position per character with
+  sliders, or press "Move image" and drag it in the preview (the wheel changes its size). What it does not cover stays
+  see-through, and the opacity slider fades it in the window. The demo figure always shows it covering the view.
 - **Dock**: the dock button in the avatar window's title bar puts the avatar into the left sidebar of the main window
-  (above the Ollama status, on the sidebar background); double-click it there to get the window back. Talkerbox
+  (above the Ollama status, on the sidebar background or the background image); double-click it there to get the window back. Talkerbox
   remembers a docked avatar and shows it again at the next start. If the main window is too small for the full
   sidebar with the whole avatar, it grows (and moves, if needed, to stay on the screen); a maximised window is left
   as it is.
@@ -232,7 +237,7 @@ spoken replies:
   body then look right. The AI fill is generated once in the part editor (about 10 s) and saved with the character;
   its model is a one-time download of about 93 MB.
 - **Export and import**: every character in the list can be exported to one `.tbavatar` file (image, mask, parts, soft
-  part settings and fill) and imported again as a new character, to back it up or move it to another computer.
+  part settings, fill and the place of the background image, but not that image) and imported again as a new character, to back it up or move it to another computer.
   A 3D character's package contains the whole model (for MMD, FBX and Blender the converted one). Images (PNG, JPEG, WebP), `.vrm`, `.glb`,
   `.fbx`, `.blend` and `.pmx` models, a `.zip` with a `.pmx` or `.fbx` model and `.tbavatar` files can also be dropped on the Characters card of the Avatar page; that imports them like the Import buttons do.
 - **Voice menu in the avatar window**: a speech-bubble button in the title bar opens the list of voices (up to 8 rows,

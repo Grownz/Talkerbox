@@ -7,6 +7,8 @@
   import { onMount } from 'svelte'
   import { api, errText } from './api'
   import { puppetClose, type AvatarOptions, type AvatarVoices } from './avatar.svelte'
+  import { normBackground, shownBackground } from './background'
+  import BackgroundLayer from './BackgroundLayer.svelte'
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
   import { defaultGraphics, graphicsOf } from './graphics3d'
@@ -26,10 +28,19 @@
     ready = () => void api.puppetReady(),
   }: { docked?: boolean; listen?: Listen; ready?: () => void } = $props()
 
-  let opts = $state<AvatarOptions>({ bg: 'normal', opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, graphics: defaultGraphics(), character: null, rev: 0 })
+  let opts = $state<AvatarOptions>({ bg: 'normal', image: null, opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, graphics: defaultGraphics(), character: null, rev: 0 })
   let host: HTMLDivElement
   // Why a 3D character is shown as the demo figure (no WebGL, software rendering, broken model); '' otherwise.
   let notice = $state('')
+
+  // The background image: where it lies behind the shown character, and its average colour once it is shown ('' = none).
+  let place = $state.raw(normBackground())
+  let imageColour = $state('')
+  let regraph = () => {}
+  $effect(() => {
+    void imageColour
+    regraph()
+  })
 
   // Transparent mode: the window itself is transparent, so html/body must not paint the theme background.
   $effect(() => {
@@ -87,7 +98,8 @@
     /** The shown 3D character and what it was built from: a saved edit of the rest is applied to it without a reload. */
     let live: { id: string; key: string; puppet: Vrm } | null = null
     // Docked, the green screen is not shown: the theme's background is behind the figure.
-    const graphics = () => puppet.graphics?.(graphicsOf(opts.graphics), opts.bg === 'green' && !docked)
+    const graphics = () => puppet.graphics?.(graphicsOf(opts.graphics), opts.bg === 'green' && !docked ? '#00ff00' : imageColour)
+    regraph = graphics
     // Swaps to the saved character, or back to the demo figure when there is none or it cannot be loaded.
     async function show(id: string | null) {
       const token = ++loading
@@ -96,18 +108,23 @@
       let url = ''
       let fill: ImageBitmap | null = null
       let why = ''
+      let at = normBackground()
       if (id) {
         let is3d = false
         try {
           const rig = await api.avatarLoad(id)
           is3d = rig.engine === '3d'
+          at = normBackground(rig.background)
           if (is3d) {
             // A separate chunk (three.js, three-vrm), loaded only now.
             const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
             const look = normLook3d(rig.look3d)
             const key = buildKey(look)
             if (token !== loading) return
-            if (live?.id === id && live.key === key) return live.puppet.setLook(look)
+            if (live?.id === id && live.key === key) {
+              place = at
+              return live.puppet.setLook(look)
+            }
             const v = await loadVrm(() => api.avatarModel(id), look)
             if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look, false, graphicsOf(opts.graphics))) }
             else release(v.renderer, v.scene)
@@ -132,6 +149,7 @@
         if (token !== loading) return
       }
       notice = why
+      place = next ? at : normBackground()
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
       live = next3d
@@ -237,7 +255,9 @@
     : opts.bg === 'green'
       ? '#00ff00'
       : opts.bg === 'transparent'
-        ? `color-mix(in srgb, var(--win-bg) ${opts.opacity}%, transparent)`
+        ? imageColour
+          ? 'transparent'
+          : `color-mix(in srgb, var(--win-bg) ${opts.opacity}%, transparent)`
         : 'var(--win-bg)'}
 >
   {#if !docked}
@@ -293,6 +313,7 @@
       </div>
     </header>
   {/if}
+  <BackgroundLayer name={shownBackground(opts.bg, opts.image)} {place} opacity={docked ? 1 : opts.opacity / 100} onColour={(c) => (imageColour = c)} />
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
   <div class="figure" bind:this={host} style:opacity={docked || opts.bg === 'transparent' ? 1 : opts.opacity / 100}></div>
 </div>
@@ -309,8 +330,11 @@
   }
   .stage.docked {
     padding: 0;
+    border-radius: inherit;
   }
+  /* Positioned, so it is drawn over the background image. */
   .figure {
+    position: relative;
     height: 100%;
   }
   .notice {

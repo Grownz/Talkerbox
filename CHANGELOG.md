@@ -9,7 +9,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 - Graphics menu, Anime look: glTF, FBX, Blender and MMD characters are drawn with the MToon toon material of VRM models and with outlines; the model file is not changed and switching it off brings back the own materials. The "Outline" setting in Edit model now also applies to these characters while it is on. VRM characters do not change.
 - Graphics menu, Ground shadow: the figure's own soft shadow on the floor, from the main light, instead of the round one under the feet. It follows the animation and the shadow strength of the character. Part of the High preset. With the main light lower than 10 degrees the round shadow stays.
-- Graphics menu, Light wrap: a slider that lets the colour of the background (app theme or green screen) bleed onto the edges of the figure. On a green screen this makes keying harder.
+- Graphics menu, Light wrap: a slider that lets the colour of the background (app theme, green screen or the average colour of the background image) bleed onto the edges of the figure. On a green screen this makes keying harder.
+- Background image for the avatar: while Background is Transparent, the Avatar card offers a picture (PNG, JPEG or WebP, max 20 MB and 8192 px per side) that is shown behind every character, in the avatar window and docked. Its size (25 to 400 %) and position are set per character in Edit model and Edit parts, with sliders or by dragging and the mouse wheel in the preview, and are part of a `.tbavatar` export; the picture itself is not. The other background modes do not show the image but keep it.
 
 ## [0.12.0] - 2026-12-22
 

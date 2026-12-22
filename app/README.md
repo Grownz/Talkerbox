@@ -164,7 +164,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   figure stays visible as a speaking indicator). On docking and on a docked start, `fitDockedWindow` (App.svelte) grows the main window so nothing is reduced: at least 1289 px inner width (`.rail` is `clamp(184px, 18vw, 232px)`, so the full 232 px needs 18vw >= 232; below 1024 px it is the icon rail), then the height the sidebar measures with the avatar at its full 3:4 size (and at least that size / 0.45 for the 45vh cap), measured again after growing because short windows use tighter spacing (about 798 px at 100 %). `growWindow` (`src/lib/dockSize.ts`, pure, tested) works in physical pixels (needs times the scale factor, frame = outer minus inner size): it never shrinks, clamps to the monitor work area and moves the window back inside it; maximised, fullscreen and minimised windows are left alone. This needs `core:window:allow-set-size` and `core:window:allow-set-position` for the main window (`capabilities/default.json`; the getters come with `core:default`). Its events come from an in-page bus (`src/lib/localBus.ts`):
   `sendToPuppet` emits to the window while it is open and to the bus while docked, with the same names and payloads,
   so lip-sync, stop, options and character switching need no window roundtrip. The docked view uses the sidebar
-  background (no green screen, transparency or opacity), pauses while the main window is minimised (the Rust side
+  background or the background image (no green screen, transparency or opacity), pauses while the main window is minimised (the Rust side
   emits `app://minimized`, forwarded to the bus) or the figure has no room, and respects reduced motion like the
   window. Double-click (or Enter) on it undocks: the docked view goes away and `puppet_open` opens the window with
   the saved bounds. `avatarDocked` (settings) is restored at start; the Avatar switch turns a docked avatar off (and
@@ -177,6 +177,17 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   expression below); switching to or from transparent reopens the
   window. Position and size are saved when the window closes; if that place is on a monitor that is gone, the window
   opens on the primary monitor. Closing the main window closes the avatar window too.
+- **Background image** (transparent mode only): one image for all characters. `avatar_background_import` checks the picked
+  file like a character image (`rig::read_image`: magic bytes, 20 MB, 8192 px per side), writes it as
+  `background\background-<ms>.<ext>` and stores that name as `avatarBgImage` (backend-owned; other names are dropped on
+  load), then deletes the previous file; `avatar_background_remove` deletes it. `avatar_background` returns the bytes
+  and takes no argument. The name travels in `AvatarOptions.image`, so a new one makes the views load it again.
+  `BackgroundLayer.svelte` draws it as a CSS layer behind the canvas (container query units, no renderer involved) in the
+  avatar window, the docked view, both editor previews and the card's thumbnail; it replaces the theme fill, so what it
+  does not cover stays see-through, and it has the window's background opacity (full opacity when docked). The
+  placement is the optional `background` in `rig.json` (`scale` 25 to 400 % of the size that covers the view, `x` and `y`
+  -150 to 150 % of the view's width and height, scaled with the image so that zooming keeps the centre; clamped in
+  `background.ts` and `rig.rs`; nothing is stored for the default). The part you see depends on the shape of the view.
 - **Soft parts** (role `soft`, up to 16 per character; `parts[].soft` holds `preset`, `stiffness`, `damping`, `reach`
   and `segments`, 2 to 12, absent = hair preset): `src/lib/softBody.ts` is the physics, a chain of nodes from the pivot
   to the farthest polygon point where each node is a damped spring (frequency 1.2 to 9 Hz by stiffness, tip at 55 % of
@@ -468,8 +479,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   without depth get no outline, and textures on another UV set than the colour texture are left out. *Ground shadow*
   (`floorShadow` in `vrmPuppet.ts`): a `ShadowMaterial` plane that samples the key light's existing shadow map with a
   blur that grows with the distance from the feet; no further render pass. *Light wrap* (`WrapPass` in `post3d.ts`)
-  blurs the alpha channel and mixes the background colour (`--win-bg`, or green in the avatar window with the green
-  screen) into pixels the figure covers by more than half; alpha is not changed.
+  blurs the alpha channel and mixes the background colour (`--win-bg`, green in the avatar window with the green
+  screen, or the average colour of the background image) into pixels the figure covers by more than half; alpha is not changed.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
   200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
@@ -945,7 +956,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   speech input is listening with that model, and the folder is first renamed to `stt\.remove-<model>`, so a file held
   open elsewhere fails the rename and leaves the model intact; a leftover is deleted on the next status refresh.
 - **Settings** (`settings.json` in the app config dir, `%APPDATA%\com.talkerbox.app`): Ollama path, last model, voice,
-  TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background,
+  TTS on/off and speed, speech engine and the Kokoro and TinyVoca folders, speech input language, idle time and microphone, Ollama auto-start, avatar background and background image,
   opacity, expression strength and per-emotion intensity, mood detection, window bounds, selected character, whether the avatar is docked and the system prompt per model.
 
 Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%\com.talkerbox.app`): `gguf\` (temporary),
@@ -953,7 +964,7 @@ Downloads, logs and models are stored in the local app data dir (`%LOCALAPPDATA%
 removable on the Avatar page), `inpaint\` (the LaMa model for the AI fill, about 93 MB; removable in the part editor),
 `face\` (the two MediaPipe face models, about 5 MB; removable in the part editor),
 `emotion\multilingual-basic-emotions-base\` (the mood encoder, about 676 MB; removable on the Avatar page),
-`avatars\` (each character's `rig.json`, image and optional `fill.png`; 3D characters `model.vrm` and `model3d.json`) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
+`avatars\` (each character's `rig.json`, image and optional `fill.png`; 3D characters `model.vrm` and `model3d.json`), `background\` (the background image) and `logs\sidecar.log`. Ollama's output is not written to disk: it is kept in memory for the terminal view.
 
 ## Prerequisites, development and release build
 
@@ -1194,7 +1205,8 @@ them.
   `dialog:allow-open`, `dialog:allow-ask`.
 - `capabilities/puppet.json`, window `puppet`: only what `puppet.html` and its imports call: `allow-avatar-load`,
   `allow-avatar-image`, `allow-avatar-fill` (show the selected character and its stored AI fill), `allow-avatar-model`
-  (the `model.vrm` of a 3D character, read-only, id checked, at most 200 MB),
+  (the `model.vrm` of a 3D character, read-only, id checked, at most 200 MB), `allow-avatar-background` (the stored
+  background image, read-only, no argument),
   `allow-puppet-ready` (tells the main window it is ready; the backend emits `avatar://ready`, so the page needs no
   emit permission), `core:event:allow-listen` / `allow-unlisten` for the `avatar://` events, and for its own title
   bar `allow-puppet-dock` and `allow-puppet-close` (both only act on the avatar window), `allow-puppet-set-on-top` / `allow-puppet-on-top` (the saved pin flag) and `allow-puppet-set-opacity` (only emits the value to the main window) and `allow-puppet-set-voice` (accepts only a plain voice id, `[A-Za-z0-9_-]`, 1-64 characters, and only emits it to the main window, which applies it only if the chat's current voice list contains it) plus
@@ -1228,6 +1240,7 @@ src-tauri/src/
   stt.rs             speech input: mic capture, resampling, Vosk, idle timer, model zip install (unit-tested)
   avatar.rs          avatar window: open/close, transparency, saved bounds (unit-tested)
   rig.rs             avatar characters: rig.json model, validation, image and 3D model import and read, .tbavatar (unit-tested)
+  background.rs      the avatar's background image: import, removal, read (unit-tested)
   model3d.rs         VRM and GLB import checks (GLB structure, caps, AVIF headers), licence data, model3d.json (unit-tested)
   pmx.rs             MMD import: PMX parser, folder and zip texture lookup, texture conversion, PMX to GLB (unit-tested)
   fbx.rs             FBX import: binary FBX check, texture lookup, completing the converted GLB (unit-tested)

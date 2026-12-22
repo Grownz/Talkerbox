@@ -10,6 +10,8 @@ import { LocalBus } from './localBus'
 export type AvatarBg = 'normal' | 'green' | 'transparent'
 export interface AvatarOptions {
   bg: AvatarBg
+  /** Background image, shown in transparent mode (see Settings.avatarBgImage). */
+  image: string | null
   /** 0-100: background alpha in transparent mode, figure opacity otherwise. */
   opacity: number
   /** 0-100: facial expression strength (0 = off) and per-mood intensity (see Settings.avatarExpression). */

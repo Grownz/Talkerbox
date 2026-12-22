@@ -32,6 +32,8 @@ export interface Settings {
   ollamaAutostart: boolean
   /** Avatar window background. */
   avatarBg: AvatarBg
+  /** File name of the image behind the avatar in transparent mode; null = none. Set by `avatarBackgroundImport` and `avatarBackgroundRemove`. */
+  avatarBgImage: string | null
   /** 0-100: background alpha in transparent mode, figure opacity otherwise. */
   avatarOpacity: number
   /** 0-100: strength of the text-driven facial expression; 0 = off. */
@@ -179,6 +181,9 @@ export interface TtsStatus {
 
 /** Unique id used to cancel a running operation. */
 export const newOpId = () => crypto.randomUUID()
+
+/** MIME type of a stored image by its extension (png, jpg or webp). */
+const imageType = (file: string) => `image/${file.split('.').pop()!.replace('jpg', 'jpeg')}`
 
 function channel<T>(cb: (v: T) => void): Channel<T> {
   const ch = new Channel<T>()
@@ -373,11 +378,15 @@ export const api = {
   /** The character image as a Blob (for an object URL). */
   avatarImage: async (rig: Rig) => {
     const buf = await invoke<ArrayBuffer>('avatar_image', { id: rig.id })
-    const ext = rig.image.file.split('.').pop()
-    return new Blob([buf], { type: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` })
+    return new Blob([buf], { type: imageType(rig.image.file) })
   },
   /** The stored AI fill of a character (`fill.png`) as a Blob. */
   avatarFill: async (id: string) => new Blob([await invoke<ArrayBuffer>('avatar_fill', { id })], { type: 'image/png' }),
+  /** Copies a PNG/JPEG/WebP (limits as for a character image) as the background image of all characters; returns the new `avatarBgImage`. */
+  avatarBackgroundImport: (path: string) => invoke<string>('avatar_background_import', { path }),
+  avatarBackgroundRemove: () => invoke<void>('avatar_background_remove'),
+  /** The background image `file` (`avatarBgImage`) as a Blob; the backend knows which one is stored. */
+  avatarBackground: async (file: string) => new Blob([await invoke<ArrayBuffer>('avatar_background')], { type: imageType(file) }),
   /** The raw model file (`model.vrm` or `model.glb`) of a 3D character, for the 3D view. */
   avatarModel: (id: string) => invoke<ArrayBuffer>('avatar_model', { id }),
   /** Stores a rendered preview PNG (at most 1024 px per side) as the image of a 3D character; returns the updated rig. */

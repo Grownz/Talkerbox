@@ -10,7 +10,7 @@ export interface Puppet {
   /** Global spring-bone stiffness and damping in percent (100 = the model's own); only 3D models have spring bones, and a character's own values win. */
   springs?(stiffness: number, damping: number): void
   /** Graphics settings of the 3D view. */
-  graphics?(g: Graphics, green: boolean): void
+  graphics?(g: Graphics, behind: string): void
   /** Releases observers; the next puppet replaces the DOM. */
   destroy?(): void
 }

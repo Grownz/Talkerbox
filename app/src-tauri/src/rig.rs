@@ -195,6 +195,26 @@ pub struct Fill {
     pub sig: Option<String>,
 }
 
+/// Ranges of `Background` (`BG_LIMITS` in src/lib/background.ts; a test keeps them in step).
+const BG_SCALE_PCT: [f64; 2] = [25.0, 400.0];
+const BG_SHIFT_PCT: [f64; 2] = [-150.0, 150.0];
+
+/// Placement of the background image: `scale` in percent of the size that just covers the view, `x` (right) and `y`
+/// (down) in percent of the view's width and height, scaled along with the image.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Background {
+    pub scale: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Self { scale: 100.0, x: 0.0, y: 0.0 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rig {
@@ -217,6 +237,9 @@ pub struct Rig {
     /// Settings of a 3D character from "Edit model" (expression choices, light, camera, colliders); absent = defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look3d: Option<crate::model3d::Look3d>,
+    /// Where the global background image (`background.rs`) lies behind this character; absent = covers the view, centred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     /// Epoch ms.
     pub created_at: u64,
     pub updated_at: u64,
@@ -279,14 +302,19 @@ fn check_polygon(what: &str, pts: &[Point], max: usize) -> Result<(), String> {
     check_points(what, pts, max)
 }
 
-/// Brings the 3D settings into range (clamped, not refused: they come from the editor, a hand-edited file or a
-/// package) and drops them from a 2D character, which has no use for them.
+/// Brings the 3D settings and the background placement into range (clamped, not refused: they come from the editor, a
+/// hand-edited file or a package) and drops the 3D settings from a 2D character, which has no use for them.
 fn tidy(r: &mut Rig) {
     if r.engine != Engine::Model {
         r.look3d = None;
     }
     if let Some(l) = &mut r.look3d {
         l.clamp();
+    }
+    if let Some(b) = &mut r.background {
+        b.scale = b.scale.clamp(BG_SCALE_PCT[0], BG_SCALE_PCT[1]);
+        b.x = b.x.clamp(BG_SHIFT_PCT[0], BG_SHIFT_PCT[1]);
+        b.y = b.y.clamp(BG_SHIFT_PCT[0], BG_SHIFT_PCT[1]);
     }
 }
 
@@ -498,7 +526,7 @@ fn exif_orientation(seg: &[u8]) -> Option<u16> {
     rd(entry + 8, 2).map(|v| v as u16)
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -541,15 +569,21 @@ pub fn list(root: &Path) -> Vec<Rig> {
     v
 }
 
-/// Copies an image into a new character folder. The folder is filled under a temporary name (not a valid id,
-/// so `list` ignores it) and renamed at the end, so a failed import leaves nothing behind.
-pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
+/// The bytes of a PNG, JPEG or WebP file within `MAX_IMAGE_BYTES` and `MAX_SIDE`, with its extension and pixel size.
+pub fn read_image(src: &Path) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
     let len = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?.len();
     if len > MAX_IMAGE_BYTES {
         return Err(format!("The image is larger than {} MB", MAX_IMAGE_BYTES / 1024 / 1024));
     }
     let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let (ext, width, height) = sniff_image(&bytes)?;
+    Ok((bytes, ext, width, height))
+}
+
+/// Copies an image into a new character folder. The folder is filled under a temporary name (not a valid id,
+/// so `list` ignores it) and renamed at the end, so a failed import leaves nothing behind.
+pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
+    let (bytes, ext, width, height) = read_image(src)?;
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let name = clean_name(&stem.chars().take(MAX_NAME_CHARS).collect::<String>()).unwrap_or_else(|_| "Character".into());
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
@@ -567,6 +601,7 @@ pub fn import(root: &Path, src: &Path) -> Result<Rig, String> {
         mouth: None,
         fill: None,
         look3d: None,
+        background: None,
         created_at: now,
         updated_at: now,
     };
@@ -609,6 +644,7 @@ fn model_rig(name: String, thumbnail: Option<&[u8]>, now: u64) -> Result<(Rig, V
         mouth: None,
         fill: None,
         look3d: None,
+        background: None,
         created_at: now,
         updated_at: now,
     };
@@ -1909,6 +1945,32 @@ mod tests {
         let rig_json = std::fs::read(avatars.join(&free.id).join(RIG_FILE)).unwrap();
         std::fs::write(&file, package(&[(RIG_FILE, rig_json), ("image.png", crate::model3d::tests::png(64, 32))])).unwrap();
         assert!(import_package(&avatars, &file).unwrap_err().contains("model3d.json is missing"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn background_placement_is_saved_clamped_and_packaged() {
+        let root = tmp_root("bgplace");
+        let avatars = root.join("avatars");
+        for rig in [import_png(&root, "Anna.png", 10, 10), import_vrm(&root, "Free.vrm", serde_json::json!({ "name": "Free" }))] {
+            let f = avatars.join(&rig.id).join(RIG_FILE);
+            assert!(!std::fs::read_to_string(&f).unwrap().contains("background"), "a new character writes nothing");
+            let saved = save(&avatars, Rig { background: Some(Background { scale: 900.0, x: -12.5, y: 200.0 }), ..rig.clone() }).unwrap();
+            assert_eq!(saved.background, Some(Background { scale: 400.0, x: -12.5, y: 150.0 }));
+            // A hand-edited file loads clamped, missing values are the defaults.
+            std::fs::write(&f, std::fs::read_to_string(&f).unwrap().replace("\"scale\": 400.0,", "").replace("-12.5", "-999")).unwrap();
+            let want = Some(Background { scale: 100.0, x: -150.0, y: 150.0 });
+            assert_eq!(load(&avatars, &rig.id).unwrap().background, want);
+            let file = root.join("c.tbavatar");
+            std::fs::write(&file, export_bytes(&avatars, &rig.id, true).unwrap()).unwrap();
+            assert_eq!(import_package(&avatars, &file).unwrap().background, want);
+            assert_eq!(rename(&avatars, &rig.id, "Other").unwrap().background, want);
+        }
+        // The UI clamps to the same ranges.
+        let ts = include_str!("../../src/lib/background.ts");
+        for (k, [lo, hi]) in [("scale", BG_SCALE_PCT), ("x", BG_SHIFT_PCT), ("y", BG_SHIFT_PCT)] {
+            assert!(ts.contains(&format!("{k}: [{lo}, {hi}]")), "BG_LIMITS.{k}");
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

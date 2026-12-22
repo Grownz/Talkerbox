@@ -4,6 +4,9 @@
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
   import { api, errText } from './api'
+  import { normBackground, storedBackground, type Background } from './background'
+  import BackgroundControls from './BackgroundControls.svelte'
+  import BackgroundLayer from './BackgroundLayer.svelte'
   import Btn from './Btn.svelte'
   import { checker, hitEdge, hitPoint, ImageView } from './canvasView'
   import { fit } from './fit'
@@ -47,7 +50,8 @@
   import FacePanel from './FacePanel.svelte'
   import { faceParts } from './faceParts'
 
-  let { rig, onClose, onSaved }: { rig: Rig; onClose: () => void; onSaved: (r: Rig) => void } = $props()
+  /** `image`: the avatar's background image, if it is shown now. */
+  let { rig, image, onClose, onSaved }: { rig: Rig; image: string | null; onClose: () => void; onSaved: (r: Rig) => void } = $props()
 
   type EPart = { id: string; role: PartRole; label: string; polygon: Point[]; closed: boolean; pivot: Point | null; parent: string; lid: string; soft: SoftParams | null; joint: Point | null }
   /** Extra outlines of the mouth part: the open-mouth shape and the two lips. */
@@ -57,7 +61,7 @@
    * when the saved character has one). */
   type FillState = { mode: FillMode; rect: [number, number, number, number] | null; sig: string | null; img: ImageBitmap | null; png: Blob | null; stored: boolean }
   const NO_FILL: FillState = { mode: 'none', rect: null, sig: null, img: null, png: null, stored: false }
-  type Snapshot = { parts: EPart[]; subs: Subs; corners: [Point, Point] | null; mouthColor: string; warp: number; fill: FillState }
+  type Snapshot = { parts: EPart[]; subs: Subs; corners: [Point, Point] | null; mouthColor: string; warp: number; fill: FillState; place: Background }
   const NO_SUBS: Subs = { interior: { pts: [], closed: false }, lipUpper: { pts: [], closed: false }, lipLower: { pts: [], closed: false } }
   const SUB: Record<Sub, { what: string; colour: string }> = {
     interior: { what: 'the open mouth (the dark inside when the mouth is open)', colour: '#ffffff' },
@@ -112,7 +116,17 @@
   let selPoint = $state(-1)
   let hidden = $state.raw<Set<string>>(new Set())
   let newRole = $state<PartRole>('eyeL')
-  let preview = $state<'off' | 'checker' | 'green' | 'dark'>('off')
+  let preview = $state<'off' | 'checker' | 'green' | 'dark' | 'image'>('off')
+  /** Leaves editing: the animated figure, before the background image if there is one. */
+  const showPreview = () => {
+    if (preview === 'off') preview = image ? 'image' : 'checker'
+  }
+  /** Where the background image lies behind this character; `moving`: the pointer moves the image, not the view. */
+  let place = $state.raw(normBackground())
+  let moving = $state(false)
+  $effect(() => {
+    if (preview !== 'image') moving = false
+  })
   let pose = $state.raw<Pose>(REST)
   let playing = $state(false)
   let clean = $state('')
@@ -153,7 +167,7 @@
   const hasBrows = $derived(parts.some((p) => (p.role === 'browL' || p.role === 'browR') && p.closed))
   const limbs = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed)))
   const jointed = $derived(LIMB_ROLES.filter((r) => parts.some((p) => p.role === r && p.closed && p.joint)))
-  const key = () => JSON.stringify([parts, subs, corners, mouthColor, warp, fill.mode, fill.rect, fill.sig, !!fill.png])
+  const key = () => JSON.stringify([parts, subs, corners, mouthColor, warp, fill.mode, fill.rect, fill.sig, !!fill.png, place])
   const dirty = $derived(loaded && key() !== clean)
 
   $effect(() => {
@@ -198,7 +212,7 @@
       rigFill = { mode: fill.mode }
       if (fill.mode === 'ai' && fill.rect && (fill.png || fill.stored)) Object.assign(rigFill, { image: 'fill.png', rect: fill.rect, sig: fill.sig ?? undefined })
     }
-    return { rig: { ...base, parts: out, mouth, fill: rigFill, kind: deriveKind(out) }, error }
+    return { rig: { ...base, parts: out, mouth, fill: rigFill, background: storedBackground(place), kind: deriveKind(out) }, error }
   }
   const draft = $derived.by(() => build(false).rig)
   const fillPolys = $derived(fillPolygons(draft.parts))
@@ -224,6 +238,8 @@
   const hint = $derived(
     picking && preview === 'off'
       ? `Click the ${roleInfo(picking).label.toLowerCase()} on the image; right-click or Alt+click marks what does not belong to it, drag to draw a box around it. Enter or "Create" makes it a part; Esc cancels.`
+      : moving
+      ? 'Drag the background image to move it; the wheel changes its size. Press Done moving or Esc when it is in place.'
       : preview !== 'off'
       ? 'Preview: move the sliders or press Play demo; drag to pan. Switch the preview off to edit.'
       : !sel
@@ -258,6 +274,7 @@
           if (token === fillLoad && fill.stored && !fill.png) fill = { ...fill, img }
           else img.close()
         }, () => {})
+    place = normBackground(r.background)
     if (!parts.some((p) => p.id === selId)) selId = parts[0]?.id ?? null
     target = 'polygon'
     selPoint = -1
@@ -267,9 +284,9 @@
 
   // ---------- history ----------
   const history = new History<Snapshot>(
-    () => ({ parts, subs, corners, mouthColor, warp, fill }),
+    () => ({ parts, subs, corners, mouthColor, warp, fill, place }),
     (s) => {
-      ;({ parts, subs, corners, mouthColor, warp, fill } = s)
+      ;({ parts, subs, corners, mouthColor, warp, fill, place } = s)
       if (!parts.some((p) => p.id === selId)) selId = parts[0]?.id ?? null
       selPoint = -1
     },
@@ -278,12 +295,12 @@
   function setFillMode(mode: FillMode) {
     commit()
     fill = { ...fill, mode }
-    if (preview === 'off' && mode !== 'none') preview = 'checker'
+    if (mode !== 'none') showPreview()
   }
   function aiResult(r: AiFill) {
     commit()
     fill = { ...fill, rect: r.rect, sig: regionSig(fillPolys), img: r.img, png: r.png }
-    if (preview === 'off') preview = 'checker'
+    showPreview()
   }
 
   /** While picking, Undo removes the last Smart select point first. */
@@ -452,7 +469,7 @@
         preset && preset !== 'custom' ? { preset, ...SOFT_DEFAULTS[preset] } : { ...cur, ...patch, preset: preset ?? 'custom' }
       return { ...p, soft: next }
     })
-    if (preview === 'off') preview = 'checker'
+    showPreview()
   }
   /** Puts an elbow or knee halfway from the pivot to the part's farthest point (where it bends), or removes it. */
   function setJoint(id: string, on: boolean) {
@@ -483,7 +500,7 @@
   function togglePlay() {
     if (playing) return stopPlay()
     playing = true
-    if (preview === 'off') preview = 'checker'
+    showPreview()
     const t0 = performance.now()
     const step = (t: number) => {
       const s = (t - t0) / 1000
@@ -527,7 +544,7 @@
   }
   function setPose(k: keyof Pose, v: number) {
     stopPlay()
-    if (preview === 'off') preview = 'checker'
+    showPreview()
     pose = { ...pose, [k]: v }
   }
   function editSub(k: Sub) {
@@ -538,7 +555,7 @@
   function setViseme(v: Viseme) {
     viseme = v
     stopPlay()
-    if (preview === 'off') preview = 'checker'
+    showPreview()
     pose = { ...pose, mouth: VISEMES[v].open, wide: VISEMES[v].wide }
   }
   /** Physics of the soft parts in the preview, rebuilt when a part that matters to them changes. */
@@ -560,7 +577,7 @@
   }
   function nudge() {
     stopPlay()
-    if (preview === 'off') preview = 'checker'
+    showPreview()
     softBodies()?.nudge(2, -3) // sideways and up, so it swings both ways
     draw()
   }
@@ -593,7 +610,8 @@
     ctx.clearRect(0, 0, cw, ch)
     const css = getComputedStyle(canvas)
     const tok = (n: string) => css.getPropertyValue(n).trim()
-    if (preview !== 'off') {
+    // The background image is a layer behind the canvas.
+    if (preview !== 'off' && preview !== 'image') {
       ctx.fillStyle = preview === 'green' ? '#00ff00' : preview === 'dark' ? '#101114' : checker(ctx, tok('--surface'), tok('--surface-3'))
       ctx.fillRect(0, 0, cw, ch)
     }
@@ -874,6 +892,7 @@
       e.preventDefault()
       if (picking && smart.prompts.length) smart.clear()
       else if (picking) stopPick()
+      else if (moving) moving = false
       else void requestClose()
     } else if (mod && k === 's') {
       e.preventDefault()
@@ -1075,6 +1094,7 @@
           <option value="checker">Preview: checkerboard</option>
           <option value="green">Preview: green</option>
           <option value="dark">Preview: dark</option>
+          {#if image}<option value="image">Preview: image</option>{/if}
         </select><Icon name="chev-down" />
       </span>
     </div>
@@ -1403,6 +1423,24 @@
           {/if}
         </div>
 
+        <div class="fillsec" role="group" aria-label="Background image">
+          <span class="label">Background image</span>
+          <BackgroundControls
+            bind:place
+            bind:moving={() => moving, (on) => {
+              if (on) preview = 'image'
+              moving = on
+            }}
+            shown={!!image}
+            disabled={!loaded}
+            onBegin={() => {
+              begin()
+              preview = 'image'
+            }}
+            onEnd={end}
+          />
+        </div>
+
         <div class="pose">
           <div class="row">
             <span class="label">Preview</span>
@@ -1443,7 +1481,7 @@
                   oninput={(e) => {
                     begin()
                     warp = +e.currentTarget.value
-                    if (preview === 'off') preview = 'checker'
+                    showPreview()
                   }}
                   onchange={end}
                 /><output>{pct(warp)}</output></span
@@ -1505,6 +1543,7 @@
       </aside>
 
       <div class="stage" bind:this={wrap}>
+        <BackgroundLayer name={preview === 'image' ? image : null} bind:place {moving} onBegin={begin} onEnd={end} />
         <canvas
           bind:this={canvas}
           tabindex="0"

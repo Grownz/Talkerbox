@@ -5,6 +5,9 @@
   import { ask } from '@tauri-apps/plugin-dialog'
   import { onMount } from 'svelte'
   import { api, errText, type Settings } from './api'
+  import { normBackground, shownBackground, storedBackground } from './background'
+  import BackgroundControls from './BackgroundControls.svelte'
+  import BackgroundLayer from './BackgroundLayer.svelte'
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { MOODS, type Mood } from './emotion'
   import { testEnvelope } from './envelope'
@@ -137,6 +140,16 @@
     partFilter = ''
   }
 
+  // The global background image, if it is shown now: its place behind this character. `moving`: the pointer moves it, not the view.
+  const image = $derived(shownBackground(settings.avatarBg, settings.avatarBgImage))
+  let place = $state.raw(normBackground())
+  let cleanPlace = $state('')
+  let moving = $state(false)
+  let imageColour = $state('')
+  $effect(() => {
+    if (placing || !image) moving = false
+  })
+
   let host: HTMLDivElement
   let dialog: HTMLDivElement
 
@@ -214,7 +227,7 @@
   )
 
   const key = () => JSON.stringify(draft)
-  const dirty = $derived(loaded && key() !== clean)
+  const dirty = $derived(loaded && (key() !== clean || JSON.stringify(place) !== cleanPlace))
   const auto = $derived(autoMap(names))
   const resolved = $derived(resolveMap(draft.map, names))
   const targets = $derived(TARGETS.filter((t) => t !== 'lookUp' || !lookAt))
@@ -337,7 +350,7 @@
   $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
   $effect(() => {
-    puppet?.graphics(graphicsOf(settings.avatarGraphics))
+    puppet?.graphics(graphicsOf(settings.avatarGraphics), imageColour)
     // The anime look gives outlines to models that have none.
     outlines = puppet?.traits.outline ?? true
   })
@@ -398,6 +411,7 @@
     stopPlacing()
     activeZone = null
     draft = defaultLook3d()
+    place = normBackground()
   }
 
   async function save() {
@@ -406,7 +420,9 @@
     failed = false
     try {
       const sent = key()
-      base = await api.avatarSave({ ...base, look3d: $state.snapshot(draft) as Look3d })
+      const sentPlace = JSON.stringify(place)
+      base = await api.avatarSave({ ...base, look3d: $state.snapshot(draft) as Look3d, background: storedBackground(place) })
+      cleanPlace = sentPlace
       const s = afterSave(draft, key(), sent, base.look3d)
       if (s.draft !== draft) draft = s.draft
       clean = s.clean
@@ -457,6 +473,7 @@
         closeParts()
         partsWrap?.querySelector('button')?.focus()
       } else if (placing) stopPlacing()
+      else if (moving) moving = false
       else void requestClose()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
@@ -513,6 +530,8 @@
         api.avatarModelInfo(rig.id).then((m) => ((missingTextures = m.missingTextures ?? []), (plainMaterials = m.untranslatedMaterials ?? []), (conversionNotices = m.conversionNotices ?? [])), () => {})
         draft = normLook3d(fresh.look3d)
         clean = key()
+        place = normBackground(fresh.background)
+        cleanPlace = JSON.stringify(place)
         await loadPreview()
         if (!alive) return
         loaded = true
@@ -566,19 +585,22 @@
 
     <div class="body">
       <div class="preview">
-        <!-- svelte-ignore a11y_no_static_element_interactions (placing face parts needs a pointer on the model, the parts list has the buttons; the camera also has sliders) -->
-        <div
-          class="stage"
-          class:placing
-          class:grab={!!grab}
-          bind:this={host}
-          title={placing || drag ? undefined : 'Drag to move the view (with the right button also over a marker); the wheel zooms'}
-          onpointerdown={stageDown}
-          onpointermove={stageMove}
-          onpointerup={stageUp}
-          onpointercancel={() => (drag = grab = null)}
-          oncontextmenu={(e) => e.preventDefault()}
-        ></div>
+        <div class="view">
+          <BackgroundLayer name={image} bind:place {moving} onColour={(c) => (imageColour = c)} />
+          <!-- svelte-ignore a11y_no_static_element_interactions (placing face parts needs a pointer on the model, the parts list has the buttons; the camera also has sliders) -->
+          <div
+            class="stage"
+            class:placing
+            class:grab={!!grab}
+            bind:this={host}
+            title={placing || drag ? undefined : 'Drag to move the view (with the right button also over a marker); the wheel zooms'}
+            onpointerdown={stageDown}
+            onpointermove={stageMove}
+            onpointerup={stageUp}
+            onpointercancel={() => (drag = grab = null)}
+            oncontextmenu={(e) => e.preventDefault()}
+          ></div>
+        </div>
         {#if !loaded}<div class="stage-msg">{failed ? status : 'Loading model…'}</div>{/if}
         <div class="pv-bar">
           <button
@@ -821,6 +843,19 @@
           <button type="button" class="sm" disabled={!loaded} title="Framing, zoom and position back to the automatic framing" onclick={resetCamera}><Icon name="refresh" />Reset camera</button>
         </section>
 
+        <section aria-labelledby="m3-bg">
+          <h3 id="m3-bg">Background image</h3>
+          <BackgroundControls
+            bind:place
+            bind:moving={() => moving, (on) => {
+              if (on) stopPlacing()
+              moving = on
+            }}
+            shown={!!image}
+            disabled={!loaded}
+          />
+        </section>
+
         <section aria-labelledby="m3-swing">
           <h3 id="m3-swing">Swinging parts</h3>
           {#if traits.skeleton}
@@ -953,13 +988,19 @@
     flex-direction: column;
     gap: 8px;
   }
-  .stage {
+  .view {
+    position: relative;
     flex: 1;
     min-height: 160px;
     border: 1px solid var(--border);
     border-radius: var(--r);
     overflow: hidden;
     background: var(--surface-2);
+  }
+  /* Positioned, so it is drawn over the background image. */
+  .stage {
+    position: absolute;
+    inset: 0;
   }
   .stage-msg {
     position: absolute;

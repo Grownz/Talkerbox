@@ -256,6 +256,7 @@ mod tests {
                 "allow-avatar-image",
                 "allow-avatar-fill",
                 "allow-avatar-model",
+                "allow-avatar-background",
                 "allow-puppet-ready",
                 "allow-puppet-close",
                 "allow-puppet-dock",

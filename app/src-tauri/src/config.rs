@@ -41,6 +41,8 @@ pub struct Settings {
     pub ollama_autostart: bool,
     /// Avatar window background: "normal", "green" or "transparent".
     pub avatar_bg: String,
+    /// File name of the image behind the avatar in transparent mode (`background.rs`); None = no image. Owned by the backend.
+    pub avatar_bg_image: Option<String>,
     /// Avatar opacity 0-100: background alpha in transparent mode, figure opacity otherwise.
     pub avatar_opacity: u32,
     /// Strength 0-100 of the text-driven facial expression; 0 = off.
@@ -195,6 +197,7 @@ fn clamp_percents(s: &mut Settings) {
     }
     s.avatar3d_damping = s.avatar3d_damping.max(MIN_DAMPING_PCT);
     s.avatar_graphics.check();
+    s.avatar_bg_image = s.avatar_bg_image.take().filter(|n| crate::background::valid_file(n));
 }
 
 /// Template ids the UI offers (`TEMPLATES` in src/lib/systemPrompts.ts; a test keeps both lists in step).
@@ -238,6 +241,7 @@ impl Default for Settings {
             stt_device: None,
             ollama_autostart: true,
             avatar_bg: "normal".into(),
+            avatar_bg_image: None,
             avatar_opacity: 100,
             avatar_expression: 100,
             avatar_moods: MoodIntensity::default(),
@@ -337,6 +341,7 @@ fn from_ui(s: &mut Settings, ui: Settings) {
         tinyvoca_dir: s.tinyvoca_dir.take(),
         display_names: std::mem::take(&mut s.display_names),
         avatar_bounds: s.avatar_bounds.take(),
+        avatar_bg_image: s.avatar_bg_image.take(),
         avatar_on_top: s.avatar_on_top,
         ..ui
     }
@@ -469,6 +474,7 @@ mod tests {
             s.tinyvoca_dir = Some("D:/tv".into());
             s.display_names.insert("m".into(), "Name".into());
             s.avatar_bounds = Some([1.0, 2.0, 3.0, 4.0]);
+            s.avatar_bg_image = Some("background-1.png".into());
             s.avatar_on_top = true;
             s.last_model = Some("old".into());
         })
@@ -481,6 +487,8 @@ mod tests {
         assert_eq!((s.tts_engine, s.tinyvoca_dir.as_deref()), (TtsEngine::Tinyvoca, Some("D:/tv")));
         assert_eq!(s.display_names.get("m").map(String::as_str), Some("Name"));
         assert_eq!(s.avatar_bounds, Some([1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(s.avatar_bg_image.as_deref(), Some("background-1.png"));
+        assert_eq!(parse(br#"{"avatarBgImage":"../x.png"}"#).unwrap().avatar_bg_image, None);
         assert!(s.avatar_on_top);
         assert_eq!((s.last_model.as_deref(), s.stt_idle_secs), (Some("new"), 9));
         let _ = std::fs::remove_dir_all(&d);

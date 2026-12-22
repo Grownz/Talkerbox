@@ -1,4 +1,5 @@
 mod avatar;
+mod background;
 mod blend;
 mod config;
 mod discovery;
@@ -1471,6 +1472,9 @@ pub fn run() {
             avatar::puppet_set_opacity,
             avatar::puppet_set_voice,
             avatar::puppet_ready,
+            background::avatar_background_import,
+            background::avatar_background_remove,
+            background::avatar_background,
             rig::avatar_list,
             rig::avatar_import_image,
             rig::avatar_import_model,
