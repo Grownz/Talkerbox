@@ -29,7 +29,8 @@ import { jointKeys, shapeHumanoid } from './humanoidShape.ts'
 import type { Puppet } from './demoPuppet'
 import { envLight } from './envLight.ts'
 import { GRAPHICS_OFF, needsPost, renderRatio, type Graphics } from './graphics3d.ts'
-import { Post, TONE_MAPPING } from './post3d.ts'
+import { Post, TONE_MAPPING, patch } from './post3d.ts'
+import { Toon } from './toon3d.ts'
 import { REST, type Pose } from './rigRender.ts'
 import { faceDeltas, faceFrame, lidLines, lipPos, mouthInterior, solve3, surface, toPlane, type Extra } from './face3d.ts'
 import {
@@ -137,6 +138,8 @@ export interface Vrm3d {
   colliders: { shape: { radius: number }; radius: number }[]
   lights: { ambient: THREE.AmbientLight; key: THREE.DirectionalLight; fill: THREE.DirectionalLight; rim: THREE.DirectionalLight }
   shadow: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>
+  /** The figure's own shadow on the floor (graphics3d `groundShadow`), shown instead of `shadow`. */
+  floor: ReturnType<typeof floorShadow>
   /** Plain glTF: the generated surroundings (envLight.ts) behind `scene.environment`; null for VRM. */
   env: THREE.WebGLRenderTarget | null
   /** MToon outline materials (three-vrm draws the outline as a second material of each mesh). */
@@ -399,13 +402,13 @@ export function withoutMorphs<T>(root: THREE.Object3D, fn: () => T): T {
   }
 }
 
-/** The textures of a model's materials; MToon keeps its own in uniforms. */
-function modelTextures(root: THREE.Object3D): Set<THREE.Texture> {
+/** The textures of a model's materials and of the `kept` ones the anime look replaced; MToon keeps its own in uniforms. */
+function modelTextures(root: THREE.Object3D, kept: Iterable<THREE.Material> = []): Set<THREE.Texture> {
   const out = new Set<THREE.Texture>()
-  root.traverse((o) => {
-    for (const m of [(o as THREE.Mesh).material ?? []].flat())
-      for (const v of [...Object.values(m), ...Object.values((m as THREE.ShaderMaterial).uniforms ?? {}).map((u) => u?.value)]) if ((v as THREE.Texture | null)?.isTexture) out.add(v)
-  })
+  const materials = new Set(kept)
+  root.traverse((o) => [(o as THREE.Mesh).material ?? []].flat().forEach((m) => materials.add(m)))
+  for (const m of materials)
+    for (const v of [...Object.values(m), ...Object.values((m as THREE.ShaderMaterial).uniforms ?? {}).map((u) => u?.value)]) if ((v as THREE.Texture | null)?.isTexture) out.add(v)
   return out
 }
 
@@ -875,10 +878,11 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     lights.key.shadow.radius = 3
     lights.key.shadow.bias = -0.0005
     const shadow = blobShadow()
-    scene.add(shadow)
+    const floor = floorShadow()
+    scene.add(shadow, floor.mesh)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, env, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -1082,6 +1086,58 @@ function blobShadow() {
   return m
 }
 
+/** Darkest the figure's shadow on the floor gets (as the round one). */
+const FLOOR_SHADOW = 0.45
+/** How far it reaches from the feet before it has faded out, as a share of the figure's height. */
+const FLOOR_REACH = 0.9
+/** The key light must stand at least this high (degrees) to throw a shadow on the floor; below, the round one stays. */
+const FLOOR_MIN_ELEVATION = 10
+
+/**
+ * The figure's shadow on the floor: a plane that shows the key light's shadow map (the one of the self-shadow, so there
+ * is no further pass), softer and fainter with the distance from the feet
+ * and towards the edge of the view. `spread` is the plane's half side as a share
+ * of the shadow map's width and height.
+ */
+function floorShadow() {
+  const spread = new THREE.Vector2(1, 1)
+  const material = new THREE.ShadowMaterial({ opacity: FLOOR_SHADOW, depthWrite: false })
+  material.onBeforeCompile = (s) => {
+    s.uniforms.spread = { value: spread }
+    s.vertexShader = patch(s.vertexShader, /void main\(\) \{/, 'varying vec2 vFloor;\nvarying vec4 vView;\nvoid main() {\n  vFloor = position.xy;\n  vView = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );')
+    s.fragmentShader = patch(
+      patch(s.fragmentShader, /\( 1\.0 - getShadowMask\(\) \)/, 'floorShadow()'),
+      /void main\(\) \{/,
+      /* glsl */ `
+      varying vec2 vFloor;
+      varying vec4 vView;
+      uniform vec2 spread;
+      float floorShadow() {
+        float dark = 0.0;
+        #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+          DirectionalLightShadow s = directionalLightShadows[ 0 ];
+          float d = length( vFloor );
+          float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
+          vec4 c = vDirectionalShadowCoord[ 0 ];
+          // The map ends behind the figure; the floor further away is still in its shadow.
+          c.z = min( c.z, 0.9999 );
+          for ( int i = 0; i < 12; i ++ )
+            dark += 1.0 - getShadow( directionalShadowMap[ 0 ], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, c + vec4( vogelDiskSample( i, 12, phi ) * spread * mix( 0.01, 0.12, d ), 0.0, 0.0 ) );
+          // Gone before the edge of the view, where it would be cut off as a visible line.
+          vec2 e = 1.0 - abs( vView.xy / vView.w );
+          dark *= ( 1.0 - smoothstep( 0.1, 1.0, d ) ) * smoothstep( 0.0, 0.35, e.x ) * smoothstep( 0.0, 0.04, e.y ) / 12.0;
+        #endif
+        return dark;
+      }
+      void main() {`,
+    )
+  }
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material)
+  mesh.rotation.x = -Math.PI / 2
+  mesh.receiveShadow = true
+  return { mesh, spread }
+}
+
 export class VrmPuppet implements Puppet {
   private v: Vrm3d
   private host: HTMLElement
@@ -1115,6 +1171,11 @@ export class VrmPuppet implements Puppet {
   /** The graphics settings (graphics3d.ts), and the post-processing passes while they need any. */
   private gfx = GRAPHICS_OFF
   private post: Post | null = null
+  /** The toon materials while the anime look is on (not for VRM models). */
+  private toon: Toon | null = null
+  /** The figure stands before the green screen, not the app theme (for the light wrap, which also follows the theme switch). */
+  private green = false
+  private themed = new MutationObserver(() => this.post?.set(this.gfx, this.backdrop()))
   /** Longest side of a buffer the GPU can draw into, px. */
   private maxSide: number
   /** Size of the view, CSS px. */
@@ -1141,6 +1202,7 @@ export class VrmPuppet implements Puppet {
     this.ro.observe(host)
     this.resize()
     if (v.vrm.lookAt) v.vrm.lookAt.target = this.look
+    this.themed.observe(document.documentElement, { attributeFilter: ['data-theme'] })
     if (v.env) c.addEventListener('webglcontextrestored', this.relight)
   }
 
@@ -1152,13 +1214,19 @@ export class VrmPuppet implements Puppet {
     old?.dispose()
   }
 
-  /** The graphics settings of the app (graphics3d.graphicsOf), applied live. */
-  graphics(g: Graphics) {
+  /** The colour of the avatar background as displayed. */
+  private backdrop() {
+    return new THREE.Color(this.green ? '#00ff00' : getComputedStyle(document.documentElement).getPropertyValue('--win-bg').trim() || '#fff').convertLinearToSRGB()
+  }
+
+  /** The graphics settings of the app (graphics3d.graphicsOf), applied live. `green`: the figure stands before the green screen. */
+  graphics(g: Graphics, green = false) {
     const old = this.gfx
-    if ((Object.keys(g) as (keyof Graphics)[]).every((k) => g[k] === old[k])) return
+    if (green === this.green && (Object.keys(g) as (keyof Graphics)[]).every((k) => g[k] === old[k])) return
     this.gfx = g
+    this.green = green
     const { renderer, scene, camera, vrm, env, lights } = this.v
-    if (g.anisotropy !== old.anisotropy) for (const t of modelTextures(vrm.scene)) Object.assign(t, { anisotropy: g.anisotropy, needsUpdate: true })
+    if (g.anisotropy !== old.anisotropy) for (const t of modelTextures(vrm.scene, this.toon?.originals)) Object.assign(t, { anisotropy: g.anisotropy, needsUpdate: true })
     if (env && g.environment !== old.environment) this.relight()
     if (g.shadowMap !== old.shadowMap) {
       const s = lights.key.shadow
@@ -1174,8 +1242,8 @@ export class VrmPuppet implements Puppet {
       this.post = null
     }
     if (key) {
-      this.post ??= new Post(renderer, scene, camera, g)
-      this.post.set(g)
+      this.post ??= new Post(renderer, scene, camera, g, this.backdrop())
+      this.post.set(g, this.backdrop())
     }
     // The passes do the tone mapping themselves.
     renderer.toneMapping = key ? THREE.NoToneMapping : TONE_MAPPING[g.toneMapping]
@@ -1334,12 +1402,25 @@ export class VrmPuppet implements Puppet {
     key.shadow.intensity = level
     v.lights.ambient.color.setHex(l.ambient.color)
     v.lights.ambient.intensity = l.ambient.intensity
-    for (const m of v.outlines) m.visible = look.outline
-    v.shadow.visible = level > 0
+    const floor = this.gfx.groundShadow && key.castShadow && look.lightElevation >= FLOOR_MIN_ELEVATION
+    v.shadow.visible = level > 0 && !floor
     v.shadow.material.opacity = level
+    v.floor.mesh.visible = floor
+    if (floor && sf) {
+      const reach = FLOOR_REACH * (v.box.max.y - v.box.min.y)
+      v.floor.mesh.scale.setScalar(reach)
+      v.floor.mesh.position.y = v.shadow.position.y
+      v.floor.spread.set(reach / (sf.right - sf.left), reach / (sf.top - sf.bottom))
+    }
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
     this.applySprings()
     this.smooth(look.smooth)
+    // After the smooth shading, which gives a model without normals the ones its outlines need.
+    if (!this.gfx.animeLook) {
+      this.toon?.restore()
+      this.toon = null
+    } else if (v.skeleton) this.toon ??= new Toon(v.parts.flatMap((p) => p.meshes))
+    for (const m of this.outlines) m.visible = look.outline
     if (this.ro) this.resize()
   }
 
@@ -1376,15 +1457,19 @@ export class VrmPuppet implements Puppet {
     }
   }
 
+  private get outlines() {
+    return this.toon?.outlines ?? this.v.outlines
+  }
+
   /** The model's expression names (for the editor's choices) and whether it turns its eyes with lookAt. */
   get expressions() {
     return { names: this.v.names, lookAt: !!this.v.vrm.lookAt }
   }
 
-  /** For the editor: the parts that can be switched off; outlines exist (MToon) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone; the bone chains found by name; the zone kinds whose bone is missing. */
+  /** For the editor: the parts that can be switched off; outlines exist (MToon, or the anime look is on) and spring bones; a plain glTF model's skeleton and missing essential bones; a head bone; the bone chains found by name; the zone kinds whose bone is missing. */
   get traits() {
     return {
-      outline: this.v.outlines.length > 0,
+      outline: this.outlines.length > 0,
       springs: this.v.springs.length > 0,
       missingBones: this.v.missingBones,
       skeleton: this.v.skeleton,
@@ -1549,7 +1634,10 @@ export class VrmPuppet implements Puppet {
 
   destroy() {
     this.ro.disconnect()
+    this.themed.disconnect()
     this.post?.dispose()
+    // The model's own materials are freed with the scene.
+    this.toon?.restore()
     this.v.renderer.domElement.removeEventListener('webglcontextrestored', this.relight)
     release(this.v.renderer, this.v.scene)
   }

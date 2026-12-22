@@ -20,7 +20,7 @@
   const shown = $derived(graphicsOf(value))
   const PRESET_LABELS: Record<Preset, string> = { off: 'Off', low: 'Low', medium: 'Medium', high: 'High', custom: 'Custom' }
 
-  function set(key: keyof Graphics, v: string) {
+  function set(key: keyof Graphics, v: string | boolean) {
     value = changeGraphics(value, { [key]: typeof GRAPHICS_OFF[key] === 'number' ? +v : v })
   }
 </script>
@@ -43,6 +43,10 @@
       <output>{shown[key] ? `${shown[key]}%` : 'Off'}</output>
     </span>
   </label>
+{/snippet}
+
+{#snippet check(key: 'groundShadow' | 'animeLook', label: string, title: string)}
+  <label class="check" {title}><input type="checkbox" checked={shown[key]} onchange={(e) => set(key, e.currentTarget.checked)} />{label}</label>
 {/snippet}
 
 <button type="button" class="sm" popovertarget="graphics-menu" title="Rendering quality and effects of 3D characters"><Icon name="sliders" />Graphics</button>
@@ -71,6 +75,11 @@
     {@render slide('exposure', 'Exposure', shown.toneMapping === 'none' ? 'Choose a tone mapping first' : 'Brightness before tone mapping', shown.toneMapping === 'none')}
     {@render pick('environment', 'Surroundings', 'Light and reflections from around the figure; VRM models with toon materials do not use them')}
     {@render pick('look', 'Colour look', 'Changes the colours of the finished picture')}
+    {@render slide('lightWrap', 'Light wrap', "The background's colour (app theme or green screen) on the edges of the figure. On a green screen it tints the edges green, which makes keying harder")}
+    <div class="checks">
+      {@render check('groundShadow', 'Ground shadow', "The figure's own shadow on the floor, from the main light, instead of the round one; its strength is set per character in Edit model. With the main light lower than 10 degrees the round one stays")}
+      {@render check('animeLook', 'Anime look', 'Draws glTF, FBX, Blender and MMD models like VRM ones: toon shading with outlines. The model file stays as it is; VRM models do not change. Outlines are switched per character in Edit model')}
+    </div>
   </div>
   <p class="help">
     For the avatar window, the docked view and the preview in Edit model. Docked, the picture is drawn at no more than 1.5x, because it
@@ -123,6 +132,16 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
     gap: 10px 16px;
+  }
+  .checks {
+    display: grid;
+    align-content: center;
+    gap: 6px;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .select-wrap select {
     width: 100%;

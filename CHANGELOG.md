@@ -5,6 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- Graphics menu, Anime look: glTF, FBX, Blender and MMD characters are drawn with the MToon toon material of VRM models and with outlines; the model file is not changed and switching it off brings back the own materials. The "Outline" setting in Edit model now also applies to these characters while it is on. VRM characters do not change.
+- Graphics menu, Ground shadow: the figure's own soft shadow on the floor, from the main light, instead of the round one under the feet. It follows the animation and the shadow strength of the character. Part of the High preset. With the main light lower than 10 degrees the round shadow stays.
+- Graphics menu, Light wrap: a slider that lets the colour of the background (app theme or green screen) bleed onto the edges of the figure. On a green screen this makes keying harder.
+
 ## [0.12.0] - 2026-12-22
 
 ### Added

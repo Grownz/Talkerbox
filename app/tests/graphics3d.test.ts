@@ -13,14 +13,17 @@ test('off is the default, the plain renderer without passes', () => {
   assert.equal(GRAPHICS_OFF.shadowMap, SHADOW_MAP)
   assert.equal(needsPost(PRESET_GRAPHICS.low), false)
   assert.equal(needsPost(PRESET_GRAPHICS.high), true)
-  for (const change of [{ aa: 'fxaa' }, { sharpen: 5 }, { look: 'film' }, { bloom: 5 }] as const) assert.ok(needsPost({ ...GRAPHICS_OFF, ...change }))
+  // The anime look and the ground shadow are drawn with the scene; no preset changes the style.
+  assert.equal(needsPost({ ...GRAPHICS_OFF, animeLook: true, groundShadow: true }), false)
+  for (const g of Object.values(PRESET_GRAPHICS)) assert.deepEqual([g.animeLook, g.lightWrap, g.groundShadow], [false, 0, g === PRESET_GRAPHICS.high])
+  for (const change of [{ aa: 'fxaa' }, { sharpen: 5 }, { look: 'film' }, { bloom: 5 }, { lightWrap: 5 }] as const) assert.ok(needsPost({ ...GRAPHICS_OFF, ...change }))
 })
 
 test('a preset wins over stored values; custom values are checked', () => {
   assert.deepEqual(graphicsOf({ ...defaultGraphics(), bloom: 50 }), GRAPHICS_OFF)
   for (const p of ['off', 'low', 'medium', 'high'] as const) assert.deepEqual(graphicsOf({ ...PRESET_GRAPHICS[p], preset: 'custom' }), PRESET_GRAPHICS[p])
-  const bad = { preset: 'custom', anisotropy: 7, supersampling: '150', shadowMap: 2048, aa: 'toString', exposure: 1, sharpen: NaN, bloom: 900 }
-  assert.deepEqual(graphicsOf(bad as unknown as GraphicsSettings), { ...GRAPHICS_OFF, shadowMap: 2048, exposure: 25, bloom: 100 })
+  const bad = { preset: 'custom', anisotropy: 7, supersampling: '150', shadowMap: 2048, aa: 'toString', exposure: 1, sharpen: NaN, bloom: 900, groundShadow: true, animeLook: 1, lightWrap: 900 }
+  assert.deepEqual(graphicsOf(bad as unknown as GraphicsSettings), { ...GRAPHICS_OFF, shadowMap: 2048, exposure: 25, bloom: 100, groundShadow: true, lightWrap: 100 })
   assert.deepEqual(graphicsOf({ preset: 'constructor' } as unknown as GraphicsSettings), GRAPHICS_OFF)
 })
 

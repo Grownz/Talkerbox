@@ -111,6 +111,7 @@
   let status = $state('')
   let failed = $state(false)
   let puppet = $state.raw<VrmPuppet | null>(null)
+  let outlines = $state(true)
   let names = $state<string[]>([])
   let lookAt = $state(true)
   let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true, parts: [], chains: [], noAnchor: [] })
@@ -335,7 +336,11 @@
   let turn = $state(0)
   $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
-  $effect(() => puppet?.graphics(graphicsOf(settings.avatarGraphics)))
+  $effect(() => {
+    puppet?.graphics(graphicsOf(settings.avatarGraphics))
+    // The anime look gives outlines to models that have none.
+    outlines = puppet?.traits.outline ?? true
+  })
   /** Own spring values start from the global ones, so nothing jumps; without them the global sliders apply. */
   function setOwnSprings(own: boolean) {
     if (own) draft.springs = { stiffness: settings.avatar3dStiffness, damping: settings.avatar3dDamping }
@@ -785,8 +790,8 @@
           {@render slider('lightIntensity', 'Light strength', '%', 'Brightness of the lights', 5)}
           {@render slider('ambient', 'Ambient light', '%', 'Light from all sides: higher values soften the shading', 5)}
           <div class="checks">
-            <label title={traits.outline ? "The model's outlines (toon style)" : 'The outline needs a MToon (VRM) model; this model has none'}
-              ><input type="checkbox" bind:checked={draft.outline} disabled={!loaded || !traits.outline} />Outline</label
+            <label title={outlines ? "The model's outlines (toon style)" : 'This model has no outlines of its own; Anime look in the Graphics menu of the Avatar card draws them'}
+              ><input type="checkbox" bind:checked={draft.outline} disabled={!loaded || !outlines} />Outline</label
             >
             <label title="A soft shadow under the feet and the shadow the model casts on itself"><input type="checkbox" bind:checked={draft.shadow} disabled={!loaded} />Shadow</label>
           </div>

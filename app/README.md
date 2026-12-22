@@ -458,11 +458,18 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   The `look3d` ranges and defaults, the targets and the spring bounds are kept equal in Rust and TypeScript by tests
   on both sides (`model3d::tests::look3d_limits_match_the_ui`, `tests/look3d.test.ts`, `tests/view3d.test.ts`).
 - **Graphics settings of the 3D view** (`Settings.avatarGraphics`, `GraphicsMenu.svelte`; choices, presets and render
-  resolution in `src/lib/graphics3d.ts`, checked again in `config.rs`): without edge smoothing, sharpening, bloom or a
-  colour look the scene is drawn straight to the canvas. With one of them `src/lib/post3d.ts` draws it into a multisampled
+  resolution in `src/lib/graphics3d.ts`, checked again in `config.rs`): without edge smoothing, sharpening, bloom, light
+  wrap or a colour look the scene is drawn straight to the canvas. With one of them `src/lib/post3d.ts` draws it into a multisampled
   half-float buffer and runs three.js passes over premultiplied colours; three's FXAA and SMAA shaders are changed at run
   time to respect alpha (a test fails when an update of three.js changes those lines). `src/lib/envLight.ts` renders the
-  surroundings of PBR materials.
+  surroundings of PBR materials. *Anime look* (`src/lib/toon3d.ts`): `VrmPuppet.setLook` swaps the materials of the
+  model's own meshes (not the generated face parts) for three-vrm's `MToonMaterial` plus an outline material, as three-vrm
+  builds them for VRM files, and keeps the originals to put them back. Materials with transmission stay as they are, blended ones
+  without depth get no outline, and textures on another UV set than the colour texture are left out. *Ground shadow*
+  (`floorShadow` in `vrmPuppet.ts`): a `ShadowMaterial` plane that samples the key light's existing shadow map with a
+  blur that grows with the distance from the feet; no further render pass. *Light wrap* (`WrapPass` in `post3d.ts`)
+  blurs the alpha channel and mixes the background colour (`--win-bg`, or green in the avatar window with the green
+  screen) into pixels the figure covers by more than half; alpha is not changed.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
   200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
@@ -491,7 +498,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `VRMExpression` bound to every mesh that has it (`groupMorphs`), so the mapping, `autoMap`, the mood splits and
   `missingExpressionPresets` work unchanged. There is no lookAt (thinking tilts the head; the editor lists Look up),
   no spring data (see Swinging parts below; while nothing swings, a note replaces the editor's collision slider) and
-  no MToon (the outline checkbox is disabled with a hint). The arms are lowered by `armRestDown` (`pose3d.ts`): the shoulder-to-elbow
+  no MToon (the outline checkbox is disabled with a hint while the anime look is off). The arms are lowered by `armRestDown` (`pose3d.ts`): the shoulder-to-elbow
   direction in the front view decides how far, so T-pose, A-pose and hanging arms all end at the VRM rest angle
   (`ARM_DOWN`, about 70 degrees below horizontal) and the arm gestures keep their limits relative to it. A model
   outside 0.5-3 m tall is scaled to 1.6 m (the bust framing works in metres). Its PBR materials get a generated

@@ -94,8 +94,11 @@ spoken replies:
   **Graphics** next to the "Avatar window" switch sets the rendering quality of all 3D characters, for the window, the
   docked view and the preview in Edit model: presets (Off, Low, Medium, High) or your own mix of edge smoothing,
   supersampling, texture filtering, shadow detail, sharpening, bloom, tone mapping with exposure, surroundings (light and
-  reflections; not used by the toon materials of VRM models) and colour looks. Off is the default; supersampling costs
-  the most graphics power. The presets do not use tone mapping, surroundings or colour looks.
+  reflections; not used by the toon materials of VRM models), colour looks, light wrap (the colour of the app theme or
+  the green screen on the edges of the figure; on a green screen it makes keying harder), ground shadow (the figure's own
+  shadow on the floor instead of the round one) and Anime look (glTF, FBX, Blender and MMD models get the toon shading
+  and outlines of VRM models; the file is not changed). Off is the default; supersampling costs
+  the most graphics power. The presets do not use tone mapping, surroundings, colour looks, light wrap or Anime look.
   A `.glb` model needs a skeleton (a skinned mesh); unrigged models are refused. Its bones are recognised by their
   names (Mixamo, Ready Player Me/Avaturn, VRoid, Unreal, Blender Rigify, Daz, Character Creator, 3ds Max Biped, Maya HumanIK and generic
   Left/Right or .L/.R names). When the names say nothing (auto-riggers often write `bone_0`, `bone_1` …), the bones are
@@ -107,7 +110,7 @@ spoken replies:
   model lists the missing ones. Its morph targets serve as expressions
   (ARKit, Oculus viseme and VRoid names are detected); without morph targets the face does not move, head and arms
   still do. A `.glb` has no eye bones for looking up (thinking tilts the head), no spring bones (only named bone chains and
-  zones swing) and no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
+  zones swing) and, without Anime look, no toon outline; it is shown with its own PBR materials. Its licence is read from the usual fields (for example a
   Creative Commons id such as CC-BY-4.0, as Sketchfab writes it); anything else is shown as not stated.
   An MMD model is imported from its `.pmx` file (its textures are read from the folder the `.pmx` is in and its
   subfolders, never from elsewhere) or from a `.zip` that holds it (the largest `.pmx` in the zip is used). It is
@@ -116,7 +119,7 @@ spoken replies:
   group morphs of vertex morphs work, and the arms are lowered from its A-pose. BMP, TGA, TIFF and GIF textures are
   converted to PNG; a texture that is missing or cannot be used (for example DDS) is listed in the Licence panel and
   in Edit model, and its part shows a flat colour. Not used: toon and sphere textures (the model gets the same plain
-  shading as a `.glb`, no outline), physics (hair, tail and skirt bones swing by their names instead), IK, and bone, material and UV morphs. MMD
+  shading as a `.glb`; outlines only with Anime look), physics (hair, tail and skirt bones swing by their names instead), IK, and bone, material and UV morphs. MMD
   models state their terms of use as free text in the model comment; the Licence panel shows it, every permission
   counts as not stated, and exporting always asks. The older `.pmd` format and `.vmd`/`.vpd` motion and pose files
   are not supported. A zip made on Japanese Windows may store file names in a legacy encoding: textures with

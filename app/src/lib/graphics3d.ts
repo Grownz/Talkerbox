@@ -14,7 +14,7 @@ export const CHOICES = {
   look: { none: 'None', warm: 'Warm', film: 'Film', pastel: 'Pastel' },
 } as const
 /** [min, max] of the sliders, percent. */
-export const GRAPHICS_LIMITS = { exposure: [25, 200], sharpen: [0, 100], bloom: [0, 100] } as const
+export const GRAPHICS_LIMITS = { exposure: [25, 200], sharpen: [0, 100], bloom: [0, 100], lightWrap: [0, 100] } as const
 
 export type ToneMapping = keyof typeof CHOICES.toneMapping
 export type Environment = keyof typeof CHOICES.environment
@@ -39,6 +39,12 @@ export interface Graphics {
   look: ColourLook
   /** Percent: glow around bright areas. */
   bloom: number
+  /** The figure's shadow on the floor from the key light instead of the round one under the feet. */
+  groundShadow: boolean
+  /** Models with PBR materials are drawn with the toon material of VRM models and outlines (toon3d.ts). */
+  animeLook: boolean
+  /** Percent: the colour of the avatar background on the figure's edges. */
+  lightWrap: number
 }
 export const PRESETS = ['off', 'low', 'medium', 'high', 'custom'] as const
 export type Preset = (typeof PRESETS)[number]
@@ -48,13 +54,13 @@ export interface GraphicsSettings extends Graphics {
 }
 
 /** Exactly the plain renderer: no extra pass and no extra cost. */
-export const GRAPHICS_OFF: Graphics = { anisotropy: 1, supersampling: 100, shadowMap: 1024, toneMapping: 'none', exposure: 100, environment: 'room', aa: 'none', sharpen: 0, look: 'none', bloom: 0 }
-/** The presets raise the quality and leave the colours and the light alone. */
+export const GRAPHICS_OFF: Graphics = { anisotropy: 1, supersampling: 100, shadowMap: 1024, toneMapping: 'none', exposure: 100, environment: 'room', aa: 'none', sharpen: 0, look: 'none', bloom: 0, groundShadow: false, animeLook: false, lightWrap: 0 }
+/** The presets raise the quality and leave the colours, the light and the style alone. */
 export const PRESET_GRAPHICS: Record<Exclude<Preset, 'custom'>, Graphics> = {
   off: GRAPHICS_OFF,
   low: { ...GRAPHICS_OFF, anisotropy: 4, shadowMap: 2048 },
   medium: { ...GRAPHICS_OFF, anisotropy: 8, shadowMap: 2048, aa: 'smaa', sharpen: 20 },
-  high: { ...GRAPHICS_OFF, anisotropy: 16, supersampling: 150, shadowMap: 4096, aa: 'smaa', sharpen: 20, bloom: 25 },
+  high: { ...GRAPHICS_OFF, anisotropy: 16, supersampling: 150, shadowMap: 4096, aa: 'smaa', sharpen: 20, bloom: 25, groundShadow: true },
 }
 const KEYS = Object.keys(GRAPHICS_OFF) as (keyof Graphics)[]
 
@@ -69,6 +75,8 @@ export function graphicsOf(raw: Partial<GraphicsSettings> | null | undefined): G
     const v = raw![k]
     if (k in CHOICES) {
       if (Object.hasOwn(CHOICES[k as keyof typeof CHOICES], v as string) && typeof v === typeof GRAPHICS_OFF[k]) out[k] = v
+    } else if (typeof GRAPHICS_OFF[k] === 'boolean') {
+      if (typeof v === 'boolean') out[k] = v
     } else if (typeof v === 'number' && Number.isFinite(v)) {
       const [lo, hi] = GRAPHICS_LIMITS[k as keyof typeof GRAPHICS_LIMITS]
       out[k] = Math.min(hi, Math.max(lo, v))
@@ -86,7 +94,7 @@ export function choosePreset(s: GraphicsSettings, preset: Preset): GraphicsSetti
 export const changeGraphics = (s: GraphicsSettings, change: Partial<Graphics>): GraphicsSettings => ({ ...graphicsOf(s), ...change, preset: 'custom' })
 
 /** Whether the picture needs the post-processing passes (post3d.ts); without them it is drawn straight to the canvas. */
-export const needsPost = (g: Graphics) => g.aa !== 'none' || g.sharpen > 0 || g.look !== 'none' || g.bloom > 0
+export const needsPost = (g: Graphics) => g.aa !== 'none' || g.sharpen > 0 || g.look !== 'none' || g.bloom > 0 || g.lightWrap > 0
 
 /** Most pixels supersampling may lead to (twice a 4K screen); the passes keep several buffers of that size. */
 const MAX_PIXELS = 2 * 3840 * 2160

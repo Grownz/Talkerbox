@@ -116,6 +116,10 @@ pub struct Graphics {
     pub look: String,
     /// Percent.
     pub bloom: u32,
+    pub ground_shadow: bool,
+    pub anime_look: bool,
+    /// Percent.
+    pub light_wrap: u32,
 }
 
 impl Default for Graphics {
@@ -132,6 +136,9 @@ impl Default for Graphics {
             sharpen: 0,
             look: "none".into(),
             bloom: 0,
+            ground_shadow: false,
+            anime_look: false,
+            light_wrap: 0,
         }
     }
 }
@@ -167,6 +174,7 @@ impl Graphics {
         self.exposure = self.exposure.clamp(25, 200);
         self.sharpen = self.sharpen.min(100);
         self.bloom = self.bloom.min(100);
+        self.light_wrap = self.light_wrap.min(100);
     }
 }
 
@@ -566,8 +574,8 @@ mod tests {
         // A settings file from before the graphics settings existed.
         assert_eq!(parse(br#"{"avatarOpacity":80}"#).unwrap().avatar_graphics, Graphics::default());
         // Unknown choices fall back one by one, sliders are clamped, the rest stays.
-        let g = parse(br#"{"avatarGraphics":{"preset":"custom","anisotropy":7,"shadowMap":2048,"aa":"taa","look":"film","exposure":5,"bloom":900}}"#).unwrap().avatar_graphics;
-        let want = Graphics { preset: "custom".into(), shadow_map: 2048, look: "film".into(), exposure: 25, bloom: 100, ..Graphics::default() };
+        let g = parse(br#"{"avatarGraphics":{"preset":"custom","anisotropy":7,"shadowMap":2048,"aa":"taa","look":"film","exposure":5,"bloom":900,"groundShadow":true,"animeLook":true,"lightWrap":101}}"#).unwrap().avatar_graphics;
+        let want = Graphics { preset: "custom".into(), shadow_map: 2048, look: "film".into(), exposure: 25, bloom: 100, ground_shadow: true, anime_look: true, light_wrap: 100, ..Graphics::default() };
         assert_eq!(g, want);
         // Saved from the UI and read back; a wrongly typed value resets only the graphics settings.
         let mut s = Settings::default();

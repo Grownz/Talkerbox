@@ -1,9 +1,10 @@
 // Post-processing of the 3D view (graphics3d.ts): the scene goes into a multisampled half-float buffer, then bloom,
-// tone mapping with the colour look, edge smoothing and sharpening, using the passes of three.js. The canvas is
+// tone mapping with the colour look, light wrap, edge smoothing and sharpening, using the passes of three.js. The canvas is
 // transparent with premultiplied alpha, so every pass works on premultiplied colours and keeps rgb <= alpha.
 import * as THREE from 'three'
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js'
+import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js'
@@ -24,7 +25,7 @@ const BLOOM_SIZES = [1, 0.7, 0.4, 0, 0]
 const BLOOM_THRESHOLD = 0.8
 
 /** `src` with every match of `from` replaced; a match is required, so an update of three.js cannot drop a change silently. */
-function patch(src: string, from: RegExp, to: string) {
+export function patch(src: string, from: RegExp, to: string) {
   const out = src.replace(from, to)
   if (out === src) throw new Error(`Shader source has changed: ${from}`)
   return out
@@ -102,16 +103,88 @@ const sharpenShader = {
     }`,
 }
 
+/** Height (px) of the blurred picture of the figure's shape: the light wrap is equally wide at every resolution. */
+const WRAP_HEIGHT = 256
+/** Light wrap at 100 %: share of the background's colour at the very edge. */
+const WRAP_STRENGTH = 0.75
+const blurShader = {
+  uniforms: { tDiffuse: { value: null }, stride: { value: new THREE.Vector2() } },
+  vertexShader: CopyShader.vertexShader,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 stride;
+    varying vec2 vUv;
+    void main() {
+      float sum = 0.0;
+      float all = 0.0;
+      for ( int i = - 6; i <= 6; i ++ ) {
+        float w = exp( - 0.125 * float( i * i ) );
+        sum += w * min( texture2D( tDiffuse, vUv + float( i ) * stride ).a, 1.0 );
+        all += w;
+      }
+      gl_FragColor = vec4( sum / all );
+    }`,
+}
+/** The nearer the edge, the more of the background's colour. Only where the figure covers more than half the pixel, so the shadow on the floor (alpha 0.45 at most) stays as it is. */
+const wrapShader = {
+  uniforms: { tDiffuse: { value: null }, tShape: { value: null }, amount: { value: 0 }, backdrop: { value: new THREE.Color() } },
+  vertexShader: CopyShader.vertexShader,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tShape;
+    uniform float amount;
+    uniform vec3 backdrop;
+    varying vec2 vUv;
+    void main() {
+      vec4 t = texture2D( tDiffuse, vUv );
+      float w = clamp( 2.0 - 2.0 * texture2D( tShape, vUv ).a, 0.0, 1.0 );
+      gl_FragColor = vec4( mix( t.rgb, backdrop * t.a, amount * w * smoothstep( 0.5, 1.0, t.a ) ), t.a );
+    }`,
+}
+/** Light wrap: the background's colour on the figure's edges, on display colours. Alpha stays. */
+class WrapPass extends Pass {
+  readonly mix = new THREE.ShaderMaterial(wrapShader)
+  private blur = new THREE.ShaderMaterial(blurShader)
+  private quad = new FullScreenQuad()
+  private shapes = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false }))
+
+  setSize(w: number, h: number) {
+    for (const s of this.shapes) s.setSize(Math.max(1, Math.round((w * WRAP_HEIGHT) / h)), WRAP_HEIGHT)
+  }
+
+  render(renderer: THREE.WebGLRenderer, write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget) {
+    const [a, b] = this.shapes
+    const draw = (m: THREE.ShaderMaterial, from: THREE.Texture, to: THREE.WebGLRenderTarget | null) => {
+      m.uniforms.tDiffuse.value = from
+      this.quad.material = m
+      renderer.setRenderTarget(to)
+      this.quad.render(renderer)
+    }
+    const stride = this.blur.uniforms.stride.value as THREE.Vector2
+    stride.set(1.3 / a.width, 0)
+    draw(this.blur, read.texture, a)
+    stride.set(0, 1.3 / a.height)
+    draw(this.blur, a.texture, b)
+    this.mix.uniforms.tShape.value = b.texture
+    draw(this.mix, read.texture, this.renderToScreen ? null : write)
+  }
+
+  dispose() {
+    for (const x of [this.mix, this.blur, this.quad, ...this.shapes]) x.dispose()
+  }
+}
+
 export class Post {
   /** Settings with another key need other passes: a new Post. The rest is set by `set`. */
-  static key = (g: Graphics) => [g.toneMapping, g.aa, g.bloom > 0, g.sharpen > 0].join()
+  static key = (g: Graphics) => [g.toneMapping, g.aa, g.bloom > 0, g.lightWrap > 0, g.sharpen > 0].join()
   readonly key: string
   private composer: EffectComposer
   private bloom: UnrealBloomPass | null = null
   private output: ShaderPass
+  private wrap: WrapPass | null = null
   private sharpen: ShaderPass | null = null
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, g: Graphics) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, g: Graphics, backdrop: THREE.Color) {
     this.key = Post.key(g)
     // The composer copies this target; the scene is drawn into the copy, only that one needs samples and depth.
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })
@@ -125,6 +198,7 @@ export class Post {
     }
     this.composer.addPass((this.output = new ShaderPass(outputShader)))
     if (g.toneMapping !== 'none') this.output.material.defines.TONE_FUNCTION = TONE_FUNCTION[g.toneMapping]
+    if (g.lightWrap) this.composer.addPass((this.wrap = new WrapPass()))
     if (g.aa === 'fxaa') {
       const pass = new FXAAPass()
       pass.material.fragmentShader = fxaaAlpha(pass.material.fragmentShader)
@@ -138,10 +212,15 @@ export class Post {
       this.composer.addPass(pass)
     }
     if (g.sharpen) this.composer.addPass((this.sharpen = new ShaderPass(sharpenShader)))
-    this.set(g)
+    this.set(g, backdrop)
   }
 
-  set(g: Graphics) {
+  /** `backdrop`: colour of the avatar background as displayed (sRGB values), for the light wrap. */
+  set(g: Graphics, backdrop: THREE.Color) {
+    if (this.wrap) {
+      this.wrap.mix.uniforms.amount.value = (WRAP_STRENGTH * g.lightWrap) / 100
+      this.wrap.mix.uniforms.backdrop.value.copy(backdrop)
+    }
     if (this.bloom) this.bloom.strength = (BLOOM_STRENGTH * g.bloom) / 100
     if (this.sharpen) this.sharpen.uniforms.amount.value = g.sharpen / 100
     const u = this.output.uniforms

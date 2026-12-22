@@ -86,6 +86,8 @@
     let loading = 0
     /** The shown 3D character and what it was built from: a saved edit of the rest is applied to it without a reload. */
     let live: { id: string; key: string; puppet: Vrm } | null = null
+    // Docked, the green screen is not shown: the theme's background is behind the figure.
+    const graphics = () => puppet.graphics?.(graphicsOf(opts.graphics), opts.bg === 'green' && !docked)
     // Swaps to the saved character, or back to the demo figure when there is none or it cannot be loaded.
     async function show(id: string | null) {
       const token = ++loading
@@ -134,6 +136,7 @@
       puppet = next ?? new DemoPuppet(host)
       live = next3d
       puppet.springs?.(opts.stiffness, opts.damping)
+      graphics()
       URL.revokeObjectURL(imageUrl)
       imageUrl = next ? url : ''
     }
@@ -196,7 +199,7 @@
         opts = sliding ? { ...e.payload, opacity: opts.opacity } : e.payload
         gen.setExpression(opts.expression, opts.moods)
         puppet.springs?.(opts.stiffness, opts.damping)
-        puppet.graphics?.(graphicsOf(opts.graphics))
+        graphics()
         // A saved edit (new rev) reloads the same character.
         const key = opts.character ? `${opts.character}#${opts.rev ?? 0}` : 'demo'
         if (key !== shown) {
