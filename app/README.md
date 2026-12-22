@@ -564,7 +564,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   nothing is drawn while the view is paused (same rule as the 2D figure). A resize renders at once (no flicker).
   `destroy` disposes geometries, materials, textures and skeletons (`VRMUtils.deepDispose`), the renderer and forces
   a context loss; a superseded load is disposed the same way. When the GPU driver resets, three.js restores the
-  context and uploads everything again; the generated room light of plain glTF models is rendered again. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
+  context and uploads everything again; the generated room light of plain glTF models is rendered again. Measured on a desktop GPU with a 10.8 MB VRM 1.0 sample
   (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame, of which the
   spring bones take about 0.16 ms per step.
 - **Model editor** ("Edit model" on a 3D character, `src/lib/Model3dEditor.svelte`, pure helpers in
