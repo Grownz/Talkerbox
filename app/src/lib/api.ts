@@ -375,10 +375,10 @@ export const api = {
   avatarFill: async (id: string) => new Blob([await invoke<ArrayBuffer>('avatar_fill', { id })], { type: 'image/png' }),
   /** The raw model file (`model.vrm` or `model.glb`) of a 3D character, for the 3D view. */
   avatarModel: (id: string) => invoke<ArrayBuffer>('avatar_model', { id }),
-  /** Stores the AI fill PNG of a character; call right before `avatarSave` with a rig that references it. */
   /** Stores a rendered preview PNG (at most 1024 px per side) as the image of a 3D character; returns the updated rig. */
   avatarSetThumbnail: async (id: string, png: Blob) =>
     invoke<Rig>('avatar_set_thumbnail', new Uint8Array(await png.arrayBuffer()), { headers: { 'x-id': id } }),
+  /** Stores the AI fill PNG of a character; call right before `avatarSave` with a rig that references it. */
   avatarSaveFill: async (id: string, png: Blob) =>
     invoke<void>('avatar_save_fill', new Uint8Array(await png.arrayBuffer()), { headers: { 'x-id': id } }),
 

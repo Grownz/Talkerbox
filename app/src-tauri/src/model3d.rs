@@ -22,7 +22,7 @@ pub const MAX_TEXTURES: usize = 1_000;
 pub const MAX_IMAGES: usize = 1_000;
 /// Largest single embedded image (bytes as stored, PNG/JPEG/WebP/AVIF compressed).
 pub const MAX_EMBEDDED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-/// Sum over all primitives (index count / 3 for triangle lists).
+/// Sum over all primitives (index count / 3 for triangle lists), as often as nodes draw them.
 pub const MAX_TRIANGLES: u64 = 1_000_000;
 /// Joints of the largest skin (bones that deform one mesh).
 pub const MAX_JOINTS: usize = 1_024;
@@ -33,6 +33,14 @@ pub const MAX_TEXTURE_GPU_BYTES: u64 = 1024 * 1024 * 1024;
 /// Accessors the renderer allocates fresh instead of viewing the file's data: those without a buffer view (zero-filled,
 /// `count` elements) and sparse ones (copied). Their decoded bytes together at most this much.
 pub const MAX_ALLOCATED_ACCESSOR_BYTES: u64 = 512 * 1024 * 1024;
+/// Vertex positions of all meshes together; shared accessors count once.
+pub const MAX_VERTICES: u64 = 10_000_000;
+/// Graphics memory of all morph targets: the renderer takes 16 bytes per vertex, target and attribute (position, normal,
+/// colour), for the vertices a primitive uses.
+pub const MAX_MORPH_BYTES: u64 = 1024 * 1024 * 1024;
+/// Buffer views together. The renderer copies each one it uses, so views that overlap multiply the file's data; those of
+/// a sound file add up to at most its size.
+pub const MAX_VIEW_BYTES: u64 = 2 * MAX_MODEL_BYTES;
 /// Licence texts and names are cut to this many characters, lists to `MAX_LIST` entries.
 const MAX_TEXT_CHARS: usize = 2_000;
 /// An MMD model's comment (its terms of use) is cut to this many characters.
@@ -202,7 +210,7 @@ pub const FACE_ROLES: [&str; 9] = ["eyeL", "eyeR", "browL", "browR", "lipU", "li
 /// Largest landmark coordinate, head-bone space in the model's units (`MAX_FACE_COORD` in src/lib/look3d.ts).
 pub const MAX_FACE_COORD: f64 = 10000.0;
 /// Longest stored expression or joint name (`MAX_EXPRESSION_CHARS` in src/lib/look3d.ts).
-pub const MAX_EXPRESSION_CHARS: usize = 64;
+pub const MAX_EXPRESSION_CHARS: usize = 128;
 /// Most entries of `Look3d::hidden` and the longest one (`MAX_HIDDEN_PARTS` and `MAX_PART_CHARS` in src/lib/look3d.ts).
 pub const MAX_HIDDEN_PARTS: usize = 1000;
 pub const MAX_PART_CHARS: usize = 128;
@@ -445,6 +453,70 @@ fn check_accessors(g: &Value, views: &[(usize, usize, u64)]) -> Result<(), Strin
     Ok(())
 }
 
+/// How often the nodes draw each mesh. The node graph must be the forest glTF asks for: every child exists, has one
+/// parent and is not its own ancestor (the renderer would recurse without end).
+fn mesh_uses(g: &Value) -> Result<Vec<u64>, String> {
+    let bad = || format!("{DAMAGED} (its nodes do not form a tree)");
+    let nodes = arr(g, "nodes");
+    let mut uses = vec![0u64; arr(g, "meshes").len()];
+    let mut has_parent = vec![false; nodes.len()];
+    for n in nodes {
+        for c in arr(n, "children") {
+            let c = c.as_u64().and_then(|c| has_parent.get_mut(usize::try_from(c).ok()?)).ok_or_else(bad)?;
+            if std::mem::replace(c, true) {
+                return Err(bad());
+            }
+        }
+        if n.get("mesh").is_some() {
+            // Instances of the mesh (EXT_mesh_gpu_instancing): one per element of its attributes.
+            let instanced = n.get("extensions").and_then(|e| e.get("EXT_mesh_gpu_instancing")?.get("attributes")?.as_object());
+            let copies = instanced.map_or(1, |a| {
+                let count = |v: &Value| arr(g, "accessors").get(usize::try_from(v.as_u64()?).ok()?)?.get("count")?.as_u64();
+                a.values().filter_map(count).max().unwrap_or(1).max(1)
+            });
+            let u = index(n, "mesh").and_then(|m| uses.get_mut(m)).ok_or_else(|| format!("{DAMAGED} (a node has a mesh that does not exist)"))?;
+            *u = u.saturating_add(copies);
+        }
+    }
+    // With one parent each, whatever cannot be reached from a root is a loop.
+    let mut todo: Vec<usize> = (0..nodes.len()).filter(|&i| !has_parent[i]).collect();
+    let mut reached = 0;
+    while let Some(i) = todo.pop() {
+        reached += 1;
+        todo.extend(arr(&nodes[i], "children").iter().filter_map(|c| c.as_u64().map(|c| c as usize)));
+    }
+    if reached < nodes.len() { Err(bad()) } else { Ok(uses) }
+}
+
+/// The vertex positions of every mesh and morph target are finite numbers (one NaN makes the whole figure vanish), and
+/// there are at most `MAX_VERTICES`. The accessors have passed `check_accessors`.
+fn check_positions(g: &Value, bin: &[u8], views: &[(usize, usize, u64)]) -> Result<(), String> {
+    let sets = arr(g, "meshes").iter().flat_map(|m| arr(m, "primitives")).flat_map(|p| p.get("attributes").into_iter().chain(arr(p, "targets")));
+    let used: std::collections::BTreeSet<usize> = sets.filter_map(|s| index(s, "POSITION")).collect();
+    let mut vertices = 0u64;
+    for a in used.into_iter().filter_map(|i| arr(g, "accessors").get(i)) {
+        let count = index(a, "count").unwrap_or(0);
+        let sparse = a.get("sparse");
+        let stored = sparse.and_then(|s| Some((s.get("values")?, index(s, "count")?)));
+        // Floats only: quantised positions are integers.
+        let float = a.get("componentType").and_then(Value::as_u64) == Some(5126);
+        for (p, n) in [(a, count)].into_iter().chain(stored) {
+            let Some(&(off, len, stride)) = index(p, "bufferView").and_then(|v| views.get(v)) else { continue };
+            vertices = vertices.saturating_add(n as u64);
+            if vertices > MAX_VERTICES {
+                return Err(format!("The model has more than {MAX_VERTICES} vertices"));
+            }
+            let stride = if std::ptr::eq(p, a) { (stride as usize).max(12) } else { 12 };
+            let data = bin.get(off..off + len).and_then(|d| d.get(index(p, "byteOffset").unwrap_or(0)..)).unwrap_or_default();
+            let finite = |v: &[u8]| v.as_chunks::<4>().0.iter().take(3).all(|c| f32::from_le_bytes(*c).is_finite());
+            if float && n > 0 && !data.chunks(stride).take(n).all(finite) {
+                return Err(format!("{DAMAGED} (a vertex position is not a number)"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Width and height of an AVIF image from its header (ISO-BMFF): the `ftyp` brand must be `avif` or `avis`, the size
 /// comes from the `ispe` properties in `meta/iprp/ipco` (the largest one: a grid or an alpha plane has its own).
 pub(crate) fn avif_size(b: &[u8]) -> Result<(u32, u32), String> {
@@ -576,6 +648,9 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| format!("{DAMAGED} (a buffer view is out of range)"))?;
+    if views.iter().fold(0u64, |n, v| n.saturating_add(v.1 as u64)) > MAX_VIEW_BYTES {
+        return Err(format!("{DAMAGED} (its buffer views overlap)"));
+    }
 
     let images = arr(&g, "images");
     cap("images", images.len(), MAX_IMAGES)?;
@@ -607,18 +682,26 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         image_bytes += len as u64;
         image_views.push((off, len));
     }
+    cap("nodes", arr(&g, "nodes").len(), MAX_NODES)?;
+    cap("meshes", arr(&g, "meshes").len(), MAX_MESHES)?;
     check_accessors(&g, &views)?;
+    let uses = mesh_uses(&g)?;
 
     let accessor_count = |i: Option<usize>| i.and_then(|i| arr(&g, "accessors").get(i)).and_then(|a| a.get("count")?.as_u64());
-    let mut triangles = 0u64;
-    for p in arr(&g, "meshes").iter().flat_map(|m| arr(m, "primitives")) {
+    let (mut triangles, mut morph_bytes) = (0u64, 0u64);
+    for (p, uses) in arr(&g, "meshes").iter().zip(&uses).flat_map(|(m, uses)| arr(m, "primitives").iter().map(move |p| (p, uses))) {
         let source = if p.get("indices").is_some() { index(p, "indices") } else { p.get("attributes").and_then(|a| index(a, "POSITION")) };
         let n = accessor_count(source).ok_or_else(|| format!("{DAMAGED} (a mesh has no vertex data)"))?;
-        triangles = triangles.saturating_add(match p.get("mode").map_or(Some(4), Value::as_u64) {
+        let drawn = match p.get("mode").map_or(Some(4), Value::as_u64) {
             Some(4) => n / 3,
             Some(5 | 6) => n.saturating_sub(2),
             _ => 0,
-        });
+        };
+        triangles = triangles.saturating_add(drawn.saturating_mul((*uses).max(1)));
+        let targets = arr(p, "targets");
+        let kinds = ["POSITION", "NORMAL", "COLOR_0"].iter().filter(|k| targets.iter().any(|t| t.get(k).is_some())).count();
+        let vertices = accessor_count(p.get("attributes").and_then(|a| index(a, "POSITION"))).map_or(n, |v| v.min(n));
+        morph_bytes = morph_bytes.saturating_add(vertices.saturating_mul((targets.len() * kinds * 16) as u64));
     }
     let joints = arr(&g, "skins").iter().map(|s| arr(s, "joints").len()).max().unwrap_or(0);
     let springs_v1 = ext.and_then(|e| e.get("VRMC_springBone")).map_or(0, |s| arr(s, "springs").len());
@@ -634,14 +717,16 @@ pub fn parse<'a>(b: &'a [u8], original_name: &str) -> Result<Parsed<'a>, String>
         joints,
         spring_chains: Some(springs_v1 + springs_v0),
     };
-    cap("nodes", stats.nodes, MAX_NODES)?;
-    cap("meshes", stats.meshes, MAX_MESHES)?;
     cap("materials", stats.materials, MAX_MATERIALS)?;
     cap("textures", stats.textures, MAX_TEXTURES)?;
     cap("joints in one skin", stats.joints, MAX_JOINTS)?;
     if triangles > MAX_TRIANGLES {
         return Err(format!("The model has about {triangles} triangles; at most {MAX_TRIANGLES} are supported"));
     }
+    if morph_bytes > MAX_MORPH_BYTES {
+        return Err(format!("The model's expressions (morph targets) would need more than {} MB of graphics memory", MAX_MORPH_BYTES / 1024 / 1024));
+    }
+    check_positions(&g, bin, &views)?;
 
     // The thumbnail is optional: a missing, unreadable or oversized one is simply not used.
     let thumbnail = thumb_image
@@ -1063,6 +1148,94 @@ pub(crate) mod tests {
         let mut g: Value = serde_json::from_slice(json).unwrap();
         f(&mut g);
         glb(&g, bin)
+    }
+
+    fn refused(b: &[u8]) -> String {
+        parse(b, "x.glb").map(drop).unwrap_err()
+    }
+
+    #[test]
+    fn triangles_count_as_often_as_they_are_drawn() {
+        let many = |copies: usize, instances: u64| {
+            edit(&rigged_glb(json!({})), |g| {
+                g["accessors"][0] = json!({ "componentType": 5125, "count": 300_000, "type": "SCALAR" });
+                g["accessors"].as_array_mut().unwrap().push(json!({ "componentType": 5126, "count": instances, "type": "VEC3" }));
+                for _ in 1..copies {
+                    g["nodes"].as_array_mut().unwrap().push(json!({ "mesh": 0, "skin": 0 }));
+                }
+                if instances > 1 {
+                    g["nodes"][0]["extensions"] = json!({ "EXT_mesh_gpu_instancing": { "attributes": { "TRANSLATION": 4 } } });
+                }
+            })
+        };
+        assert_eq!(parse(&many(10, 1), "x.glb").unwrap().manifest.stats.triangles, 1_000_000);
+        assert!(refused(&many(11, 1)).contains("triangles"));
+        assert!(refused(&many(1, 11)).contains("triangles"));
+    }
+
+    #[test]
+    fn nodes_must_form_a_tree() {
+        let with = |f: fn(&mut Value)| edit(&rigged_glb(json!({})), f);
+        for b in [
+            with(|g| g["nodes"][3]["children"] = json!([1])),
+            with(|g| g["nodes"][3]["children"] = json!([3])),
+            with(|g| g["nodes"][1]["children"] = json!([2, 3])),
+            with(|g| g["nodes"][1]["children"] = json!([2, 99])),
+        ] {
+            assert!(refused(&b).contains("tree"));
+        }
+        assert!(refused(&with(|g| g["nodes"][0]["mesh"] = json!(7))).contains("does not exist"));
+    }
+
+    #[test]
+    fn morph_memory_and_overlapping_views_are_capped() {
+        // 100,000 vertices: 1 GiB is 671 position targets.
+        let targets = |n: usize| {
+            edit(&rigged_glb(json!({})), |g| {
+                g["accessors"][0] = json!({ "componentType": 5125, "count": 300_000, "type": "SCALAR" });
+                g["accessors"][1]["count"] = json!(100_000);
+                g["meshes"][0]["primitives"][0]["targets"] = json!(vec![json!({ "POSITION": 1 }); n]);
+            })
+        };
+        assert!(parse(&targets(671), "x.glb").is_ok());
+        assert!(refused(&targets(672)).contains("morph targets"));
+        let views = |n: usize| {
+            let (len, b) = (4_000_000, rigged_glb(json!({})));
+            let mut g: Value = serde_json::from_slice(glb_chunks(&b).unwrap().0).unwrap();
+            g["buffers"] = json!([{ "byteLength": len }]);
+            g["bufferViews"] = json!(vec![json!({ "buffer": 0, "byteLength": len }); n]);
+            glb(&g, &vec![0; len])
+        };
+        assert!(parse(&views(104), "x.glb").is_ok());
+        assert!(refused(&views(105)).contains("overlap"));
+    }
+
+    #[test]
+    fn positions_must_be_finite() {
+        // Interleaved positions (stride 16) at offset 8, then sparse values of a morph target.
+        let model = |at: usize, v: f32| {
+            let b = edit(&rigged_glb(json!({})), |g| {
+                g["buffers"] = json!([{ "byteLength": 80 }]);
+                g["bufferViews"] = json!([{ "buffer": 0, "byteLength": 6 }, { "buffer": 0, "byteOffset": 8, "byteLength": 48, "byteStride": 16 }, { "buffer": 0, "byteOffset": 56, "byteLength": 24 }]);
+                g["accessors"][1] = json!({ "bufferView": 1, "byteOffset": 4, "componentType": 5126, "count": 3, "type": "VEC3" });
+                g["accessors"].as_array_mut().unwrap().push(json!({ "componentType": 5126, "count": 3, "type": "VEC3",
+                    "sparse": { "count": 1, "indices": { "bufferView": 0, "componentType": 5121 }, "values": { "bufferView": 2, "byteOffset": 12 } } }));
+                g["meshes"][0]["primitives"][0]["targets"] = json!([{ "POSITION": 4 }]);
+            });
+            let mut bin = vec![0u8; 80];
+            bin[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            let g: Value = serde_json::from_slice(glb_chunks(&b).unwrap().0).unwrap();
+            glb(&g, &bin)
+        };
+        for at in [12, 20, 44, 52, 68, 76] {
+            assert!(parse(&model(at, 1.0), "x.glb").is_ok());
+            assert!(refused(&model(at, f32::NAN)).contains("not a number"), "{at}");
+            assert!(refused(&model(at, f32::INFINITY)).contains("not a number"), "{at}");
+        }
+        // Between the positions, before them and before the sparse values: other data.
+        for at in [8, 24, 40, 56] {
+            assert!(parse(&model(at, f32::NAN), "x.glb").is_ok(), "{at}");
+        }
     }
 
     #[test]

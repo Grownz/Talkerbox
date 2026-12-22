@@ -55,6 +55,18 @@ export function addReach(r: Reach, y: number, z: number) {
   r.down = Math.max(r.down, tz - y)
 }
 
+/** A figure standing at most this far (metres, x or z) from the origin stays where its author put it. */
+const OFF_CENTRE = 0.05
+/**
+ * How far to move a model (x, z) so that its figure stands at the origin, where the camera looks: by `anchor` (the hips,
+ * so a tail or a prop does not pull it aside) if that lies within the bounds `min` .. `max`, else by their middle.
+ */
+export function centreOffset(min: { x: number; z: number }, max: { x: number; z: number }, anchor?: { x: number; z: number }): { x: number; z: number } {
+  const inside = anchor && anchor.x >= min.x && anchor.x <= max.x && anchor.z >= min.z && anchor.z <= max.z
+  const [x, z] = inside ? [anchor.x, anchor.z] : [(min.x + max.x) / 2, (min.z + max.z) / 2]
+  return Number.isFinite(x + z) && Math.max(Math.abs(x), Math.abs(z)) > OFF_CENTRE ? { x: -x, z: -z } : { x: 0, z: 0 }
+}
+
 /**
  * Whether a glTF material is the format's bare default, which the exporter wrote because it could not read the
  * material: fully metallic and rough, white, without any texture. Drawn as it is, the part is a silver mirror of the

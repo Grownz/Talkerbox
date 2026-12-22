@@ -120,18 +120,21 @@ spoken replies:
   A Blender file (`.blend`) needs Blender 2.80 or newer installed (Talkerbox does not include or install it): it is
   found in the usual install folders (Program Files, newest version first; Steam's default library; PATH), or choose
   `blender.exe` in the Blender card of the Avatar page, which also links to blender.org/download. Talkerbox starts
-  Blender in the background, without a window, with factory settings and with scripts in the file switched off, and
-  has it export the figure as a rigged glTF model (modifiers applied, shape keys that move the head as expressions, no
-  animations, cameras or lights); nothing leaves the computer. Blender opens the file just as it would in its own
-  window. The conversion takes from a few seconds to a few minutes (at most 10, then Blender is stopped), one file at a
+  Blender in the background, without a window, with factory settings and with scripts in the file (Python, drivers, OSL
+  shaders) switched off, and has it export the figure as a rigged glTF model (modifiers applied, shape keys that move the head as expressions, no
+  animations, cameras or lights). Talkerbox uploads nothing, but Blender opens the file just as it would in its own
+  window: libraries the file links to are read wherever they are, also on a network path, which contacts that computer
+  and can sign you in there. Talkerbox therefore asks before each `.blend` import; only import files you trust. Files
+  without the `.blend` ending are not given to Blender. The conversion takes from a few seconds to a few minutes (at most 10, then Blender is stopped), one file at a
   time; the result is checked like any `.glb` and the original `.blend` is not kept. Textures must be packed into the
-  file or found at their paths; missing ones are listed. Objects hidden in Blender (often alternative clothes) are
+  file or lie in the folder of the `.blend` file or below it; for a path elsewhere, a file of the same name next to the
+  `.blend` file is used. Missing ones are listed. Objects hidden in Blender (often alternative clothes) are
   included and start switched off under Parts / outfit, as long as the model stays below 500,000 triangles. Blender's
   shader nodes are reduced to what glTF knows. "Bake complex materials" in the Blender card (on by default) has Blender
   render materials with node groups, colour ramps, mixed or procedural textures and toon shading into a texture of at
-  most 2048 px: the colour under full light, without gloss, view-dependent effects or moving shadows. It takes one to two
-  minutes for a detailed figure; after 2.5 minutes the remaining materials are simplified. Off, or for a material without a usable
-  UV map, only the colour texture with a tint is kept. Materials without a usable colour are shown plain and
+  most 2048 px: the colour under full light, without gloss, view-dependent effects or moving shadows. It takes up to one or two
+  minutes for a detailed figure, one material after the other; with many of them the textures are smaller; after 2.5 minutes the remaining materials are simplified. Off, or for a material without a usable
+  UV map, with a missing texture or with an OSL script, only the colour texture with a tint is kept. Materials without a usable colour are shown plain and
   listed. Large textures are scaled down to fit. Hair (particles and hair curves) becomes flat ribbons that follow the
   head: at most 150,000 triangles, so dense hair keeps only some of its strands, drawn wider. Shape keys are kept unless a
   modifier changes the faces with them or there are too many. What was simplified or left out is said after the import and
@@ -146,7 +149,9 @@ spoken replies:
   | Limit | Value |
   |---|---|
   | File size | 200 MB (MMD and FBX: the model file with its textures, and the `.zip`; also the converted model); `.blend` files up to 1 GB, the converted model 200 MB |
-  | Triangles | 1,000,000 |
+  | Triangles | 1,000,000, counted as often as a mesh is used |
+  | Vertices | 10,000,000 |
+  | Expressions (morph targets) | about 1 GB of graphics memory |
   | Joints per skin | 1,024 |
   | Texture size | 8192 px per side; all textures together about 1 GB of graphics memory; PNG, JPEG, WebP and AVIF |
   | Nodes / meshes / materials, textures, images | 10,000 / 2,000 / 1,000 each |

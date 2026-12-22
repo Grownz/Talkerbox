@@ -51,7 +51,7 @@ import {
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, pixelRatio, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
 
 /** Elbows slightly bent, radians. */
@@ -93,6 +93,10 @@ export interface Vrm3d {
   vrm: VRM
   /** The model's meshes that can be switched on and off (look3d `hidden`), with their own `box` and `reach`. */
   parts: MeshPart[]
+  /** The generated mouth interior and lid lines (addFaceMorphs), shown while the skin they belong to is. */
+  faceExtras: THREE.Mesh[]
+  /** Where the model's scene stands (x, z), so that a figure made away from the origin is in front of the camera. */
+  offset: { x: number; z: number }
   /** Rest-pose bounds (arms down) of the shown parts and head height, metres: the camera framing. */
   box: THREE.Box3
   headY: number
@@ -152,9 +156,10 @@ export function meshParts(gltf: Pick<GLTF, 'scene' | 'parser'>): MeshPart[] {
  * are taken out of the layer the camera, the shadow map and the ray picking use, so they cost no drawing and their
  * textures are not uploaded; child nodes are not affected (as they would be by `visible`).
  */
-export function showParts(v: Pick<Vrm3d, 'parts' | 'box' | 'reach'>, hidden?: readonly string[]) {
+export function showParts(v: Pick<Vrm3d, 'parts' | 'box' | 'reach'> & Partial<Pick<Vrm3d, 'faceExtras'>>, hidden?: readonly string[]) {
   const shown = shownParts(v.parts, hidden)
   v.parts.forEach((p, i) => p.meshes.forEach((m) => (m.layers.mask = shown[i] ? 1 : 0)))
+  for (const m of v.faceExtras ?? []) m.layers.mask = (m.userData.skin as THREE.Mesh[]).some((s) => s.layers.mask) ? 1 : 0
   const fit = shown.includes(true) ? v.parts.filter((_, i) => shown[i]) : v.parts
   v.box.makeEmpty()
   Object.assign(v.reach, { up: -Infinity, down: -Infinity })
@@ -165,15 +170,17 @@ export function showParts(v: Pick<Vrm3d, 'parts' | 'box' | 'reach'>, hidden?: re
   }
 }
 
-/** Measures each part in the current pose: the skinned vertices, not the bounds of the bind pose. */
-function measureParts(parts: MeshPart[]) {
+/** Measures each part in the current pose: the skinned vertices, not the bounds of the bind pose. Points that are not finite (a broken exporter) are left out. */
+export function measureParts(parts: MeshPart[]) {
   const at = new THREE.Vector3()
   for (const p of parts) {
     p.box.makeEmpty()
     p.reach = { up: -Infinity, down: -Infinity }
     for (const m of p.meshes)
       for (let i = 0; i < m.geometry.attributes.position.count; i++) {
-        p.box.expandByPoint(m.getVertexPosition(i, at).applyMatrix4(m.matrixWorld))
+        m.getVertexPosition(i, at).applyMatrix4(m.matrixWorld)
+        if (!Number.isFinite(at.x + at.y + at.z)) continue
+        p.box.expandByPoint(at)
         addReach(p.reach, at.y, at.z)
       }
   }
@@ -235,6 +242,31 @@ export function unsplit(em: VRMExpressionManager, s: Split) {
     s.mouth.clearAppliedWeight()
     em.unregisterExpression(s.mouth)
   }
+}
+
+/** Runs `fn` with every morph target under `root` at 0 (the face at rest) and puts the weights back. */
+export function withoutMorphs<T>(root: THREE.Object3D, fn: () => T): T {
+  const saved: [number[], number[]][] = []
+  root.traverse((o) => {
+    const w = (o as THREE.Mesh).morphTargetInfluences
+    if (w) saved.push([w, w.slice()])
+  })
+  for (const [w] of saved) w.fill(0)
+  try {
+    return fn()
+  } finally {
+    for (const [w, old] of saved) old.forEach((v, i) => (w[i] = v))
+  }
+}
+
+/** The generated room light (image-based light) of plain glTF models: PBR materials reflect their surroundings; without any, metals turn black. */
+function roomLight(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  const room = new RoomEnvironment()
+  const map = pmrem.fromScene(room, 0.04).texture
+  room.dispose()
+  pmrem.dispose()
+  return map
 }
 
 /** Frees the GPU side of a model (geometries, materials, textures, skeletons, room light) and the WebGL context. */
@@ -351,7 +383,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     scene = new THREE.Scene()
     scene.add(vrm.scene)
     const parts = meshParts(gltf)
-    const fit = { parts, box: new THREE.Box3(), reach: { up: -Infinity, down: -Infinity } }
+    const fit = { parts, faceExtras: [] as THREE.Mesh[], box: new THREE.Box3(), reach: { up: -Infinity, down: -Infinity } }
     // First of all: the generated face below takes the depth of the shown meshes only.
     showParts(fit, hidden)
     VRMUtils.removeUnnecessaryVertices(vrm.scene)
@@ -369,6 +401,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
       })
     const head = vrm.humanoid.getRawBoneNode('head')
     if (head && faceReady(face)) faceExpressions(vrm, addFaceMorphs(vrm.scene, head, face))
+    vrm.scene.traverse((o) => void ((o as THREE.Mesh).isMesh && o.userData.skin && fit.faceExtras.push(o as THREE.Mesh)))
     // The model's own meshes cast and receive the key light's shadow (not the generated mouth and lid meshes).
     vrm.scene.traverse((o) => {
       if ((o as THREE.Mesh).isMesh && !o.name.startsWith(FACE_PREFIX)) o.castShadow = o.receiveShadow = true
@@ -415,23 +448,25 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     measureParts(parts)
     showParts(fit)
     const height = fit.box.max.y - fit.box.min.y
-    if (glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1])) {
-      // Made in centimetres or at another scale: brought to human size (a plain glTF model has no spring bones to upset).
-      vrm.scene.scale.setScalar(GLB_HEIGHT / height)
+    // Made in centimetres or at another scale: brought to human size (a plain glTF model has no spring bones to upset).
+    const k = glb && height > 0 && (height < GLB_HEIGHTS[0] || height > GLB_HEIGHTS[1]) ? GLB_HEIGHT / height : 1
+    vrm.scene.scale.setScalar(k)
+    vrm.scene.updateMatrixWorld(true)
+    const anchor = (vrm.humanoid.getRawBoneNode('hips') ?? head)?.getWorldPosition(new THREE.Vector3())
+    const offset = centreOffset(fit.box.min.multiplyScalar(k), fit.box.max.multiplyScalar(k), anchor)
+    if (offset.x || offset.z) {
+      vrm.scene.position.set(offset.x, 0, offset.z)
       vrm.scene.updateMatrixWorld(true)
-      measureParts(parts)
+      // The chains keep world positions: they start at the new place at rest.
+      sb?.reset()
     }
+    if (k !== 1 || offset.x || offset.z) measureParts(parts)
     showParts(fit, hidden)
     const { box, reach } = fit
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
     if (glb) {
-      // PBR materials reflect their surroundings; without any, metals turn black. A generated room, no HDR file.
-      const pmrem = new THREE.PMREMGenerator(renderer)
-      const room = new RoomEnvironment()
-      scene.environment = pmrem.fromScene(room, 0.04).texture
+      scene.environment = roomLight(renderer)
       scene.environmentIntensity = ENV_INTENSITY
-      room.dispose()
-      pmrem.dispose()
     }
 
     // Three-point light (key from the front right, fill from the left, rim from behind), set by setLook (look3d.lighting).
@@ -446,7 +481,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, bones: Partial<
     scene.add(shadow)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, box, headY, reach, smoothable: [...smoothable], xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
+    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, springs, colliders, lights, shadow, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -480,6 +515,8 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
     const m = o as THREE.Mesh
     if (m.isMesh && m.geometry) byGeo.set(m.geometry, [...(byGeo.get(m.geometry) ?? []), m])
   })
+  // The meshes with skin on both sides of the lip line (not teeth or hair): the generated meshes are hidden with them.
+  const skin: THREE.Mesh[] = []
   let budget = MAX_FACE_VERTICES
   const v = new THREE.Vector3()
   const w = new THREE.Vector3()
@@ -524,6 +561,7 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
       }
     }
     if (!hit) continue
+    if (side.includes(0) && side.includes(1)) skin.push(...meshes)
     const base = morphs.position?.length ?? 0
     // Normal or colour morphs of the model need an entry per target as well: zero.
     for (const [key, list] of Object.entries(morphs))
@@ -533,6 +571,7 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
     morph(meshes, base)
   }
   if (!out.size) return out
+  if (!skin.length) skin.push(...out.values().next().value!)
   const zAt = surface(face3)
   const extra = (name: string, e: Extra) => {
     const geo = new THREE.BufferGeometry()
@@ -543,6 +582,7 @@ export function addFaceMorphs(root: THREE.Object3D, head: THREE.Object3D, face: 
     geo.morphTargetsRelative = true
     const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }))
     m.name = FACE_PREFIX + name
+    m.userData.skin = skin
     // In head space: a child of the head with no transform of its own.
     head.add(m)
     morph([m], 0)
@@ -595,9 +635,10 @@ export function splitLips(geo: THREE.BufferGeometry, f: NonNullable<ReturnType<t
   if (!dup.length) return side
   const grow = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute) => {
     const k = a.itemSize
-    const arr = new (a.array.constructor as Float32ArrayConstructor)((n + dup.length) * k)
-    for (let i = 0; i < n + dup.length; i++) for (let c = 0; c < k; c++) arr[i * k + c] = a.getComponent(i < n ? i : dup[i - n], c)
-    return Object.assign(new THREE.BufferAttribute(arr, k, a.normalized), { name: a.name })
+    const out = new THREE.BufferAttribute(new (a.array.constructor as Float32ArrayConstructor)((n + dup.length) * k), k, a.normalized)
+    // setComponent, not the array: getComponent turns normalized integers (weights, colours) into 0..1.
+    for (let i = 0; i < n + dup.length; i++) for (let c = 0; c < k; c++) out.setComponent(i, c, a.getComponent(i < n ? i : dup[i - n], c))
+    return Object.assign(out, { name: a.name })
   }
   for (const [name, a] of Object.entries(geo.attributes)) geo.setAttribute(name, grow(a))
   for (const list of Object.values(geo.morphAttributes)) list.forEach((a, i) => (list[i] = grow(a)))
@@ -684,6 +725,12 @@ export class VrmPuppet implements Puppet {
     this.ro.observe(host)
     this.resize()
     if (v.vrm.lookAt) v.vrm.lookAt.target = this.look
+    if (v.scene.environment) c.addEventListener('webglcontextrestored', this.relight)
+  }
+
+  /** After a lost WebGL context (driver reset) three.js uploads everything again except the room light, which was rendered. */
+  private relight = () => {
+    this.v.scene.environment = roomLight(this.v.renderer)
   }
 
   private resize() {
@@ -713,7 +760,7 @@ export class VrmPuppet implements Puppet {
     this.lastMs = now
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
     if (this.v.renderer.getPixelRatio() !== pixelRatio(devicePixelRatio, this.docked)) this.resize()
-    const { vrm, camera, box, xz } = this.v
+    const { vrm, camera, box, xz, offset } = this.v
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
     const p = pose3d(pose, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
     const em = vrm.expressionManager
@@ -751,7 +798,7 @@ export class VrmPuppet implements Puppet {
     const [dx, dy] = this.shift.step(dt)
     holdCenterChains(vrm.springBoneManager?.joints ?? [], dx, dy)
     // `lift` is a share of the figure's height, positive down (rigRender.ts).
-    vrm.scene.position.set(this.shift.x, this.shift.y - pose.lift * (box.max.y - box.min.y), 0)
+    vrm.scene.position.set(offset.x + this.shift.x, this.shift.y - pose.lift * (box.max.y - box.min.y), offset.z)
     vrm.update(dt)
     this.v.renderer.render(this.v.scene, this.v.camera)
   }
@@ -872,14 +919,14 @@ export class VrmPuppet implements Puppet {
     }
   }
 
-  /** Editor: the model surface under the client point (x, y), head-local (look3d.face), or null (nothing hit, no head). */
+  /** Editor: the model surface under the client point (x, y), head-local (look3d.face) and with the face at rest, or null (nothing hit, no head). */
   pick(x: number, y: number): Vec3 | null {
     const head = this.v.vrm.humanoid.getRawBoneNode('head')
     const r = this.v.renderer.domElement.getBoundingClientRect()
     if (!head || !r.width || !r.height) return null
     const ray = new THREE.Raycaster()
     ray.setFromCamera(new THREE.Vector2(((x - r.left) / r.width) * 2 - 1, 1 - ((y - r.top) / r.height) * 2), this.v.camera)
-    const hit = ray.intersectObject(this.v.vrm.scene, true)[0]
+    const hit = withoutMorphs(this.v.vrm.scene, () => ray.intersectObject(this.v.vrm.scene, true)[0])
     return hit ? (head.worldToLocal(hit.point.clone()).toArray() as Vec3) : null
   }
 
@@ -947,6 +994,7 @@ export class VrmPuppet implements Puppet {
 
   destroy() {
     this.ro.disconnect()
+    this.v.renderer.domElement.removeEventListener('webglcontextrestored', this.relight)
     release(this.v.renderer, this.v.scene)
   }
 }

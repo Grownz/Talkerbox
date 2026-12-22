@@ -223,6 +223,14 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// The image embedded in a `Video` node.
+fn content<'a>(v: &Node<'a>) -> Option<&'a [u8]> {
+    match v.kid("Content")?.props.first()? {
+        Prop::Raw(r) if !r.is_empty() => Some(r),
+        _ => None,
+    }
+}
+
 /// Whether a file starts like an FBX file, binary or ASCII (the rest is checked by `parse`).
 pub fn sniff(head: &[u8]) -> bool {
     head.starts_with(&MAGIC[..18]) || head.starts_with(b"; FBX")
@@ -271,8 +279,11 @@ pub struct Prepared {
     pub name: String,
     pub fbx: Vec<u8>,
     marker: Value,
-    textures: Vec<(i64, Tex)>,
+    textures: Vec<Shared>,
 }
+
+/// An image with the FBX object ids of the textures that use it.
+type Shared = (Vec<i64>, Tex);
 
 /// Checks an FBX model (`parse`; it must have a skin) and reads the base colour and normal textures of its materials:
 /// embedded (also from another video of the same file name, as FBXLoader shares them), or else external by
@@ -289,7 +300,14 @@ pub fn prepare(fbx: Vec<u8>, name: String, fetch: &mut Fetch) -> Result<Prepared
         let kind = |id: i64| by_id.get(&id).map(|n| n.name);
         // (child, parent, property) of every connection.
         let links: Vec<(i64, i64, Option<String>)> = top("Connections").map_or(Vec::new(), |c| c.kids.iter().filter_map(|k| Some((k.int(1)?, k.int(2)?, k.text(3)))).collect());
-        let first_child = |parent: i64, what: &[u8]| links.iter().find(|l| l.1 == parent && kind(l.0) == Some(what)).map(|l| l.0);
+        // The first child of each kind of every object.
+        let mut first: HashMap<(i64, &[u8]), i64> = HashMap::new();
+        for (child, parent, _) in &links {
+            if let Some(k) = kind(*child) {
+                first.entry((*parent, k)).or_insert(*child);
+            }
+        }
+        let first_child = |parent: i64, what: &'static [u8]| first.get(&(parent, what)).copied();
         let mut wanted = BTreeSet::new();
         for (child, parent, slot) in &links {
             if kind(*parent) == Some(b"Material") && slot.as_deref().is_some_and(|s| SLOTS.contains(&s)) {
@@ -301,14 +319,13 @@ pub fn prepare(fbx: Vec<u8>, name: String, fetch: &mut Fetch) -> Result<Prepared
         if wanted.len() > MAX_TEXTURES {
             return Err(format!("The model has {} textures; at most {MAX_TEXTURES} are supported", wanted.len()));
         }
-        let content = |v: &Node| match v.kid("Content").and_then(|c| c.props.first()) {
-            Some(Prop::Raw(r)) if !r.is_empty() => Some(r.to_vec()),
-            _ => None,
-        };
         let video_file = |v: &Node| v.kid_text("RelativeFilename").or_else(|| v.kid_text("Filename"));
         let videos: Vec<&Node> = objects.iter().filter(|o| o.name == b"Video").collect();
         let mut left = MAX_MODEL_BYTES.saturating_sub(fbx.len() as u64);
-        let (mut gpu, mut textures, mut missing) = (0u64, Vec::new(), Vec::new());
+        let (mut gpu, mut textures, mut missing) = (0u64, Vec::<Shared>::new(), Vec::new());
+        // Many texture objects often share one image: it is loaded and stored once, by the address of the video that holds it or the
+        // file names it is looked up by.
+        let mut loaded: HashMap<(usize, Vec<String>), Result<usize, String>> = HashMap::new();
         for id in wanted {
             let Some(tex) = by_id.get(&id) else { continue };
             let video = first_child(id, b"Video").and_then(|v| by_id.get(&v));
@@ -316,19 +333,30 @@ pub fn prepare(fbx: Vec<u8>, name: String, fetch: &mut Fetch) -> Result<Prepared
                 .into_iter()
                 .flatten()
                 .collect();
-            let embedded = video.and_then(|v| content(v)).or_else(|| {
+            let holder = video.copied().filter(|v| content(v).is_some()).or_else(|| {
                 let file = video.and_then(|v| video_file(v))?;
-                videos.iter().filter(|v| video_file(v).as_deref() == Some(file.as_str())).find_map(|v| content(v))
+                videos.iter().copied().find(|v| content(v).is_some() && video_file(v).as_deref() == Some(file.as_str()))
             });
-            let got = match embedded {
-                Some(raw) => pmx::use_texture(raw, &mut gpu),
-                None => external(&names, fetch, &mut left).and_then(|raw| pmx::use_texture(raw, &mut gpu)),
+            let key = match holder {
+                Some(v) => (std::ptr::from_ref(v) as usize, Vec::new()),
+                None => (0, names.clone()),
             };
+            let got = loaded.entry(key).or_insert_with(|| {
+                let raw = match holder.and_then(content) {
+                    Some(raw) => raw.to_vec(),
+                    None => external(&names, fetch, &mut left)?,
+                };
+                textures.push((Vec::new(), pmx::use_texture(raw, &mut gpu)?));
+                Ok(textures.len() - 1)
+            });
             match got {
-                Ok(t) => textures.push((id, t)),
+                Ok(t) => textures[*t].0.push(id),
                 Err(why) => {
                     let shown = names.first().cloned().or_else(|| tex.text(1)).unwrap_or_default();
-                    missing.push(format!("{}: {why}", shown.chars().filter(|c| !c.is_control()).take(200).collect::<String>()));
+                    let line = format!("{}: {why}", shown.chars().filter(|c| !c.is_control()).take(200).collect::<String>());
+                    if !missing.contains(&line) {
+                        missing.push(line);
+                    }
                 }
             }
         }
@@ -388,7 +416,9 @@ pub fn finish(p: Prepared, glb: &[u8]) -> Result<Vec<u8>, String> {
     let mut bin = bin.to_vec();
     let list = |g: &Value, k: &str| g[k].as_array().cloned().unwrap_or_default();
     let (mut images, mut textures, mut views) = (list(&g, "images"), list(&g, "textures"), list(&g, "bufferViews"));
-    let mut index: HashMap<i64, usize> = HashMap::new();
+    let mut index: HashMap<usize, usize> = HashMap::new();
+    // FBXLoader's ids are JavaScript numbers: compared as such.
+    let by_id: HashMap<u64, usize> = p.textures.iter().enumerate().flat_map(|(i, (ids, _))| ids.iter().map(move |id| ((*id as f64).to_bits(), i))).collect();
     let mut avif = false;
     for m in g["materials"].as_array_mut().into_iter().flatten().filter(|m| m.is_object()) {
         let slots = m["extras"].as_object_mut().and_then(|e| e.remove(TEXTURE_KEY));
@@ -396,10 +426,10 @@ pub fn finish(p: Prepared, glb: &[u8]) -> Result<Vec<u8>, String> {
             m.as_object_mut().map(|o| o.remove("extras"));
         }
         for (slot, normal) in [("base", false), ("normal", true)] {
-            // FBXLoader's ids are JavaScript numbers: compared as such.
             let Some(id) = slots.as_ref().and_then(|s| s.get(slot)).and_then(Value::as_f64) else { continue };
-            let Some((tid, t)) = p.textures.iter().find(|(t, _)| *t as f64 == id) else { continue };
-            let ti = *index.entry(*tid).or_insert_with(|| {
+            let Some(&i) = by_id.get(&id.to_bits()) else { continue };
+            let t = &p.textures[i].1;
+            let ti = *index.entry(i).or_insert_with(|| {
                 while !bin.len().is_multiple_of(4) {
                     bin.push(0);
                 }
@@ -920,7 +950,7 @@ pub(crate) mod tests {
         let p = prepare(std::fs::read(&src).unwrap(), "figure.fbx".into(), &mut *pmx::folder_fetch(&src).unwrap()).unwrap();
         // Both embedded PNGs, the TGA by its relative path, the BMP by its bare name (its path leads out of the folder),
         // all as PNG; the missing file is listed.
-        assert_eq!(p.textures.iter().map(|t| t.0).collect::<Vec<_>>(), [id(20), id(21), id(22), id(23)]);
+        assert_eq!(p.textures.iter().map(|t| t.0.clone()).collect::<Vec<_>>(), [[id(20)], [id(21)], [id(22)], [id(23)]]);
         assert!(p.textures.iter().all(|t| t.1.mime == "image/png"));
         assert!(p.textures[2].1.alpha, "the TGA's alpha is kept");
         assert_eq!(p.marker["missingTextures"], json!(["missing.png: file not found"]));
@@ -1019,6 +1049,62 @@ pub(crate) mod tests {
         assert!(err(&file(7400, &[n("Objects", vec![], many)])).contains("embedded images"));
         // A model without a skin.
         assert!(prepare(file(7400, &[n("Objects", vec![], vec![])]), String::new(), &mut pmx::tests::none).unwrap_err().contains("no skeleton"));
+    }
+
+    /// Materials that share one image (an atlas), embedded or in a file, get one copy of it.
+    #[test]
+    fn a_shared_image_is_stored_once() {
+        let link = |c: i64, p: i64, slot: Option<&str>| {
+            let mut v = vec![s(if slot.is_some() { "OP" } else { "OO" }), P::L(c), P::L(p)];
+            v.extend(slot.map(s));
+            n("C", v, vec![])
+        };
+        let model = |k: i64, embedded: bool| {
+            let content = if embedded { model3d::tests::png(4096, 4096) } else { Vec::new() };
+            let mut objects = vec![n("Deformer", vec![P::L(1), named("s", "Deformer"), s("Skin")], vec![])];
+            objects.push(n("Video", vec![P::L(2), named("v", "Video"), s("Clip")], vec![val("RelativeFilename", s("atlas.png")), val("Content", P::R(content))]));
+            let mut links = Vec::new();
+            for i in 0..k {
+                objects.push(n("Material", vec![P::L(1000 + i), named("m", "Material"), s("")], vec![]));
+                objects.push(n("Texture", vec![P::L(100_000 + i), named("t", "Texture"), s("")], vec![]));
+                links.push(link(100_000 + i, 1000 + i, Some("DiffuseColor")));
+                links.push(link(2, 100_000 + i, None));
+            }
+            file(7400, &[n("Objects", vec![], objects), n("Connections", vec![], links)])
+        };
+        let materials: Vec<Value> = (0..20).map(|i| json!({ "extras": { TEXTURE_KEY: { "base": 100_000 + i } } })).collect();
+        let glb = model3d::write_glb(&json!({ "asset": { "version": "2.0" }, "materials": materials }), &[]);
+        for embedded in [true, false] {
+            let mut reads = 0;
+            let p = prepare(model(20, embedded), String::new(), &mut |_, _| {
+                reads += 1;
+                Ok(model3d::tests::png(4096, 4096))
+            })
+            .unwrap();
+            assert_eq!((p.textures.len(), p.textures[0].0.len(), &p.marker["missingTextures"]), (1, 20, &json!([])));
+            assert_eq!(reads, if embedded { 0 } else { 1 });
+            let g = json_of(&finish(p, &glb).unwrap());
+            assert_eq!(g["images"].as_array().unwrap().len(), 1);
+            assert!(g["materials"].as_array().unwrap().iter().all(|m| m["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0));
+        }
+        // A missing one is listed once.
+        let p = prepare(model(20, false), String::new(), &mut pmx::tests::none).unwrap();
+        assert_eq!(p.marker["missingTextures"].as_array().unwrap().len(), 1);
+    }
+
+    /// Looking up a layered texture's image does not go through every connection again.
+    #[test]
+    fn many_connections_are_read_in_one_pass() {
+        let objects = vec![
+            n("Deformer", vec![P::L(1), named("s", "Deformer"), s("Skin")], vec![]),
+            n("Material", vec![P::L(3), named("m", "Material"), s("")], vec![]),
+            n("LayeredTexture", vec![P::L(4), named("l", "LayeredTexture"), s("")], vec![]),
+        ];
+        let links = (0..100_000).map(|_| n("C", vec![s("OP"), P::L(4), P::L(3), s("DiffuseColor")], vec![])).collect();
+        let b = file(7400, &[n("Objects", vec![], objects), n("Connections", vec![], links)]);
+        let t = std::time::Instant::now();
+        assert!(prepare(b, String::new(), &mut pmx::tests::none).unwrap().textures.is_empty());
+        assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed()); // over a minute when quadratic
     }
 
     #[test]

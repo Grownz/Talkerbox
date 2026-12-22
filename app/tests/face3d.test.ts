@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import * as THREE from 'three'
 import { EYE_WIDTH, MAX_SHIFT, faceDeltas, faceFrame, lidLines, lipPos, mouthInterior, solve3 } from '../src/lib/face3d.ts'
 import { FACE_PREFIX, FACE_TARGETS, type Face, type Vec3 } from '../src/lib/look3d.ts'
-import { addFaceMorphs } from '../src/lib/vrmPuppet.ts'
+import { addFaceMorphs, showParts, withoutMorphs } from '../src/lib/vrmPuppet.ts'
 
 // A synthetic face in head-bone space (metres): eyes 64 mm apart, the mouth 70 mm lower, facing +z.
 const FACE: Face = { eyeL: [0.032, 0.07, 0.09], eyeR: [-0.032, 0.07, 0.09], mouth: [0, 0, 0.095] }
@@ -261,4 +261,44 @@ test('the mouth is cut along the whole lip line, corner to corner: no vertex joi
       assert.ok(m && added.get(`${FACE_PREFIX}aa`)!.includes(m), name)
     }
   }
+})
+
+test('the lip cut keeps normalized integer attributes (skin weights, vertex colours) as they are', () => {
+  const geo = mouthGrid(0.008 - 0.45 * 0.02, 0)
+  const n = geo.attributes.position.count
+  geo.setAttribute('skinWeight', new THREE.BufferAttribute(new Uint8Array(n * 4).map((_, i) => [128, 127, 0, 0][i % 4]), 4, true))
+  geo.setAttribute('color', new THREE.BufferAttribute(new Uint16Array(n * 4).fill(40000), 4, true))
+  const head = new THREE.Object3D()
+  head.add(new THREE.Mesh(geo))
+  addFaceMorphs(head, head, LIPS)
+  const { skinWeight, color } = geo.attributes
+  assert.ok(skinWeight.count > n, 'vertices were split')
+  assert.ok(skinWeight.array instanceof Uint8Array && skinWeight.normalized)
+  for (let i = 0; i < skinWeight.count; i++) assert.deepEqual([...skinWeight.array.slice(i * 4, i * 4 + 4)], [128, 127, 0, 0])
+  assert.ok(color.array.every((v) => v === 40000))
+})
+
+test('the generated mouth and lids are hidden with the skin they belong to, not with other meshes at the face', () => {
+  const head = new THREE.Object3D()
+  const skin = new THREE.Mesh(mouthGrid(0.008 - 0.45 * 0.02, 0))
+  // Something at the brow only: it moves with the face but has no lips.
+  const hair = new THREE.Mesh(new THREE.PlaneGeometry(0.06, 0.004, 8, 2).translate(0, 0.095, 0.09))
+  head.add(skin, hair)
+  assert.ok([...addFaceMorphs(head, head, LIPS).values()][0].includes(hair))
+  const faceExtras = head.children.filter((c) => c.name.startsWith(FACE_PREFIX)) as THREE.Mesh[]
+  assert.equal(faceExtras.length, 2)
+  const part = (key: string, m: THREE.Mesh) => ({ key, label: key, off: false, meshes: [m], box: new THREE.Box3(), reach: { up: 0, down: 0 } })
+  const v = { parts: [part('skin', skin), part('hair', hair)], faceExtras, box: new THREE.Box3(), reach: { up: 0, down: 0 } }
+  const on = (hidden: string[]) => (showParts(v, hidden), faceExtras.map((m) => !!m.layers.mask))
+  assert.deepEqual([on([]), on(['skin']), on(['hair'])], [[true, true], [false, false], [true, true]])
+})
+
+test('picking sees the face at rest and puts the morph weights back, also after an error', () => {
+  const m = new THREE.Mesh()
+  m.morphTargetInfluences = [0.4, 1]
+  const own = m.morphTargetInfluences
+  assert.deepEqual(withoutMorphs(m, () => [...own]), [0, 0])
+  assert.deepEqual(own, [0.4, 1])
+  assert.throws(() => withoutMorphs(m, () => { throw new Error('x') }))
+  assert.deepEqual(own, [0.4, 1])
 })

@@ -91,8 +91,8 @@ export const MAX_HIDDEN_PARTS = 1000
 export const MAX_PART_CHARS = 128
 export const LIGHT_PRESETS: readonly LightPreset[] = ['neutral', 'warm', 'cool', 'dim']
 export const FRAMINGS: readonly Framing[] = ['auto', 'bust', 'full']
-/** Longest expression name that is stored (`MAX_EXPRESSION_CHARS` in model3d.rs). */
-export const MAX_EXPRESSION_CHARS = 64
+/** Longest expression or joint name that is stored (`MAX_EXPRESSION_CHARS` in model3d.rs). */
+export const MAX_EXPRESSION_CHARS = 128
 
 export const defaultLook3d = (): Look3d => ({
   map: {},
@@ -139,6 +139,18 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
   out.face = normFace(raw.face)
   if (Array.isArray(raw.hidden)) out.hidden = [...new Set(raw.hidden.filter((v) => validName(v, MAX_PART_CHARS) && v !== ''))].slice(0, MAX_HIDDEN_PARTS)
   return out
+}
+
+/** What a model is built from at load: the bones and, once complete, the face landmarks. The rest of a look applies live (VrmPuppet.setLook). */
+export const buildKey = (l: Pick<Look3d, 'bones' | 'face'>) => JSON.stringify([l.bones, faceReady(l.face)])
+
+/**
+ * The editor's state after a save: the stored look, unless the draft was changed while it was saved (`now` differs from
+ * `sent`, both JSON), which is kept and stays unsaved. `clean` is what counts as saved.
+ */
+export function afterSave(draft: Look3d, now: string, sent: string, stored?: Partial<Look3d> | null): { draft: Look3d; clean: string } {
+  const saved = normLook3d(stored)
+  return { draft: now === sent ? saved : draft, clean: JSON.stringify(saved) }
 }
 
 /** A part of the model that can be switched on and off: one whole mesh; `off`: hidden in Blender. */

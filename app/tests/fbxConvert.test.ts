@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { test } from 'node:test'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { TEXTURE_KEY, fbxToGlb, placement, shortMorphNames, weldSkinWeights } from '../src/lib/fbxConvert.ts'
+import { TEXTURE_KEY, fbxToGlb, placement, shortMorphNames, skeletonSize, weldSkinWeights } from '../src/lib/fbxConvert.ts'
 import { autoMap } from '../src/lib/look3d.ts'
 import { ARM_DOWN, armRestDown } from '../src/lib/pose3d.ts'
 import { glbVrm } from '../src/lib/vrmPuppet.ts'
@@ -187,4 +187,31 @@ test('a figure whose bones have no meaningful names is bound by its shape; the e
   assert.equal(name(o.vrm, 'head'), node(4))
   assert.equal(name(o.vrm, 'neck'), undefined)
   assert.equal(name(o.vrm, 'leftHand'), node(9))
+})
+
+test('a dense mesh within one weld radius is done in bounded time, and copies at one place still get equal weights', () => {
+  const n = 40_000
+  const g = new THREE.BufferGeometry()
+  // Every place twice, with different bones, all within a tenth of the radius.
+  g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(n * 3).map((_, i) => Math.floor(i / 6) * 1e-6), 3))
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(n * 4).map((_, i) => (i % 8 === 4 ? 1 : 0)), 4))
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(new Float32Array(n * 4).map((_, i) => (i % 4 ? 0 : 1)), 4))
+  const t = performance.now()
+  weldSkinWeights(g, 0.5)
+  assert.ok(performance.now() - t < 10_000, `${performance.now() - t} ms`)
+  const [idx, wgt] = [g.getAttribute('skinIndex').array, g.getAttribute('skinWeight').array]
+  for (let v = 0; v < n; v += 2) {
+    assert.deepEqual([...idx.slice(v * 4, v * 4 + 4)], [...idx.slice(v * 4 + 4, v * 4 + 8)])
+    near(wgt[v * 4], 0.5)
+    near(wgt[v * 4 + 1], 0.5)
+  }
+})
+
+test('the weld radius goes by the skeleton: its size is that of the bones, whatever the meshes', () => {
+  const root = new THREE.Group()
+  const [hips, head] = [new THREE.Bone(), new THREE.Bone()]
+  head.position.set(0, 0.8, 0)
+  root.add(hips.add(head), new THREE.Mesh(new THREE.BoxGeometry(500, 1, 1)))
+  assert.equal(skeletonSize(new THREE.Group()), 0)
+  near(skeletonSize(root), 0.8)
 })

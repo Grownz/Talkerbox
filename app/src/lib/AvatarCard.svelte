@@ -182,11 +182,21 @@
     }
   })
 
-  /** Adds each file as a new character (the last one becomes the active one). A failed file is reported; the rest go on. */
+  /** Adds each file as a new character (the last one becomes the active one). A failed file is reported; the rest go on. With a .blend file among them it asks first; no imports nothing. */
   async function addFiles(files: { path: string; kind: DropKind }[]) {
     importing = true
     notice = ''
     try {
+      if (
+        files.some((f) => f.kind === 'model' && isBlend(f.path)) &&
+        !(await ask('Only import .blend files from sources you trust: Blender opens the file and can read files and network paths linked in it.', {
+          title: 'Import Blender file',
+          kind: 'warning',
+          okLabel: 'Import',
+          cancelLabel: 'Cancel',
+        }))
+      )
+        return
       for (const { path, kind } of files) {
         try {
           converting = kind === 'model' && isBlend(path)
@@ -729,7 +739,7 @@
   </div>
   <p class="help">
     {#if !blender}Checking…
-    {:else if blender.exe}Blender files (.blend) are converted with <span class="path">{blender.exe}</span>{blender.saved ? '' : ' (found automatically)'}. Talkerbox starts it in the background with scripts in the file switched off; nothing leaves this computer.
+    {:else if blender.exe}Blender files (.blend) are converted with <span class="path">{blender.exe}</span>{blender.saved ? '' : ' (found automatically)'}. Talkerbox starts it in the background with scripts in the file switched off. Blender also reads what the file links to, so only import files you trust.
     {:else}Blender was not found. Importing .blend files needs Blender 2.80 or newer (free, blender.org); Talkerbox does not install it. Without it, export the model from Blender as glTF (.glb) or FBX and import that file.{/if}
   </p>
   <button
@@ -779,7 +789,7 @@
   <PartEditor rig={editingParts} onClose={() => (editingParts = null)} onSaved={maskSaved} />
 {/if}
 {#if editingModel}
-  <Model3dEditor rig={editingModel} {settings} onClose={() => (editingModel = null)} onSaved={maskSaved} />
+  <Model3dEditor rig={editingModel} {settings} onClose={() => (editingModel = null)} onSaved={maskSaved} onImage={refresh} />
 {/if}
 
 <style>

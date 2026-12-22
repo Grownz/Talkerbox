@@ -47,6 +47,55 @@ def coords(data, name="co"):
     return out.reshape(-1, 3)
 
 
+# ---------- files ----------
+
+
+def inside(path, folder):
+    """Whether a path lies below the folder. Compared as text first, so that a path elsewhere (a network share, say) is
+    never touched; then with links resolved."""
+    path, folder = (os.path.normcase(os.path.normpath(p)) for p in (path, folder))
+    top = folder.rstrip("\\/") + os.sep
+    if not path.startswith(top):
+        return False
+    real, root = os.path.realpath(path), os.path.realpath(folder)
+    return os.path.normcase(real).startswith(os.path.normcase(root).rstrip("\\/") + os.sep)
+
+
+def keep_inside(folder):
+    """Points every file the .blend refers to outside its own folder (network paths too) at that folder, where a file of
+    the same name is taken instead; returns the names of the images moved. Packed files stay. Libraries are read while
+    Blender opens the file, before this can run."""
+    moved = set()
+
+    def visit(owner, path, _=None):
+        if isinstance(owner, bpy.types.Library) or not path or path.startswith("<"):
+            return None
+        if inside(bpy.path.abspath(path, library=owner.library), folder):
+            return None
+        if isinstance(owner, bpy.types.Image):
+            moved.add(owner.name)
+        return os.path.join(folder, re.split(r"[\\/]", path.rstrip("\\/"))[-1] or "tb_none")
+
+    if hasattr(bpy.data, "file_path_foreach"):
+        bpy.data.file_path_foreach(visit)
+    else:
+        # shortcut: older Blenders have no visitor; the rarer paths (mesh cache, IES and simulation files) stay as they are.
+        for kind in ("images", "movieclips", "sounds", "fonts", "volumes", "cache_files"):
+            for x in getattr(bpy.data, kind, ()):
+                path = None if getattr(x, "packed_file", None) else visit(x, x.filepath)
+                if path:
+                    x.filepath = path
+    # Import nodes read files by a path the node tree may compute.
+    for tree in bpy.data.node_groups:
+        for n in [n for n in tree.nodes if n.bl_idname.startswith("GeometryNodeImport")]:
+            tree.nodes.remove(n)
+    return moved
+
+
+def missing(image):
+    return image.source == "FILE" and not image.packed_file and not os.path.isfile(bpy.path.abspath(image.filepath, library=image.library))
+
+
 # ---------- objects ----------
 
 
@@ -1238,6 +1287,66 @@ def side_of(mat):
     return next((x for x in (512, 1024) if side <= x), MAX_BAKE_SIDE)
 
 
+def bake_material(mat, pair, side, objects, none, until):
+    """Bakes the twin `pair` of one material on the objects that use it; returns the image and whether it has alpha."""
+    tree, layer = mat.node_tree, bpy.context.view_layer
+    emit, end, tex = tree.nodes.new("ShaderNodeEmission"), tree.nodes.new("ShaderNodeOutputMaterial"), tree.nodes.new("ShaderNodeTexImage")
+    tree.links.new(emit.outputs[0], end.inputs["Surface"])
+    end.target, end.is_active_output = "CYCLES", True
+    tree.nodes.active = tex
+    # The default margin mixes the edge with the empty image, which leaves half transparent seams (since 3.1).
+    margin = {"margin_type": "EXTEND"} if "margin_type" in bpy.ops.object.bake.get_rna_type().properties else {}
+    images, px = [], []
+    try:
+        for v in pair[: 1 if pair[1] == WHITE else 2]:
+            image = bpy.data.images.new("tb_bake", side, side, alpha=True, float_buffer=True)
+            images.append(image)
+            image.colorspace_settings.is_data = True
+            image.generated_color = (0, 0, 0, 0)
+            wire(tree, v, emit.inputs["Color"])
+            tex.image = image
+            for o in objects:
+                if time.time() > until:
+                    raise TimeoutError()
+                slots = [s.material for s in o.material_slots]
+                try:
+                    for s in o.material_slots:
+                        if s.material != mat:
+                            s.material = none
+                    o.hide_render = False
+                    for x in layer.objects:
+                        x.select_set(x == o)
+                    layer.objects.active = o
+                    o.data.uv_layers.active = o.data.uv_layers["tb_bake"]
+                    bpy.ops.object.bake(type="EMIT", margin=8, use_clear=False, uv_layer="tb_bake", **margin)
+                finally:
+                    o.hide_render = True
+                    for s, m in zip(o.material_slots, slots):
+                        if s.material != m:
+                            s.material = m
+            x = numpy.empty(4 * side * side, dtype=numpy.float32)
+            image.pixels.foreach_get(x)
+            px.append(x.reshape(side, side, 4))
+    finally:
+        for n in (emit, end, tex):
+            tree.nodes.remove(n)
+        for i in images:
+            bpy.data.images.remove(i)
+    hit = px[0][..., 3] > 0
+    if not hit.any():
+        raise RuntimeError("nothing was drawn")
+    alpha = numpy.clip(px[1][..., 0], 0, 1) if len(px) > 1 else numpy.ones(hit.shape, dtype=numpy.float32)
+    clear = bool((alpha[hit] < 0.98).mean() > 0.002)
+    solid = hit & (alpha > 0.02)
+    colour = numpy.clip(px[0][..., :3] / numpy.maximum(alpha, 0.02)[..., None], 0, 1)
+    colour[~solid] = colour[solid].mean(axis=0) if solid.any() else 0
+    final = numpy.ones(hit.shape + (4,), dtype=numpy.float32)
+    final[..., :3] = to_srgb(colour)
+    if clear:
+        final[..., 3] = numpy.where(hit, alpha, numpy.median(alpha[hit]))  # smaller texture levels mix both
+    return new_image(mat.name + " baked", final), clear
+
+
 def bake(objects):
     """Bakes the materials the simple replacement would get wrong; returns {material name: (image, alpha, UV map)}."""
     solid = [o for o in objects if o.type == "MESH" and len(o.data.polygons)]
@@ -1255,6 +1364,7 @@ def bake(objects):
         say("NOTICE", "This Blender has no Cycles: %d materials are simplified instead of baked." % len(todo))
         return {}
     scene.cycles.device = "CPU"
+    scene.cycles.shading_system = False  # no OSL: its scripts are code from the file, which --disable-autoexec does not stop
     scene.cycles.film_exposure = 1
     scene.cycles.samples = 4
     scene.cycles.use_denoising = False
@@ -1268,103 +1378,60 @@ def bake(objects):
         for m, uv in (bake_uv(o, mine) if mine else {}).items():
             if uvs.setdefault(m, uv) == uv:
                 users.setdefault(o, []).append(m)
-    spare = bpy.data.images.new("tb_spare", 8, 8)
     for mat in list(todo):
         tree = mat.node_tree
         try:
             if mat not in uvs:
                 raise RuntimeError("its UV map cannot be baked to")
             out = output_of(tree)[0]
+            nodes = [n for n, _, _ in walk(out.inputs["Surface"], (), ("Normal",))]
+            if any(n.type == "SCRIPT" or (n.type == "TEX_IMAGE" and n.image and missing(n.image)) for n in nodes):
+                raise RuntimeError("it uses a script or a missing image")
             twin.light(tree)
             pair = twin.feed(tree, out.inputs["Surface"])
             if not pair:
                 raise RuntimeError("no colour")
             if pair == (BLACK, GLASS):
                 raise RuntimeError("only glass")
-            emit, end, tex = tree.nodes.new("ShaderNodeEmission"), tree.nodes.new("ShaderNodeOutputMaterial"), tree.nodes.new("ShaderNodeTexImage")
-            tree.links.new(emit.outputs[0], end.inputs["Surface"])
-            side = side_of(mat)
-            count = 1 if pair[1] == WHITE else 2
-            images = [bpy.data.images.new("tb_bake", side, side, alpha=True, float_buffer=True) for _ in range(count)]
-            for i in images:
-                i.colorspace_settings.is_data = True
-                i.generated_color = (0, 0, 0, 0)
-            todo[mat] = (pair, emit, end, tex, images)
+            todo[mat] = pair
         except Exception as e:
             say("NOTE", "%s is not baked: %s" % (mat.name, e))
             del todo[mat]
+    sides = {m: side_of(m) for m in todo}
+    # As fit_images would scale them afterwards.
+    while sum(x * x for x in sides.values()) * 16 / 3 > MAX_IMAGE_BYTES and max(sides.values()) > 512:
+        top = max(sides.values())
+        sides = {m: x // 2 if x == top else x for m, x in sides.items()}
     show_render = [(o, o.hide_render) for o in bpy.context.view_layer.objects]
     for o, _ in show_render:
         o.hide_render = True
     for c in bpy.data.collections:
         c.hide_render = False
-    late, layer = set(), bpy.context.view_layer
-    # The default margin mixes the edge with the empty image, which leaves half transparent seams (since 3.1).
-    margin = {"margin_type": "EXTEND"} if "margin_type" in bpy.ops.object.bake.get_rna_type().properties else {}
-    for o in sorted(users, key=lambda o: bool(o.get("tb_hidden"))):
-        mats = [m for m in users[o] if m in todo]
-        for step in range(max((len(todo[m][4]) for m in mats), default=0)):
-            if time.time() > until:
-                late.update(mats)
-                break
-            for s in o.material_slots:
-                m = s.material
-                if not m:
-                    s.material = m = bpy.data.materials.get("tb_none") or bpy.data.materials.new("tb_none")
-                m.use_nodes = True
-                tree = m.node_tree
-                if m in mats and step < len(todo[m][4]):
-                    pair, emit, end, tex, images = todo[m]
-                    wire(tree, pair[step], emit.inputs["Color"])
-                    end.target, end.is_active_output = "CYCLES", True
-                    tex.image = images[step]
-                else:
-                    tex = tree.nodes.get("tb_spare") or tree.nodes.new("ShaderNodeTexImage")
-                    tex.name, tex.image = "tb_spare", spare
-                tree.nodes.active = tex
-            try:
-                o.hide_render = False
-                for x in layer.objects:
-                    x.select_set(x == o)
-                layer.objects.active = o
-                o.data.uv_layers.active = o.data.uv_layers["tb_bake"]
-                bpy.ops.object.bake(type="EMIT", margin=8, use_clear=False, uv_layer="tb_bake", **margin)
-            except Exception as e:
-                say("NOTE", "%s: %s" % (o.name, e))
-                late.update(mats)
-                break
-            finally:
-                o.hide_render = True
+    # What the other faces of an object have while one material is baked.
+    none = bpy.data.materials.new("tb_none")
+    none.use_nodes = True
+    spare = none.node_tree.nodes.new("ShaderNodeTexImage")
+    spare.image = bpy.data.images.new("tb_spare", 8, 8)
+    none.node_tree.nodes.active = spare
+    # One material at a time: only its images are in memory, and the time limit holds within an object of many materials.
+    order = [m for o in sorted(users, key=lambda o: bool(o.get("tb_hidden"))) for m in users[o] if m in todo]
+    done, late = {}, 0
+    for mat in dict.fromkeys(order):
+        if time.time() > until:
+            late += 1
+            continue
+        try:
+            done[mat.name] = bake_material(mat, todo[mat], sides[mat], [o for o in users if mat in users[o]], none, until) + (uvs[mat],)
+        except TimeoutError:
+            late += 1
+        except Exception as e:
+            say("NOTE", "%s is not baked: %s" % (mat.name, e))
     for o, v in show_render:
         o.hide_render = v
-    done = {}
-    for mat, (_, emit, end, tex, images) in todo.items():
-        tree = mat.node_tree
-        for n in (emit, end, tex):
-            tree.nodes.remove(n)
-        if mat not in late:
-            px = [numpy.empty(4 * i.size[0] * i.size[1], dtype=numpy.float32) for i in images]
-            for i, x in zip(images, px):
-                i.pixels.foreach_get(x)
-            px = [x.reshape(images[0].size[1], images[0].size[0], 4) for x in px]
-            hit = px[0][..., 3] > 0
-            if hit.any():
-                alpha = numpy.clip(px[1][..., 0], 0, 1) if len(px) > 1 else numpy.ones(hit.shape, dtype=numpy.float32)
-                clear = bool((alpha[hit] < 0.98).mean() > 0.002)
-                solid_px = hit & (alpha > 0.02)
-                colour = numpy.clip(px[0][..., :3] / numpy.maximum(alpha, 0.02)[..., None], 0, 1)
-                colour[~solid_px] = colour[solid_px].mean(axis=0) if solid_px.any() else 0
-                final = numpy.ones(hit.shape + (4,), dtype=numpy.float32)
-                final[..., :3] = to_srgb(colour)
-                if clear:
-                    final[..., 3] = numpy.where(hit, alpha, numpy.median(alpha[hit]))  # smaller texture levels mix both
-                done[mat.name] = (new_image(mat.name + " baked", final), clear, uvs[mat])
-        for i in images:
-            bpy.data.images.remove(i)
     for o in users:
         o.data.uv_layers.remove(o.data.uv_layers["tb_bake"])
     if late:
-        say("NOTICE", "%d of %d complex materials were not baked in time and are simplified." % (len(late), len(todo)))
+        say("NOTICE", "%d of %d complex materials were not baked in time and are simplified." % (late, len(todo)))
     say("BAKED", "%d" % len(done))
     return done
 
@@ -1399,6 +1466,7 @@ def main():
     if bpy.app.version < (2, 80, 0):
         raise RuntimeError("Blender 2.80 or newer is needed")
     bpy.ops.wm.open_mainfile(filepath=src, load_ui=False, use_scripts=False)
+    moved = keep_inside(os.path.dirname(os.path.abspath(src)))
     objects, seen = choose_objects()
     rigs = sorted({r for r in map(rig_of, objects) if r}, key=lambda r: -sum(rig_of(o) == r for o in objects))
     for r in rigs:
@@ -1416,8 +1484,9 @@ def main():
         say("NOTE", e)
     images = simplify_materials(objects + hair, baked)
     for img in images:
-        if img.source == "FILE" and not img.packed_file and not os.path.isfile(bpy.path.abspath(img.filepath)):
-            say("MISSING_IMAGE", os.path.basename(bpy.path.abspath(img.filepath)) or img.name)
+        if missing(img):
+            name = os.path.basename(bpy.path.abspath(img.filepath)) or img.name
+            say("MISSING_IMAGE", name + (": outside the folder of the .blend file" if img.name in moved else ""))
     pixels = fit_images(images)
     opts = dict(
         filepath=out,

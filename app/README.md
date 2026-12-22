@@ -256,7 +256,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `updatedAt` and sets `thumbnail: true` in `model3d.json`; a `.tbavatar` export carries it as the character image.
   If the preview cannot be made (no WebGL, software rendering, a load error) the placeholder stays and the import
   still succeeds, without a message. "Update preview image" in Edit model stores the preview as it is shown at that
-  moment (pose, camera, sliders; landmark dots left out), scaled to at most 256 px per side. The Characters list
+  moment (pose, camera, sliders; landmark dots left out), scaled to at most 256 px per side; the avatar window is not reloaded for it. The Characters list
   loads a thumbnail again when the character's `updatedAt` changes. `rig.json` gets `"engine": "3d"` (absent = `2d`, so older files and
   2D rigs are written unchanged) and must have no mask, parts, mouth or fill. `meta` is the licence in VRM 1.0 terms:
   texts (`name`, `version`, `authors`, `copyrightInformation`, `contactInformation`, `references`, `licenseUrl`,
@@ -284,7 +284,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `MAX_JOINTS` | 1,024 | joints of the largest skin |
   | `MAX_MANIFEST_BYTES` | 256 KB | `model3d.json` |
   | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
-  | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 64 |
+  | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 128 |
   | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
   | `MAX_COMMENT_CHARS` | 8,000 | MMD comment (terms of use) in `meta.comment` |
   | `pmx::MAX_VERTICES` / `MAX_MORPHS` / `MAX_MORPH_OFFSETS` | 1,000,000 / 5,000 / 4,000,000 | PMX vertices, morphs, vertex morph offsets (bones: `MAX_JOINTS`, faces: `MAX_TRIANGLES`, materials and textures: `MAX_MATERIALS`/`MAX_TEXTURES`) |
@@ -377,7 +377,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   fetched or decoded; blob URLs are revoked), lights and cameras are removed, node names are restored from
   `userData.originalName` (FBXLoader drops `:` and `.`), materials become `MeshStandardMaterial` (colour, opacity,
   transparency, alpha test, side; roughness 1, no emission) whose extras name the FBX texture ids
-  (`talkerboxTextures`), shared vertices are merged, texture coordinates are flipped to glTF's v-down convention
+  (`talkerboxTextures`), shared vertices are merged, vertices close to each other get averaged skin weights
+  (`weldSkinWeights`: within 0.3 % of the mesh's or, if smaller, the skeleton's diagonal, at most 32 places per grid cell,
+  so seams stay closed and a stray vertex or a dense mesh does not block the window), texture coordinates are flipped to glTF's v-down convention
   (GLTFExporter would flip the images instead, but Rust embeds them unflipped), morph names lose a `prefix.` when the short names stay unique,
   and a root node applies `UnitScaleFactor / 100` (metres) and the quarter turn that brings hips-to-head to +y and the
   right-to-left shoulder line to +x (`placement`). GLTFExporter writes a GLB (TRS, no animations), which goes back
@@ -393,7 +395,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   `tests/fixtures/fbx-figure.glb` current (both with `TALKERBOX_WRITE_FIXTURES=1`), which `fbx::tests` and
   `rig::tests` finish and import; fuzz tests truncate the FBX at every byte and flip random bytes of the FBX and of
   the converted GLB.
-  **Blender files (`blend`, `src-tauri/src/blend.rs`, `blend_export.py`)**: `model_source` recognises a `.blend` by
+  **Blender files (`blend`, `src-tauri/src/blend.rs`, `blend_export.py`)**: an import or drop with a `.blend` file asks first (Blender
+  reads what the file links to; no imports nothing). `model_source` recognises a `.blend` by
   content (`BLENDER` at the start, or a zstd/gzip-compressed file named `.blend`) before anything else is read, and
   `import_model` returns `Imported::Blend`. `avatar_import_model` then finds Blender (`blend::find_on_system`: the
   `blenderPath` setting, which `set_blender_path` checks like the Ollama path (a `blender.exe` or its folder; empty =
@@ -493,7 +496,9 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   The full body is framed by how the skinned vertices reach as the camera sees them (`view3d.addReach`: the largest
   `y + t z` and `t z - y`, t = tan 12.5 degrees / 1.04), so the camera height and distance fit every vertex with the
   same room above and below (about 2 %), also when the feet or a tail reach far towards or away from the camera or
-  the model is not centred on its feet; the width uses the bounds (with their front depth). Head and chest is 0.65 m
+  the model is not centred on its feet; the width uses the bounds (with their front depth). A model made more than
+  5 cm away from the origin is moved there at load, by its hips (else the middle of its bounds; `view3d.centreOffset`).
+  Vertices that are not finite are left out of the bounds. Head and chest is 0.65 m
   high for a 1.6 m figure and scales with the figure's height (0.5 to 2 times), centred 0.12 m (scaled) below the
   head bone but never lower than needed to show the top of the head. The contact shadow lies at the lowest point of
   the bounds.
@@ -544,7 +549,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
   nothing is drawn while the view is paused (same rule as the 2D figure). A resize renders at once (no flicker).
   `destroy` disposes geometries, materials, textures and skeletons (`VRMUtils.deepDispose`), the renderer and forces
-  a context loss; a superseded load is disposed the same way. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
+  a context loss; a superseded load is disposed the same way. When the GPU driver resets, three.js restores the
+  context and uploads everything again; the generated room light of plain glTF models is rendered again. Measured on an RTX 3090 with a 10.8 MB VRM 1.0 sample
   (70k triangles, 57 spring joints): load and parse 140-290 ms, about 0.3 ms main-thread time per frame, of which the
   spring bones take about 0.16 ms per step.
 - **Model editor** ("Edit model" on a 3D character, `src/lib/Model3dEditor.svelte`, pure helpers in
@@ -562,7 +568,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   because the humanoid is built at load), `hidden` (meshes switched off under Parts / outfit, by the same kind of key;
   absent = the model's own default, its `tb_hidden` marks; written as a full list with the first change; at most
   `MAX_HIDDEN_PARTS` 1000 names of `MAX_PART_CHARS` 128 characters; hidden meshes are on no render layer, so they cost
-  no draw call, shadow or texture upload, and do not count for framing, smoothing and the generated face), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
+  no draw call, shadow or texture upload, and do not count for framing, smoothing and the generated face; the generated mouth and lids are hidden with the skin around the lips), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
   `ambient` (0..200 %, default 100), `outline` and `shadow` (default on; the shadow under the feet and the self-shadow), `shadowStrength` (0..100 %, default 100; both shadows),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
@@ -571,7 +577,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   plain glTF, FBX and MMD models only: `smoothNormals.creasedNormals` gives every vertex the area-weighted normal of
   all triangles at its position, so UV seams and the per-polygon vertices of FBX files no longer shade each triangle
   on its own, except across edges sharper than the angle, which stay hard; 0 = the model's own normals, which are
-  kept on the geometry and restored; the normals are rewritten in place, so the slider in Edit model applies live;
+  kept on the geometry and restored; the normals are rewritten in place, so the slider in Edit model applies live once it rests for 0.25 s; at most about `MAX_GROUP_TRIANGLES` 256 triangles per position are averaged, so a huge fan does not block the window;
   above 1 million triangles a model keeps its own; VRM models always keep their authored normals). Auto detection (`autoMap`) tries the
   VRM 1.0 preset, then VRM 0.x names (A, I, U, E, O, Blink, Joy, Sorrow, Angry), Oculus visemes (`viseme_aa`,
   `viseme_I`, `viseme_E`, `viseme_O`, `viseme_U`) and single ARKit-style names with a clear 1:1 meaning (`jawOpen`,
@@ -585,14 +591,16 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   the head (sample model: 125 % barely visible, 150 % the side strands stand off the head, 200 % hair detached,
   300 % hairstyle destroyed). Rust
   (`Look3d` in `model3d.rs`) clamps every value on load, save and package import (numbers into range, unknown presets
-  and framings to the default, only known targets with names of at most 64 characters without control characters);
+  and framings to the default, only known targets with names of at most 128 characters without control characters);
   `look3d.ts` (`normLook3d`) does the same in the UI. The settings travel with `rig.json` in `.tbavatar` packages (old
   packages without them import unchanged). Every change shows at once in the preview; Save writes `rig.json` and
-  the avatar window and the docked view reload the character (`avatar.rev`). Reset camera, Reset to defaults (saved
+  the avatar window and the docked view read the character again (`avatar.rev`): new bones or face landmarks
+  (`look3d.buildKey`) reload the model, anything else is applied to the shown one (`setLook`). A change made while a save
+  is running is kept and stays unsaved (`look3d.afterSave`). Reset camera, Reset to defaults (saved
   with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms.
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
-  a raycast on the skinned meshes; markers are dots on top of the model in the editor only and can be dragged or
+  a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile; markers are dots on top of the model in the editor only and can be dragged or
   hidden; after a needed one the next missing needed one is armed): `eyeL`, `eyeR`, `lipU` and `lipL` (the middle
   of the outer edge of the upper and the lower lip) are needed, `browL`/`browR` (else assumed above the eyes, as in
   2D), `mouthL`/`mouthR` (else 0.75 eye distances wide) and `mouth` (where the lips meet, else 0.45 of the way from

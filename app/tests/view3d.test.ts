@@ -13,6 +13,7 @@ import {
   NUDGE,
   View3dError,
   addReach,
+  centreOffset,
   frameCamera,
   isBareMetal,
   shadowFrustum,
@@ -315,4 +316,16 @@ test('only the bare glTF default is taken for an unread material, not a real met
   assert.ok(!isBareMetal({ ...bare, color: { r: 1, g: 0.8, b: 0.3 } }), 'gold')
   assert.ok(!isBareMetal({ ...bare, metalness: 0 }))
   for (const k of ['map', 'metalnessMap', 'roughnessMap']) assert.ok(!isBareMetal({ ...bare, [k]: {} }), k)
+})
+
+test('a figure away from the origin is moved in front of the camera by its hips; one at the origin stays', () => {
+  const box = (x: number, z: number) => [{ x: x - 0.5, z: z - 0.2 }, { x: x + 1.5, z: z + 0.2 }] as const
+  const none = { x: 0, z: 0 }
+  assert.deepEqual(centreOffset(...box(0, 0), { x: 0.01, z: -0.04 }), none, 'as its author placed it')
+  // A prop on one side widens the box: the hips count, not its middle.
+  assert.deepEqual(centreOffset(...box(2, 3), { x: 2, z: 3 }), { x: -2, z: -3 })
+  // No hips, or hips outside the figure (a wrong bone): the middle of the box.
+  assert.deepEqual(centreOffset(...box(2, 3)), { x: -2.5, z: -3 })
+  assert.deepEqual(centreOffset(...box(2, 3), { x: 9, z: 3 }), { x: -2.5, z: -3 })
+  assert.deepEqual(centreOffset({ x: Infinity, z: Infinity }, { x: -Infinity, z: -Infinity }), none, 'nothing measured')
 })

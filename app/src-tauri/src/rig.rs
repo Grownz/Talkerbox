@@ -689,7 +689,7 @@ fn model_source(src: &Path) -> Result<Source, String> {
     if let Some(why) = crate::pmx::not_pmx(&head) {
         return Err(why.into());
     }
-    if crate::blend::sniff(&head, &file_name) {
+    if crate::blend::sniff(&head, &file_name)? {
         return Ok(Source::Blend(file_name));
     }
     let bytes = read_model(src)?;
@@ -717,9 +717,21 @@ pub fn model_info(root: &Path, id: &str) -> Result<crate::model3d::Manifest, Str
     crate::model3d::read_manifest(&root.join(id))
 }
 
+/// Held while a stored rig is read, changed and written again, so that two commands at once cannot undo each other.
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Saves edits to an existing character. Id, image and creation time always come from the stored rig;
 /// the kind is re-derived from the parts.
-pub fn save(root: &Path, mut rig: Rig) -> Result<Rig, String> {
+pub fn save(root: &Path, rig: Rig) -> Result<Rig, String> {
+    let _one = writing();
+    save_locked(root, rig)
+}
+
+fn save_locked(root: &Path, mut rig: Rig) -> Result<Rig, String> {
     let old = load(root, &rig.id)?;
     rig.name = clean_name(&rig.name)?;
     rig.image = old.image;
@@ -747,6 +759,7 @@ pub const MAX_THUMBNAIL_SIDE: u32 = 1024;
 /// Stores a preview the main window rendered of a 3D character as its image (`image.png`, replacing the placeholder
 /// or the model's own thumbnail) and marks it in `model3d.json`, so the list and a `.tbavatar` export carry it.
 pub fn save_thumbnail(root: &Path, id: &str, png: &[u8]) -> Result<Rig, String> {
+    let _one = writing();
     let mut rig = load(root, id)?;
     if rig.engine != Engine::Model {
         return Err("This character has no 3D model".into());
@@ -799,12 +812,14 @@ pub fn fill(root: &Path, id: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn rename(root: &Path, id: &str, name: &str) -> Result<Rig, String> {
+    let _one = writing();
     let rig = load(root, id)?;
-    save(root, Rig { name: name.to_string(), ..rig })
+    save_locked(root, Rig { name: name.to_string(), ..rig })
 }
 
 pub fn delete(root: &Path, id: &str) -> Result<(), String> {
     check_id(id)?;
+    let _one = writing();
     let dir = root.join(id);
     if !dir.join(RIG_FILE).is_file() {
         return Err("No such character".into());
@@ -1596,6 +1611,24 @@ mod tests {
         let src = root.join(file);
         std::fs::write(&src, crate::model3d::tests::vrm1(meta)).unwrap();
         import_model(&root.join("avatars"), &src).unwrap().rig()
+    }
+
+    /// Commands run on several threads: a preview being stored must not write back the rig from before a rename.
+    #[test]
+    fn a_preview_and_an_edit_at_once_keep_both() {
+        let root = tmp_root("race");
+        let avatars = root.join("avatars");
+        let rig = import_vrm(&root, "Plain.vrm", serde_json::json!({}));
+        for i in 0..40u32 {
+            let name = format!("Name {i}");
+            std::thread::scope(|s| {
+                s.spawn(|| save_thumbnail(&avatars, &rig.id, &crate::model3d::tests::png(8 + i, 8)).unwrap());
+                s.spawn(|| rename(&avatars, &rig.id, &name).unwrap());
+            });
+            let now = load(&avatars, &rig.id).unwrap();
+            assert_eq!((now.name, now.image.width), (name, 8 + i));
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

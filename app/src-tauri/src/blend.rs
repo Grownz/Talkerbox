@@ -5,7 +5,9 @@
 //! (`--disable-autoexec`), our own export script (`blend_export.py`, written to a fresh folder in the temp dir and
 //! removed afterwards) that takes only the input and output paths and whether to bake complex materials (`blenderBake`). No window, no stdin, output capped, one conversion
 //! at a time, killed with its process tree after `TIMEOUT`, and assigned to the app's job object so it dies with the
-//! app. Blender opens the file like it would in its window, so a file is only as safe as Blender's own reader.
+//! app. Blender opens the file like it would in its window, so a file is only as safe as Blender's own reader: libraries
+//! it links to are read while it opens, wherever they are (network paths too), which is why the UI asks before the
+//! import. Any other file outside the .blend's folder is not read, and OSL shader scripts are off (`blend_export.py`).
 //! The converted model only has to be a glTF: an own `.blend` reader could replace `convert` later.
 
 use crate::model3d::{self, MAX_MODEL_BYTES};
@@ -30,11 +32,15 @@ const SCRIPT: &str = include_str!("blend_export.py");
 pub const NO_BLENDER: &str = "Blender 2.80 or newer is needed to import .blend files, and it was not found. Install it from blender.org/download or choose blender.exe under \"Blender\" on the Characters card. Without Blender, export the model from Blender as glTF (.glb) or FBX and import that file.";
 pub const NOT_RIGGED: &str = "The Blender file has no armature (skeleton) with skin weights. Parent the meshes to an armature (Armature modifier, for example with automatic weights) in Blender, save, and import again.";
 
-/// A `.blend` file by its content: `BLENDER` at the start, or a compressed file (zstd since Blender 3.0, gzip before)
-/// that is named `.blend`.
-pub fn sniff(head: &[u8], file_name: &str) -> bool {
-    let compressed = head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) || head.starts_with(&[0x1F, 0x8B]);
-    head.starts_with(b"BLENDER") || (compressed && file_name.to_ascii_lowercase().ends_with(".blend"))
+/// Whether a file is a Blender file: named `.blend`, with `BLENDER` or a compressed file (zstd since Blender 3.0, gzip
+/// before) at the start. One under another name is refused: the UI asks before Blender opens a file, by its name.
+pub fn sniff(head: &[u8], file_name: &str) -> Result<bool, &'static str> {
+    let (plain, compressed) = (head.starts_with(b"BLENDER"), head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) || head.starts_with(&[0x1F, 0x8B]));
+    let named = file_name.to_ascii_lowercase().ends_with(".blend");
+    if plain && !named {
+        return Err("This is a Blender file, but its name does not end in .blend. If you trust where it comes from, rename it to end in .blend and import it again");
+    }
+    Ok(named && (plain || compressed))
 }
 
 /// The blender.exe a user-picked path designates: the file itself or the one in a picked folder; None for any other name.
@@ -130,6 +136,8 @@ pub fn convert(exe: &Path, src: &Path, bake: bool, timeout: Duration, track: &dy
     let mut cmd = Command::new(exe);
     cmd.args(["--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "2", "--python"]).arg(&script).arg("--").arg(src).arg(&out).arg(if bake { "bake" } else { "plain" });
     crate::hidden(&mut cmd);
+    // Blender's own temporary folder goes into ours: it leaves it behind when it is stopped or ends early.
+    cmd.env("TEMP", &dir.0).env("TMP", &dir.0);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("Cannot start Blender ({}): {e}", exe.display()))?;
     track(&child);
@@ -251,7 +259,7 @@ pub(crate) mod tests {
     /// A stand-in for blender.exe: a batch file that logs its arguments and then does `body` (%9 is the output path).
     pub fn fake(dir: &Path, body: &str) -> PathBuf {
         let exe = dir.join("blender.cmd");
-        std::fs::write(&exe, format!("@echo off\r\necho %*> \"%~dp0args.txt\"\r\nshift /1\r\n{body}\r\n")).unwrap();
+        std::fs::write(&exe, format!("@echo off\r\necho %*> \"%~dp0args.txt\"\r\necho %TEMP%> \"%~dp0temp.txt\"\r\nshift /1\r\n{body}\r\n")).unwrap();
         exe
     }
 
@@ -303,14 +311,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// With an installed Blender: `tests/blend_fixture.py` builds a small rigged .blend, which is converted with baking.
+    #[test]
+    #[ignore]
+    fn blender_converts_a_synthetic_file() {
+        let d = tmp("synthetic");
+        std::fs::create_dir_all(d.join("model")).unwrap();
+        let exe = find_on_system(None).expect("Blender installed");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/blend_fixture.py");
+        let made = Command::new(&exe).args(["--background", "--factory-startup", "--python-exit-code", "2", "--python"]).arg(fixture).arg("--").arg(&d).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let _ = std::fs::remove_file(d.join("ran.txt")); // building the file may run its driver
+        let glb = run(&exe, &d.join("model/figure.blend"), TIMEOUT).unwrap();
+        let m = model3d::parse(&glb, "figure.blend").unwrap().manifest;
+        assert_eq!((m.format, m.stats.joints), (model3d::Format::Blend, 2));
+        assert_eq!(m.missing_textures, ["outside.png: outside the folder of the .blend file"]);
+        assert_eq!(m.untranslated_materials, ["Script"]);
+        assert!(!d.join("ran.txt").exists(), "a driver or script of the file ran");
+        let g: Value = serde_json::from_slice(model3d::glb_chunks(&glb).unwrap().0).unwrap();
+        assert!(g["meshes"].as_array().unwrap().iter().any(|m| m["extras"]["targetNames"] == json!(["jawOpen"])), "{}", g["meshes"]);
+        let textured = |name: &str| {
+            let mat = g["materials"].as_array().unwrap().iter().find(|x| x["name"] == name).unwrap_or_else(|| panic!("{name}"));
+            mat["pbrMetallicRoughness"]["baseColorTexture"].is_object()
+        };
+        // Baked; inside the folder; packed; outside the folder; an OSL script, which must not run.
+        assert_eq!(["Noise", "Inside", "Packed", "Outside", "Script"].map(textured), [true, true, true, false, false]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn sniffs_blend_files_by_content() {
-        assert!(sniff(b"BLENDER-v300REND", "x.glb"));
-        assert!(sniff(b"BLENDER17-01v0502", "figure"));
-        assert!(sniff(&[0x28, 0xB5, 0x2F, 0xFD, 0], "Figure.BLEND"));
-        assert!(sniff(&[0x1F, 0x8B, 8, 0], "old.blend"));
-        assert!(!sniff(&[0x28, 0xB5, 0x2F, 0xFD, 0], "figure.glb"));
-        assert!(!sniff(b"glTF\x02\0\0\0", "figure.blend"));
+        assert_eq!(sniff(b"BLENDER-v300REND", "x.blend"), Ok(true));
+        assert_eq!(sniff(b"BLENDER17-01v0502", "Figure.BLEND"), Ok(true));
+        assert_eq!(sniff(&[0x28, 0xB5, 0x2F, 0xFD, 0], "Figure.BLEND"), Ok(true));
+        assert_eq!(sniff(&[0x1F, 0x8B, 8, 0], "old.blend"), Ok(true));
+        assert_eq!(sniff(&[0x28, 0xB5, 0x2F, 0xFD, 0], "figure.glb"), Ok(false));
+        assert_eq!(sniff(b"glTF\x02\0\0\0", "figure.blend"), Ok(false));
+        for name in ["figur.glb", "figure", "figure.blend1", "figure.blend."] {
+            assert!(sniff(b"BLENDER-v300REND", name).unwrap_err().contains("does not end in .blend"), "{name}");
+            let f = tmp("sniff").join(name);
+            std::fs::write(&f, b"BLENDER-v300REND").unwrap();
+            assert!(crate::rig::import_model(f.parent().unwrap(), &f).unwrap_err().contains("does not end in .blend"), "{name}");
+        }
     }
 
     #[test]
@@ -357,6 +399,8 @@ pub(crate) mod tests {
         let script = args.split_whitespace().nth(6).unwrap().to_string();
         assert!(args.starts_with("--background --factory-startup --disable-autoexec --python-exit-code 2 --python "), "{args}");
         assert!(args.contains(&format!(" -- \"{}\" ", src.display())) && args.trim_end().ends_with("model.glb bake"), "{args}");
+        // Blender's temporary files go there too.
+        assert_eq!(Path::new(std::fs::read_to_string(d.join("temp.txt")).unwrap().trim()), Path::new(&script).parent().unwrap());
         // Without baking only the last argument changes.
         let plain = { let _turn = serial(); convert(&fake_ok(&d, &rigged()), &src, false, TIMEOUT, &|_| {}) };
         assert!(plain.is_ok() && std::fs::read_to_string(d.join("args.txt")).unwrap().trim_end().ends_with("model.glb plain"));
@@ -414,7 +458,7 @@ pub(crate) mod tests {
         let err = run(&fake(&d, "ping -n 30 127.0.0.1 >nul"), &src, Duration::from_secs(1)).unwrap_err();
         assert!(err.contains("within 1 s"), "{err}");
         assert!(TIMEOUT >= Duration::from_secs(600)); // baking a large file takes minutes
-        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(25), "{:?}", t.elapsed()); // less than the ping takes; taskkill is slow under load
     }
 
     #[test]

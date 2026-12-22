@@ -60,60 +60,94 @@ export function placement(root: THREE.Object3D, unitScaleFactor: number): { scal
   return { scale: (unitScaleFactor > 0 && Number.isFinite(unitScaleFactor) ? unitScaleFactor : 1) / 100, turn }
 }
 
+/** At most this many places per grid cell are averaged, so a very dense mesh does not take quadratic time. */
+const MAX_CELL = 32
+/** Grid cells per axis: their number fits a double exactly; what lies beyond shares the last one. */
+const CELLS = 2 ** 17
+
 /**
  * Gives vertices that lie at (nearly) the same spot the average of their skin weights. Models cut into texture shells
  * have one vertex per shell along every seam; with different weights the shells part when a bone turns (the relaxed
  * arms) and show dark gaps. Neighbours within `radius` of a vertex are averaged (the catgirl models of catcar-mods use
- * 0.006 m on a figure of about 1.7 m); the four strongest influences are kept and renormalised.
+ * 0.006 m on a figure of about 1.7 m; MAX_CELL places per cell); the four strongest influences are kept and
+ * renormalised. Vertices at exactly one place always get the same weights.
  */
 export function weldSkinWeights(geometry: THREE.BufferGeometry, radius: number): void {
   const pos = geometry.getAttribute('position')
   const idx = geometry.getAttribute('skinIndex')
   const wgt = geometry.getAttribute('skinWeight')
   if (!pos || !idx || !wgt || !(radius > 0)) return
-  const cell = (v: number) => Math.floor(v / radius)
-  const grid = new Map<string, number[]>()
-  const key = (x: number, y: number, z: number) => `${x},${y},${z}`
+  // The places: vertices at exactly one position, with the sum of their weights per bone.
+  const places: { p: number[]; vertices: number[]; sum: Map<number, number> }[] = []
+  const byPos = new Map<string, number>()
+  const min = [Infinity, Infinity, Infinity]
   for (let i = 0; i < pos.count; i++) {
-    const k = key(cell(pos.getX(i)), cell(pos.getY(i)), cell(pos.getZ(i)))
-    const l = grid.get(k)
-    if (l) l.push(i)
-    else grid.set(k, [i])
+    const p = [pos.getX(i), pos.getY(i), pos.getZ(i)]
+    // A broken vertex (NaN) keeps its weights.
+    if (!p.every(Number.isFinite)) continue
+    const k = p.join()
+    let at = byPos.get(k)
+    if (at === undefined) {
+      byPos.set(k, (at = places.length))
+      places.push({ p, vertices: [], sum: new Map() })
+      p.forEach((v, c) => (min[c] = Math.min(min[c], v)))
+    }
+    const { vertices, sum } = places[at]
+    vertices.push(i)
+    for (let c = 0; c < 4; c++) {
+      const w = wgt.getComponent(i, c)
+      if (w > 0) sum.set(idx.getComponent(i, c), (sum.get(idx.getComponent(i, c)) ?? 0) + w)
+    }
   }
+  const cell = (v: number, c: number) => Math.min(CELLS - 3, Math.floor((v - min[c]) / radius)) + 1
+  const key = (x: number, y: number, z: number) => (x * CELLS + y) * CELLS + z
+  const grid = new Map<number, number[]>()
+  places.forEach(({ p }, i) => {
+    const k = key(cell(p[0], 0), cell(p[1], 1), cell(p[2], 2))
+    const l = grid.get(k)
+    if (!l) grid.set(k, [i])
+    else if (l.length < MAX_CELL) l.push(i)
+  })
   const outIdx = new Float32Array(pos.count * 4)
   const outWgt = new Float32Array(pos.count * 4)
+  for (let i = 0; i < pos.count * 4; i++) {
+    outIdx[i] = idx.getComponent(Math.floor(i / 4), i % 4)
+    outWgt[i] = wgt.getComponent(Math.floor(i / 4), i % 4)
+  }
   const r2 = radius * radius
-  for (let i = 0; i < pos.count; i++) {
-    const [x, y, z] = [pos.getX(i), pos.getY(i), pos.getZ(i)]
-    const sum = new Map<number, number>()
-    let n = 0
+  places.forEach(({ p, vertices, sum: own }, i) => {
+    const sum = new Map(own)
+    const [cx, cy, cz] = p.map(cell)
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++)
         for (let dz = -1; dz <= 1; dz++)
-          for (const j of grid.get(key(cell(x) + dx, cell(y) + dy, cell(z) + dz)) ?? []) {
-            if ((pos.getX(j) - x) ** 2 + (pos.getY(j) - y) ** 2 + (pos.getZ(j) - z) ** 2 > r2) continue
-            n++
-            for (let c = 0; c < 4; c++) {
-              const w = wgt.getComponent(j, c)
-              if (w > 0) sum.set(idx.getComponent(j, c), (sum.get(idx.getComponent(j, c)) ?? 0) + w)
-            }
+          for (const j of grid.get(key(cx + dx, cy + dy, cz + dz)) ?? []) {
+            const q = places[j].p
+            if (j === i || (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2 > r2) continue
+            for (const [bone, w] of places[j].sum) sum.set(bone, (sum.get(bone) ?? 0) + w)
           }
     const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, 4)
     const total = top.reduce((a, [, w]) => a + w, 0)
-    if (!(n > 0 && total > 0)) {
+    if (!(total > 0)) return
+    for (const v of vertices)
       for (let c = 0; c < 4; c++) {
-        outIdx[i * 4 + c] = idx.getComponent(i, c)
-        outWgt[i * 4 + c] = wgt.getComponent(i, c)
+        outIdx[v * 4 + c] = top[c]?.[0] ?? 0
+        outWgt[v * 4 + c] = (top[c]?.[1] ?? 0) / total
       }
-      continue
-    }
-    top.forEach(([bone, w], c) => {
-      outIdx[i * 4 + c] = bone
-      outWgt[i * 4 + c] = w / total
-    })
-  }
+  })
   geometry.setAttribute('skinIndex', new THREE.BufferAttribute(outIdx, 4))
   geometry.setAttribute('skinWeight', new THREE.BufferAttribute(outWgt, 4))
+}
+
+/** Size (diagonal) of the space the bones under `root` take up, 0 without two of them: unlike a mesh's bounds, a stray vertex does not stretch it. */
+export function skeletonSize(root: THREE.Object3D): number {
+  root.updateMatrixWorld(true)
+  const box = new THREE.Box3()
+  const at = new THREE.Vector3()
+  root.traverse((o) => {
+    if ((o as THREE.Bone).isBone && Number.isFinite(at.setFromMatrixPosition(o.matrixWorld).x + at.y + at.z)) box.expandByPoint(at)
+  })
+  return box.isEmpty() ? 0 : box.getSize(at).length()
 }
 
 /**
@@ -151,6 +185,7 @@ export async function fbxToGlb(fbx: ArrayBuffer): Promise<ArrayBuffer> {
     }
     return s
   }
+  const figure = skeletonSize(group)
   group.traverse((o) => {
     if ((o as THREE.Light).isLight || (o as THREE.Camera).isCamera) dropped.push(o)
     // The names as written in the file: FBXLoader drops ':' and '.' (mixamorig:Hips, upper_arm.L), the bone resolver needs them.
@@ -168,8 +203,8 @@ export async function fbxToGlb(fbx: ArrayBuffer): Promise<ArrayBuffer> {
     for (const [name, uv] of Object.entries(geometry.attributes)) if (/^uv\d*$/.test(name)) for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - uv.getY(i))
     geometry.computeBoundingBox()
     const size = geometry.boundingBox?.getSize(new THREE.Vector3()).length() ?? 0
-    // 0.006 m on a figure about 2 m across the box: 0.3 % of the diagonal.
-    weldSkinWeights(geometry, 0.003 * size)
+    // 0.006 m on a figure about 2 m across the box: 0.3 % of the diagonal, of the skeleton's (in the mesh's units) if that is smaller.
+    weldSkinWeights(geometry, 0.003 * Math.min(size, figure / mesh.matrixWorld.getMaxScaleOnAxis() || size))
     mesh.geometry = geometry
     const dict = mesh.morphTargetDictionary
     if (dict) {

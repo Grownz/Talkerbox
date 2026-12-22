@@ -10,12 +10,13 @@
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
   import Icon from './Icon.svelte'
-  import { normLook3d } from './look3d'
+  import { buildKey, normLook3d } from './look3d'
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
   import { notice3d, paused } from './view3d'
   import VoicePicker from './VoicePicker.svelte'
+  import type { VrmPuppet as Vrm } from './vrmPuppet'
 
   type Listen = <T>(event: string, cb: (e: { payload: T }) => void) => Promise<() => void>
   let {
@@ -82,10 +83,13 @@
     let shown = 'demo'
     let imageUrl = ''
     let loading = 0
+    /** The shown 3D character and what it was built from: a saved edit of the rest is applied to it without a reload. */
+    let live: { id: string; key: string; puppet: Vrm } | null = null
     // Swaps to the saved character, or back to the demo figure when there is none or it cannot be loaded.
     async function show(id: string | null) {
       const token = ++loading
       let next: Puppet | null = null
+      let next3d: typeof live = null
       let url = ''
       let fill: ImageBitmap | null = null
       let why = ''
@@ -98,8 +102,11 @@
             // A separate chunk (three.js, three-vrm), loaded only now.
             const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
             const look = normLook3d(rig.look3d)
+            const key = buildKey(look)
+            if (token !== loading) return
+            if (live?.id === id && live.key === key) return live.puppet.setLook(look)
             const v = await loadVrm(() => api.avatarModel(id), look.bones, look.face, look.hidden)
-            if (token === loading) next = new VrmPuppet(host, v, docked, rig.name, look)
+            if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look)) }
             else release(v.renderer, v.scene)
           } else {
             url = URL.createObjectURL(await api.avatarImage(rig))
@@ -124,6 +131,7 @@
       notice = why
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
+      live = next3d
       puppet.springs?.(opts.stiffness, opts.damping)
       URL.revokeObjectURL(imageUrl)
       imageUrl = next ? url : ''

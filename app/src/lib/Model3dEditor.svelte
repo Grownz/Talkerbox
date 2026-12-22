@@ -20,7 +20,9 @@
     LIGHT_PRESETS,
     LIMITS,
     TARGETS,
+    afterSave,
     autoMap,
+    buildKey,
     defaultLook3d,
     faceReady,
     normLook3d,
@@ -39,7 +41,8 @@
   import type { BoneTarget } from './look3d'
   import type { VrmPuppet } from './vrmPuppet'
 
-  let { rig, settings, onClose, onSaved }: { rig: Rig; settings: Settings; onClose: () => void; onSaved: (r: Rig) => void } = $props()
+  /** `onSaved`: the look was stored; `onImage`: only the preview image was. */
+  let { rig, settings, onClose, onSaved, onImage }: { rig: Rig; settings: Settings; onClose: () => void; onSaved: (r: Rig) => void; onImage: () => void } = $props()
 
   const LABELS: Record<Target, string> = {
     aa: 'Mouth A (aa)',
@@ -209,9 +212,16 @@
     else draft.map[t] = v === 'n:' ? '' : v.slice(2)
   }
 
+  // Smooth shading recomputes the normals (seconds on a large model): only once the slider rests.
+  let smooth = $state(0)
+  $effect(() => {
+    const v = draft.smooth
+    const timer = setTimeout(() => (smooth = v), 250)
+    return () => clearTimeout(timer)
+  })
   $effect(() => {
     const look = $state.snapshot(draft) as Look3d
-    puppet?.setLook(look)
+    puppet?.setLook({ ...look, smooth })
   })
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
 
@@ -219,19 +229,19 @@
   // humanoid and the generated expressions are built at load).
   let alive = true
   let shownKey = ''
-  /** What the model is built from at load: the bones and, once complete, the face landmarks. */
-  const buildKey = () => JSON.stringify([draft.bones, faceReady(draft.face)])
   let reloads = 0
+  let reloadError = ''
   let bytes: Promise<ArrayBuffer> | null = null
   async function loadPreview() {
     const bones = $state.snapshot(draft.bones) as Look3d['bones']
     const face = $state.snapshot(draft.face) as Look3d['face']
-    shownKey = buildKey()
+    shownKey = buildKey(draft)
     const token = ++reloads
     const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
     const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), bones, face, $state.snapshot(draft.hidden))
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
+    smooth = draft.smooth
     const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true)
     names = p.expressions.names
     lookAt = p.expressions.lookAt
@@ -239,11 +249,21 @@
     puppet = p
   }
   $effect(() => {
-    if (loaded && !drag && buildKey() !== shownKey)
-      loadPreview().catch((e) => {
+    if (!loaded || drag || buildKey(draft) === shownKey) return
+    const run = loadPreview()
+    const token = reloads
+    run.then(
+      () => {
+        if (reloadError && status === reloadError) [failed, status] = [false, '']
+        reloadError = ''
+      },
+      (e) => {
+        // A newer reload is on its way: this one no longer matters.
+        if (token !== reloads) return
         failed = true
-        status = `The preview could not be reloaded: ${errText(e)}`
-      })
+        status = reloadError = `The preview could not be reloaded: ${errText(e)}`
+      },
+    )
   })
 
   function resetCamera() {
@@ -259,9 +279,11 @@
     saving = true
     failed = false
     try {
+      const sent = key()
       base = await api.avatarSave({ ...base, look3d: $state.snapshot(draft) as Look3d })
-      draft = normLook3d(base.look3d)
-      clean = key()
+      const s = afterSave(draft, key(), sent, base.look3d)
+      if (s.draft !== draft) draft = s.draft
+      clean = s.clean
       status = 'Saved. The avatar window shows the new settings.'
       onSaved(base)
     } catch (e) {
@@ -284,7 +306,7 @@
       const r = await api.avatarSetThumbnail(rig.id, png)
       base = { ...base, image: r.image, updatedAt: r.updatedAt }
       status = 'Preview image updated.'
-      onSaved(base)
+      onImage()
     } catch (e) {
       failed = true
       status = `Updating the preview image failed: ${errText(e)}`
@@ -346,6 +368,8 @@
       // The sliders hold blink and moods as the parts editor's preview does (pose3d maps them like in the avatar window).
       pose.blink = Math.max(pose.blink, blink / 100)
       for (const k of MOODS) pose[k] = moods[k] / 100
+      // While a face part is placed or dragged the face rests: its place is stored for the rest pose.
+      if (placing || drag) Object.assign(pose, { mouth: 0, wide: 0, blink: 0 }, Object.fromEntries(MOODS.map((k) => [k, 0])))
       puppet?.frame(pose, still.matches ? 0 : t)
       raf = requestAnimationFrame(frame)
     }

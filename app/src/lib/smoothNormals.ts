@@ -4,6 +4,8 @@
 
 /** Above this many triangles in all a model keeps its own normals (the work grows with the mesh). */
 export const MAX_SMOOTH_TRIANGLES = 1_000_000
+/** At most about this many triangles at one position are averaged (evenly picked), so a huge fan does not take quadratic time. */
+export const MAX_GROUP_TRIANGLES = 256
 
 /**
  * Normals for the vertices `pos` (x, y, z each) of the triangles `index` (three vertex numbers each; null: every three
@@ -25,12 +27,14 @@ export function creasedNormals(pos: ArrayLike<number>, index: ArrayLike<number> 
     const [vx, vy, vz] = [pos[c] - pos[a], pos[c + 1] - pos[a + 1], pos[c + 2] - pos[a + 2]]
     const [x, y, z] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]
     const l = Math.hypot(x, y, z)
+    // A triangle without area or with a broken corner (NaN) counts for nothing.
+    if (!(l > 0 && l < Infinity)) continue
     face.set([x, y, z], t * 3)
-    if (l > 0) unit.set([x / l, y / l, z / l], t * 3)
+    unit.set([x / l, y / l, z / l], t * 3)
   }
   // Vertices at one position (to a millionth of the model's size) form a group.
   let size = 0
-  for (let i = 0; i < n * 3; i++) size = Math.max(size, Math.abs(pos[i]))
+  for (let i = 0; i < n * 3; i++) if (Math.abs(pos[i]) > size && Math.abs(pos[i]) < Infinity) size = Math.abs(pos[i])
   const q = 1 / (size * 1e-6 || 1)
   const groups = new Map<string, number>()
   const group = new Int32Array(n)
@@ -70,7 +74,8 @@ export function creasedNormals(pos: ArrayLike<number>, index: ArrayLike<number> 
     let [x, y, z] = [0, 0, 0]
     const g = group[i]
     let last = -1
-    for (let k = byGroup.start[g]; k < byGroup.start[g + 1]; k++) {
+    const step = Math.ceil((byGroup.start[g + 1] - byGroup.start[g]) / MAX_GROUP_TRIANGLES)
+    for (let k = byGroup.start[g]; k < byGroup.start[g + 1]; k += step) {
       const t = byGroup.items[k]
       // A triangle with two corners in the group (degenerate) counts once.
       if (t === last) continue
@@ -80,8 +85,9 @@ export function creasedNormals(pos: ArrayLike<number>, index: ArrayLike<number> 
       y += face[t * 3 + 1]
       z += face[t * 3 + 2]
     }
-    const l = Math.hypot(x, y, z) || 1
-    out.set([x / l, y / l, z / l], i * 3)
+    const l = Math.hypot(x, y, z)
+    // None of the picked triangles on this side of the crease: the vertex's own faces.
+    out.set(l > 0 ? [x / l, y / l, z / l] : [rx / rl, ry / rl, rz / rl], i * 3)
   }
   return out
 }

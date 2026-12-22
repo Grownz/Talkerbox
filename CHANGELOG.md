@@ -24,6 +24,11 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 - "Parts / outfit" in Edit model: a drop-down with a checkbox per mesh (filter, Select all, Select none) shows and hides parts of a 3D character, for example alternative clothes, in the preview, the avatar window, the docked view and the preview image. Objects hidden in a Blender file are imported switched off. Only whole meshes can be switched. Stored as `look3d.hidden`.
 - After importing a glTF, FBX, Blender or MMD model, the Characters card names the essential bones (head, upper arms, forearms) that were not recognised and points to Edit model, Bones.
 
+### Changed
+
+- `.blend` import asks for confirmation; saving no longer reloads the model when only the look changed.
+- Expression and bone names of up to 128 characters (before: 64) can be chosen in Edit model.
+
 ### Fixed
 
 - 3D figures shown whole are framed by their actual vertices as the camera sees them: the same small room (about 2 %) above and below, also for models whose feet or tail reach towards or away from the camera or that are not centred on their feet. Head and chest framing scales with the figure's height and always shows the top of the head. The contact shadow lies under the feet of models whose feet are not at height 0 (it was at their hips). A zoom or height saved in Edit model still applies; "Reset camera" there returns to the automatic framing.
@@ -31,6 +36,16 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 - Faceted shading on imported glTF, FBX and MMD models: normals are smoothed across triangles at load (also for characters imported earlier), with edges sharper than 60 degrees kept hard; "Smooth shading" in Edit model sets the angle (0 keeps the model's own normals). VRM models are unchanged.
 - The avatar window can no longer be made narrower than its title bar symbols need (230 px); its minimum height is the same value (it was 160 x 120). A saved smaller size is raised on the next start. The title bar buttons stay at the right edge in narrow windows.
 - The docked avatar no longer flickers while the window is resized: the figure is painted again immediately after each size change.
+- Lip cut with integer vertex attributes, edits made while saving, figures away from the origin, lost graphics context, hidden head leaving the generated mouth.
+- FBX models whose materials share one image (an atlas) store it once: they no longer run into the 200 MB or the texture memory limit, and shared textures are no longer listed as missing.
+- Baking the materials of a `.blend` file needs far less memory (one material at a time, texture sizes from a common budget), and its time limit also holds within an object with many materials.
+- 3D models that cannot be shown are refused at import: nodes that do not form a tree, vertex positions that are not numbers, overlapping data ranges, too many morph targets, and more than 1,000,000 triangles when a mesh used several times is counted each time.
+- Storing a preview image while a character is renamed or saved no longer undoes that change.
+- Blender's temporary folders are removed after a conversion.
+
+### Security
+
+- `.blend` import: OSL shader scripts in the file no longer run, and images and other files outside the folder of the `.blend` file (network paths too) are not read, but listed as missing. Libraries a file links to are still read by Blender when it opens the file. A Blender file is only opened if its name ends in `.blend`.
 
 ## [0.10.1] - 2026-12-18
 

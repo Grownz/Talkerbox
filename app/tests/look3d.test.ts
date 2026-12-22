@@ -13,7 +13,9 @@ import {
   PRESET_LIGHT,
   TARGETS,
   adjustCamera,
+  afterSave,
   autoMap,
+  buildKey,
   colliderRadius,
   defaultLook3d,
   framingFull,
@@ -30,7 +32,7 @@ import {
 } from '../src/lib/look3d.ts'
 import { missingExpressionPresets } from '../src/lib/pose3d.ts'
 import { FOV, frameCamera } from '../src/lib/view3d.ts'
-import { meshParts, showParts, splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
+import { measureParts, meshParts, showParts, splitMood, unsplit } from '../src/lib/vrmPuppet.ts'
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`)
 
@@ -178,7 +180,7 @@ test('targets and name length agree with model3d.rs (its own test checks the lim
   const targets = rs.match(/pub const LOOK_TARGETS: \[&str; \d+\] = \[(.*?)\];/)?.[1]
   assert.deepEqual(JSON.parse(`[${targets}]`), [...TARGETS])
   assert.match(rs, new RegExp(`pub const MAX_EXPRESSION_CHARS: usize = ${MAX_EXPRESSION_CHARS};`))
-  // Counted in characters like Rust: 64 emoji (128 UTF-16 units) are a valid name.
+  // Counted in characters like Rust: 128 emoji (256 UTF-16 units) are a valid name.
   assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS) } }).map.aa, '😀'.repeat(MAX_EXPRESSION_CHARS))
   assert.equal(normLook3d({ map: { aa: '😀'.repeat(MAX_EXPRESSION_CHARS + 1) } }).map.aa, undefined)
 })
@@ -277,4 +279,34 @@ test('meshes become parts by node, and hidden ones leave the drawing layer and t
   assert.deepEqual([on(), v.box.max.y, v.reach.up], [[false, false, true, false, true], 3, 3], 'the child node stays visible')
   showParts(v, parts.map((p) => p.key))
   assert.deepEqual([on().includes(true), v.box.max.y], [false, 3], 'everything hidden keeps a usable framing')
+})
+
+test('a change made while saving is kept and stays unsaved; without one the stored look is taken', () => {
+  const draft = { ...defaultLook3d(), zoom: 150 }
+  const sent = JSON.stringify(draft)
+  const same = afterSave(draft, sent, sent, { ...draft, zoom: 140 })
+  assert.equal(same.draft.zoom, 140, 'as stored (clamped by Rust)')
+  assert.equal(same.clean, JSON.stringify(same.draft))
+  const changed = { ...draft, pan: 20 }
+  const r = afterSave(changed, JSON.stringify(changed), sent, draft)
+  assert.equal(r.draft, changed)
+  assert.equal(r.clean, sent)
+})
+
+test('only bones and complete face landmarks need the model to be built again', () => {
+  const d = defaultLook3d()
+  const key = buildKey(d)
+  assert.equal(buildKey({ ...d, zoom: 150, light: 'warm', smooth: 0, hidden: ['Hat'], map: { aa: 'A' } } as never), key)
+  assert.equal(buildKey({ ...d, face: { eyeL: [0, 0, 0] } }), key, 'incomplete landmarks build nothing')
+  assert.notEqual(buildKey({ ...d, bones: { head: 'bone_5' } }), key)
+  assert.notEqual(buildKey({ ...d, face: { eyeL: [1, 0, 0], eyeR: [0, 0, 0], mouth: [0, 1, 0] } }), key)
+})
+
+test('a vertex that is not finite is left out of the bounds', () => {
+  const m = new THREE.Mesh(new THREE.BufferGeometry())
+  m.geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, NaN, 1, 1, 1, 2, 0, 0, Infinity, 0], 3))
+  const part = { key: 'a', label: 'a', off: false, meshes: [m], box: new THREE.Box3(), reach: { up: 0, down: 0 } }
+  measureParts([part])
+  assert.deepEqual([part.box.min.toArray(), part.box.max.toArray()], [[0, 0, 0], [1, 2, 0]])
+  assert.ok(Number.isFinite(part.reach.up + part.reach.down))
 })

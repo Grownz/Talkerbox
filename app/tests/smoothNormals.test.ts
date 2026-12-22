@@ -54,3 +54,28 @@ test('normals change nothing else: skin, uv and morph attributes stay, and a lon
   assert.deepEqual([...lone.subarray(9)], [1, 0, 0])
   assert.deepEqual([...lone.subarray(0, 3)], [0, 0, 1])
 })
+
+test('a fan of many triangles takes linear time and keeps a sensible normal at its tip', () => {
+  const k = 60_000
+  const pos = new Float32Array(k * 9)
+  for (let i = 0; i < k; i++) {
+    const [a, b] = [(i / k) * 2 * Math.PI, ((i + 1) / k) * 2 * Math.PI]
+    pos.set([0, 0.5, 0, Math.cos(b), 0, Math.sin(b), Math.cos(a), 0, Math.sin(a)], i * 9)
+  }
+  const t = performance.now()
+  const n = creasedNormals(pos, null, 90)
+  // Quadratic it takes over a minute; the bound leaves room for a busy machine.
+  assert.ok(performance.now() - t < 10_000, `${performance.now() - t} ms`)
+  for (const i of [0, 3 * 1000, 3 * (k - 1)]) assert.ok(normalAt(n, i).y > 0.8, `${normalAt(n, i).toArray()}`)
+  assert.ok(n.every(Number.isFinite))
+})
+
+test('a broken corner (NaN) does not spoil the normals of the other triangles', () => {
+  const g = new THREE.SphereGeometry(1, 12, 8)
+  const pos = Float32Array.from(g.attributes.position.array)
+  const good = creasedNormals(pos, g.index!.array, 90)
+  pos[pos.length - 3 * 20] = NaN
+  const n = creasedNormals(pos, g.index!.array, 90)
+  assert.ok(n.every(Number.isFinite))
+  for (let i = 0; i < 3 * 26; i++) assert.ok(Math.abs(n[i] - good[i]) < 1e-5)
+})
