@@ -634,7 +634,8 @@
                 ><span>{shown.filter(Boolean).length} of {traits.parts.length} parts shown</span><Icon name="chev-down" /></button
               >
               {#if partsOpen}
-                <div class="parts-pop" id="m3-parts-pop" role="group" aria-labelledby="m3-parts">
+                <!-- Focusable, so a click on a row keeps the focus inside: without it the focus moves to the dialog and the list closes. -->
+                <div class="parts-pop" id="m3-parts-pop" role="group" aria-labelledby="m3-parts" tabindex="-1">
                   <div class="parts-tools">
                     {#if traits.parts.length > FILTER_FROM}
                       <input type="text" placeholder="Filter" aria-label="Filter the parts by name" spellcheck="false" bind:value={partFilter} />
@@ -1019,7 +1020,12 @@
     align-items: center;
     gap: 8px;
     padding: 3px 4px;
+    border-radius: 4px;
     cursor: pointer;
+    user-select: none;
+  }
+  .parts-list label:hover {
+    background: var(--acc-soft);
   }
   .parts-list span {
     overflow-wrap: anywhere;
