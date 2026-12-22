@@ -165,7 +165,7 @@ test('the window-drag shift moves the body against the push, is bounded and retu
 })
 
 test('spring bones step at most 1/60 s, at most 4 steps a frame', () => {
-  assert.equal(springSteps(0), 1)
+  assert.equal(springSteps(0), 0, 'a held frame does not swing the hair')
   assert.equal(springSteps(1 / 60), 1)
   assert.equal(springSteps(0.0172), 1, 'rAF jitter is still one step')
   assert.equal(springSteps(1 / 30), 2)

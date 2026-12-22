@@ -752,11 +752,12 @@ export class VrmPuppet implements Puppet {
     renderer.render(this.v.scene, camera)
   }
 
-  frame(pose: Pose, t: number) {
+  /** `hold`: no time passes (the model editor, while a face part is set); the springs stay where they are. */
+  frame(pose: Pose, t: number, hold = false) {
     const now = performance.now()
     if (!this.budget.due(now)) return
     // Paused (hidden, minimised) frames are not called at all; a long gap must not throw the spring bones.
-    const dt = this.lastMs < 0 ? 0 : Math.min(0.1, (now - this.lastMs) / 1000)
+    const dt = hold || this.lastMs < 0 ? 0 : Math.min(0.1, (now - this.lastMs) / 1000)
     this.lastMs = now
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
     if (this.v.renderer.getPixelRatio() !== pixelRatio(devicePixelRatio, this.docked)) this.resize()

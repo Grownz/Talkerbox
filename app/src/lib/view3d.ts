@@ -178,8 +178,8 @@ export class BodyShift {
   }
 }
 
-/** Spring-bone steps of at most one 60 Hz frame: three-vrm's inertia is per step, so 15-30 fps (docked) swings like 60. */
-export const springSteps = (dt: number) => Math.min(4, Math.max(1, Math.round(dt * 60)))
+/** Spring-bone steps of at most one 60 Hz frame: three-vrm's inertia is per step, so 15-30 fps (docked) swings like 60; none at all while time stands still. */
+export const springSteps = (dt: number) => (dt > 0 ? Math.min(4, Math.max(1, Math.round(dt * 60))) : 0)
 
 /** Highest value of the global spring sliders (percent; 100 = the model's own settings). */
 export const MAX_SPRING_PCT = 200

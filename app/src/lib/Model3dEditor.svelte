@@ -357,6 +357,8 @@
     const now = () => performance.timeOrigin + performance.now()
     const still = matchMedia('(prefers-reduced-motion: reduce)')
     const gen = new PoseGen(Math.random, performance.now())
+    let pose: ReturnType<typeof gen.step> | undefined
+    let at = 0
     const frame = (t: number) => {
       if (talking && !queue.size) {
         const envelope = testEnvelope(3000)
@@ -364,13 +366,18 @@
         queue.push(s)
       } else if (!talking && queue.size) queue.clear()
       const m = queue.sample(now())
-      const pose = gen.step(t, m.level, still.matches, m)
+      // The figure holds still while a face part is dragged or about to be placed (pointer over the preview).
+      const hold = !!drag || (!!placing && host.matches(':hover'))
+      if (!hold || !pose) {
+        pose = gen.step(t, m.level, still.matches, m)
+        at = still.matches ? 0 : t
+      }
       // The sliders hold blink and moods as the parts editor's preview does (pose3d maps them like in the avatar window).
       pose.blink = Math.max(pose.blink, blink / 100)
       for (const k of MOODS) pose[k] = moods[k] / 100
       // While a face part is placed or dragged the face rests: its place is stored for the rest pose.
       if (placing || drag) Object.assign(pose, { mouth: 0, wide: 0, blink: 0 }, Object.fromEntries(MOODS.map((k) => [k, 0])))
-      puppet?.frame(pose, still.matches ? 0 : t)
+      puppet?.frame(pose, at, hold)
       raf = requestAnimationFrame(frame)
     }
     ;(async () => {

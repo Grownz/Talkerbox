@@ -600,7 +600,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   with Save), Cancel/Esc (asks before discarding), Ctrl+S; the mouse wheel over the preview zooms.
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
-  a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile; markers are dots on top of the model in the editor only and can be dragged or
+  a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or
   hidden; after a needed one the next missing needed one is armed): `eyeL`, `eyeR`, `lipU` and `lipL` (the middle
   of the outer edge of the upper and the lower lip) are needed, `browL`/`browR` (else assumed above the eyes, as in
   2D), `mouthL`/`mouthR` (else 0.75 eye distances wide) and `mouth` (where the lips meet, else 0.45 of the way from
