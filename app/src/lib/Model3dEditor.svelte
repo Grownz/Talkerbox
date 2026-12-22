@@ -115,6 +115,8 @@
   let failed = $state(false)
   let puppet = $state.raw<VrmPuppet | null>(null)
   let outlines = $state(true)
+  /** Materials Skin glow and Hair highlight apply to. */
+  const recognised = $derived(puppet?.recognised)
   let names = $state<string[]>([])
   let lookAt = $state(true)
   let traits = $state<VrmPuppet['traits']>({ outline: true, springs: true, missingBones: [], skeleton: null, head: true, parts: [], chains: [], noAnchor: [] })
@@ -820,6 +822,16 @@
           {#if draft.shadow}{@render slider('shadowStrength', 'Shadow strength', '%', 'How dark the shadow under the feet and the shadow the model casts on itself are', 5)}{/if}
           {#if traits.skeleton}
             {@render slider('smooth', 'Smooth shading', '°', "Rounds the shading across the model's edges up to this angle, so a faceted mesh looks smooth; sharper edges stay hard. 0 keeps the model's own shading", 5)}
+          {/if}
+          {#if recognised}
+            {@const g = graphicsOf(settings.avatarGraphics)}
+            {#each [['Skin glow', 'skin', g.skinGlow], ['Hair highlight', 'hair', g.hairHighlight]] as const as [label, kind, on] (kind)}
+              {#if on}
+                <p class="help" role="status">
+                  {label}: {recognised[kind].length} of {recognised.all} materials recognised as {kind} by name{recognised[kind].length ? `: ${recognised[kind].join(', ')}` : ', so it shows nothing here'}.
+                </p>
+              {/if}
+            {/each}
           {/if}
         </section>
 

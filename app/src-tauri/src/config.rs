@@ -122,6 +122,12 @@ pub struct Graphics {
     pub anime_look: bool,
     /// Percent.
     pub light_wrap: u32,
+    // Percent, except the switch.
+    pub ambient_occlusion: u32,
+    pub contact_shadows: u32,
+    pub hardening_shadows: bool,
+    pub skin_glow: u32,
+    pub hair_highlight: u32,
 }
 
 impl Default for Graphics {
@@ -141,6 +147,11 @@ impl Default for Graphics {
             ground_shadow: false,
             anime_look: false,
             light_wrap: 0,
+            ambient_occlusion: 0,
+            contact_shadows: 0,
+            hardening_shadows: false,
+            skin_glow: 0,
+            hair_highlight: 0,
         }
     }
 }
@@ -177,6 +188,9 @@ impl Graphics {
         self.sharpen = self.sharpen.min(100);
         self.bloom = self.bloom.min(100);
         self.light_wrap = self.light_wrap.min(100);
+        for v in [&mut self.ambient_occlusion, &mut self.contact_shadows, &mut self.skin_glow, &mut self.hair_highlight] {
+            *v = (*v).min(100);
+        }
     }
 }
 
@@ -582,8 +596,8 @@ mod tests {
         // A settings file from before the graphics settings existed.
         assert_eq!(parse(br#"{"avatarOpacity":80}"#).unwrap().avatar_graphics, Graphics::default());
         // Unknown choices fall back one by one, sliders are clamped, the rest stays.
-        let g = parse(br#"{"avatarGraphics":{"preset":"custom","anisotropy":7,"shadowMap":2048,"aa":"taa","look":"film","exposure":5,"bloom":900,"groundShadow":true,"animeLook":true,"lightWrap":101}}"#).unwrap().avatar_graphics;
-        let want = Graphics { preset: "custom".into(), shadow_map: 2048, look: "film".into(), exposure: 25, bloom: 100, ground_shadow: true, anime_look: true, light_wrap: 100, ..Graphics::default() };
+        let g = parse(br#"{"avatarGraphics":{"preset":"custom","anisotropy":7,"shadowMap":2048,"aa":"taa","look":"film","exposure":5,"bloom":900,"groundShadow":true,"animeLook":true,"lightWrap":101,"ambientOcclusion":101,"contactShadows":30,"hardeningShadows":true,"skinGlow":40,"hairHighlight":999}}"#).unwrap().avatar_graphics;
+        let want = Graphics { preset: "custom".into(), shadow_map: 2048, look: "film".into(), exposure: 25, bloom: 100, ground_shadow: true, anime_look: true, light_wrap: 100, ambient_occlusion: 100, contact_shadows: 30, hardening_shadows: true, skin_glow: 40, hair_highlight: 100, ..Graphics::default() };
         assert_eq!(g, want);
         // Saved from the UI and read back; a wrongly typed value resets only the graphics settings.
         let mut s = Settings::default();

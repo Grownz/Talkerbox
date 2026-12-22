@@ -99,6 +99,8 @@ spoken replies:
   shadow on the floor instead of the round one) and Anime look (glTF, FBX, Blender and MMD models get the toon shading
   and outlines of VRM models; the file is not changed). Off is the default; supersampling costs
   the most graphics power. The presets do not use tone mapping, surroundings, colour looks, light wrap or Anime look.
+  Ambient occlusion, contact and contact-hardening shadows are part of High; Skin glow and Hair highlight act on materials whose
+  name says skin or hair and are in no preset.
   A `.glb` model needs a skeleton (a skinned mesh); unrigged models are refused. Its bones are recognised by their
   names (Mixamo, Ready Player Me/Avaturn, VRoid, Unreal, Blender Rigify, Daz, Character Creator, 3ds Max Biped, Maya HumanIK and generic
   Left/Right or .L/.R names). When the names say nothing (auto-riggers often write `bone_0`, `bone_1` …), the bones are

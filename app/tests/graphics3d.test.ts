@@ -16,7 +16,13 @@ test('off is the default, the plain renderer without passes', () => {
   // The anime look and the ground shadow are drawn with the scene; no preset changes the style.
   assert.equal(needsPost({ ...GRAPHICS_OFF, animeLook: true, groundShadow: true }), false)
   for (const g of Object.values(PRESET_GRAPHICS)) assert.deepEqual([g.animeLook, g.lightWrap, g.groundShadow], [false, 0, g === PRESET_GRAPHICS.high])
-  for (const change of [{ aa: 'fxaa' }, { sharpen: 5 }, { look: 'film' }, { bloom: 5 }, { lightWrap: 5 }] as const) assert.ok(needsPost({ ...GRAPHICS_OFF, ...change }))
+  // Of the further shading only High has the shadows; skin and hair are style.
+  for (const g of Object.values(PRESET_GRAPHICS)) {
+    const high = g === PRESET_GRAPHICS.high
+    assert.deepEqual([g.ambientOcclusion, g.contactShadows, g.hardeningShadows, g.skinGlow, g.hairHighlight], [high ? 50 : 0, high ? 40 : 0, high, 0, 0])
+  }
+  assert.equal(needsPost({ ...GRAPHICS_OFF, hardeningShadows: true, skinGlow: 50, hairHighlight: 50 }), false)
+  for (const change of [{ ambientOcclusion: 5 }, { contactShadows: 5 }, { aa: 'fxaa' }, { sharpen: 5 }, { look: 'film' }, { bloom: 5 }, { lightWrap: 5 }] as const) assert.ok(needsPost({ ...GRAPHICS_OFF, ...change }))
 })
 
 test('a preset wins over stored values; custom values are checked', () => {

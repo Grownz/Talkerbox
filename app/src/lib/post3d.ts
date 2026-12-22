@@ -1,4 +1,5 @@
-// Post-processing of the 3D view (graphics3d.ts): the scene goes into a multisampled half-float buffer, then bloom,
+// Post-processing of the 3D view (graphics3d.ts): the scene goes into a multisampled half-float buffer, then
+// ambient occlusion and contact shadows (screen3d.ts), bloom,
 // tone mapping with the colour look, light wrap, edge smoothing and sharpening, using the passes of three.js. The canvas is
 // transparent with premultiplied alpha, so every pass works on premultiplied colours and keeps rgb <= alpha.
 import * as THREE from 'three'
@@ -11,6 +12,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { CopyShader } from 'three/addons/shaders/CopyShader.js'
 import { LOOKS, type Graphics, type ToneMapping } from './graphics3d.ts'
+import { ShadePass } from './screen3d.ts'
 
 /** Tone mapping of the renderer itself, used when there are no passes. */
 export const TONE_MAPPING: Record<ToneMapping, THREE.ToneMapping> = { none: THREE.NoToneMapping, neutral: THREE.NeutralToneMapping, agx: THREE.AgXToneMapping, aces: THREE.ACESFilmicToneMapping }
@@ -176,21 +178,27 @@ class WrapPass extends Pass {
 
 export class Post {
   /** Settings with another key need other passes: a new Post. The rest is set by `set`. */
-  static key = (g: Graphics) => [g.toneMapping, g.aa, g.bloom > 0, g.lightWrap > 0, g.sharpen > 0].join()
+  static key = (g: Graphics) => [g.toneMapping, g.aa, g.bloom > 0, g.lightWrap > 0, g.sharpen > 0, g.ambientOcclusion > 0, g.contactShadows > 0].join()
   readonly key: string
   private composer: EffectComposer
+  private shade: ShadePass | null = null
   private bloom: UnrealBloomPass | null = null
   private output: ShaderPass
   private wrap: WrapPass | null = null
   private sharpen: ShaderPass | null = null
 
-  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, g: Graphics, backdrop: THREE.Color) {
+  constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, key: THREE.DirectionalLight, g: Graphics, backdrop: THREE.Color) {
     this.key = Post.key(g)
     // The composer copies this target; the scene is drawn into the copy, only that one needs samples and depth.
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })
     this.composer = new EffectComposer(renderer, target)
     Object.assign(target, { samples: 0, depthBuffer: false })
     this.composer.addPass(new RenderPass(scene, camera))
+    if (g.ambientOcclusion || g.contactShadows) {
+      // The scene's target (see render), freed with it.
+      this.composer.renderTarget2.depthTexture = new THREE.DepthTexture(1, 1)
+      this.composer.addPass((this.shade = new ShadePass(camera, key, g)))
+    }
     if (g.bloom) {
       this.composer.addPass((this.bloom = new UnrealBloomPass(new THREE.Vector2(2, 2), 0, 0, BLOOM_THRESHOLD)))
       this.bloom.compositeMaterial.uniforms.bloomFactors.value = BLOOM_SIZES
@@ -221,6 +229,7 @@ export class Post {
       this.wrap.mix.uniforms.amount.value = (WRAP_STRENGTH * g.lightWrap) / 100
       this.wrap.mix.uniforms.backdrop.value.copy(backdrop)
     }
+    this.shade?.set(g)
     if (this.bloom) this.bloom.strength = (BLOOM_STRENGTH * g.bloom) / 100
     if (this.sharpen) this.sharpen.uniforms.amount.value = g.sharpen / 100
     const u = this.output.uniforms

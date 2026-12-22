@@ -45,7 +45,7 @@
   </label>
 {/snippet}
 
-{#snippet check(key: 'groundShadow' | 'animeLook', label: string, title: string)}
+{#snippet check(key: 'groundShadow' | 'animeLook' | 'hardeningShadows', label: string, title: string)}
   <label class="check" {title}><input type="checkbox" checked={shown[key]} onchange={(e) => set(key, e.currentTarget.checked)} />{label}</label>
 {/snippet}
 
@@ -75,9 +75,14 @@
     {@render slide('exposure', 'Exposure', shown.toneMapping === 'none' ? 'Choose a tone mapping first' : 'Brightness before tone mapping', shown.toneMapping === 'none')}
     {@render pick('environment', 'Surroundings', 'Light and reflections from around the figure; VRM models with toon materials do not use them')}
     {@render pick('look', 'Colour look', 'Changes the colours of the finished picture')}
+    {@render slide('ambientOcclusion', 'Ambient occlusion', 'Darkens creases and places where parts are close together')}
+    {@render slide('contactShadows', 'Contact shadows', 'Short shadows where hair and clothes lie on the figure, away from the main light')}
+    {@render slide('skinGlow', 'Skin glow', 'Light that scatters under the skin: a warm edge between light and shade. Only on materials whose name says skin; while it is on, Edit model shows which ones')}
+    {@render slide('hairHighlight', 'Hair highlight', 'A bright ring on the hair that moves with the head and the light. Only on materials whose name says hair; while it is on, Edit model shows which ones')}
     {@render slide('lightWrap', 'Light wrap', "The background's colour (app theme, green screen or the average of the background image) on the edges of the figure. On a green screen it tints the edges green, which makes keying harder")}
     <div class="checks">
       {@render check('groundShadow', 'Ground shadow', "The figure's own shadow on the floor, from the main light, instead of the round one; its strength is set per character in Edit model. With the main light lower than 10 degrees the round one stays")}
+      {@render check('hardeningShadows', 'Contact-hardening shadows', "The main light's shadow is sharp where it touches what throws it and softer further away, on the figure and with Ground shadow on the floor")}
       {@render check('animeLook', 'Anime look', 'Draws glTF, FBX, Blender and MMD models like VRM ones: toon shading with outlines. The model file stays as it is; VRM models do not change. Outlines are switched per character in Edit model')}
     </div>
   </div>

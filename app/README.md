@@ -481,6 +481,12 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   blur that grows with the distance from the feet; no further render pass. *Light wrap* (`WrapPass` in `post3d.ts`)
   blurs the alpha channel and mixes the background colour (`--win-bg`, green in the avatar window with the green
   screen, or the average colour of the background image) into pixels the figure covers by more than half; alpha is not changed.
+  *Further shading* (each in its own file): `src/lib/screen3d.ts` (ambient occlusion and
+  contact shadows) darkens the scene by the depth buffer of the normal rendering, at half size with a blur that keeps to the
+  same depth; blended surfaces that write no depth are shaded like what lies behind them. `src/lib/pcss3d.ts` (contact-hardening shadows) switches the renderer to `BasicShadowMap`, whose shadow
+  function it replaces in three's shader chunk; the default type is not touched. `src/lib/skinHair3d.ts` (skin glow, hair
+  highlight) finds materials by name (`materialKind`) and adds light in their shaders through `onBeforeCompile`, and
+  `restore` puts the materials back. Tests check that these changes still fit the shaders of three.js and three-vrm.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
   200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D

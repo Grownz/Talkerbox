@@ -31,6 +31,8 @@ import { envLight } from './envLight.ts'
 import { GRAPHICS_OFF, needsPost, renderRatio, type Graphics } from './graphics3d.ts'
 import { Post, TONE_MAPPING, patch } from './post3d.ts'
 import { Toon } from './toon3d.ts'
+import { setPcss } from './pcss3d.ts'
+import { SkinHair, lookUp } from './skinHair3d.ts'
 import { REST, type Pose } from './rigRender.ts'
 import { faceDeltas, faceFrame, lidLines, lipPos, mouthInterior, solve3, surface, toPlane, type Extra } from './face3d.ts'
 import {
@@ -875,8 +877,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     // Self-shadowing from the key light (setLook fits its camera to the figure and sets its intensity): soft PCF.
     renderer.shadowMap.type = THREE.PCFShadowMap
     lights.key.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP)
-    lights.key.shadow.radius = 3
-    lights.key.shadow.bias = -0.0005
+    Object.assign(lights.key.shadow, SHADOW_SOFTNESS)
     const shadow = blobShadow()
     const floor = floorShadow()
     scene.add(shadow, floor.mesh)
@@ -1086,6 +1087,9 @@ function blobShadow() {
   return m
 }
 
+/** Blur (texels) and depth offset of the key light's shadow. */
+const SHADOW_SOFTNESS = { radius: 3, bias: -0.0005 }
+
 /** Darkest the figure's shadow on the floor gets (as the round one). */
 const FLOOR_SHADOW = 0.45
 /** How far it reaches from the feet before it has faded out, as a share of the figure's height. */
@@ -1119,10 +1123,15 @@ function floorShadow() {
           float d = length( vFloor );
           float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
           vec4 c = vDirectionalShadowCoord[ 0 ];
+          #ifdef SHADOWMAP_TYPE_BASIC
+            // pcss3d.ts softens the shadow itself.
+            dark = 12.0 - 12.0 * getShadow( directionalShadowMap[ 0 ], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, c );
+          #else
           // The map ends behind the figure; the floor further away is still in its shadow.
           c.z = min( c.z, 0.9999 );
           for ( int i = 0; i < 12; i ++ )
             dark += 1.0 - getShadow( directionalShadowMap[ 0 ], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, c + vec4( vogelDiskSample( i, 12, phi ) * spread * mix( 0.01, 0.12, d ), 0.0, 0.0 ) );
+          #endif
           // Gone before the edge of the view, where it would be cut off as a visible line.
           vec2 e = 1.0 - abs( vView.xy / vView.w );
           dark *= ( 1.0 - smoothstep( 0.1, 1.0, d ) ) * smoothstep( 0.0, 0.35, e.x ) * smoothstep( 0.0, 0.04, e.y ) / 12.0;
@@ -1173,6 +1182,9 @@ export class VrmPuppet implements Puppet {
   private post: Post | null = null
   /** The toon materials while the anime look is on (not for VRM models). */
   private toon: Toon | null = null
+  /** Skin glow and Hair highlight, and what they were made for. */
+  private skinHair: SkinHair | null = null
+  private skinHairKey = ''
   /** Colour of the green screen or the background image behind the figure; '' = the app theme (for the light wrap, which also follows the theme switch). */
   private behind = ''
   private themed = new MutationObserver(() => this.post?.set(this.gfx, this.backdrop()))
@@ -1242,7 +1254,7 @@ export class VrmPuppet implements Puppet {
       this.post = null
     }
     if (key) {
-      this.post ??= new Post(renderer, scene, camera, g, this.backdrop())
+      this.post ??= new Post(renderer, scene, camera, lights.key, g, this.backdrop())
       this.post.set(g, this.backdrop())
     }
     // The passes do the tone mapping themselves.
@@ -1253,6 +1265,9 @@ export class VrmPuppet implements Puppet {
   }
 
   private draw() {
+    const { vrm, box, headY, camera } = this.v
+    const head = this.gfx.hairHighlight > 0 && vrm.humanoid.getNormalizedBoneNode('head')
+    if (head) this.skinHair?.follow(head, box.max.y - headY, camera)
     if (this.post) this.post.render()
     else this.v.renderer.render(this.v.scene, this.v.camera)
   }
@@ -1387,6 +1402,7 @@ export class VrmPuppet implements Puppet {
     v.shadow.position.y = v.box.min.y + 0.002
     // The key light shines from its direction onto the figure: its shadow camera fits the figure's box.
     const level = shadowLevel(look)
+    const shadowType = v.renderer.shadowMap.type
     const sf = shadowFrustum(v.box.min.toArray(), v.box.max.toArray(), l.key.position, undefined, this.gfx.shadowMap)
     const key = v.lights.key
     key.castShadow = level > 0 && !!sf
@@ -1398,6 +1414,9 @@ export class VrmPuppet implements Puppet {
       Object.assign(key.shadow.camera, { left: sf.left, right: sf.right, bottom: sf.bottom, top: sf.top, near: sf.near, far: sf.far })
       key.shadow.camera.updateProjectionMatrix()
       key.shadow.normalBias = sf.normalBias
+      if (this.gfx.hardeningShadows) setPcss(key)
+      else Object.assign(key.shadow, SHADOW_SOFTNESS)
+      v.renderer.shadowMap.type = this.gfx.hardeningShadows ? THREE.BasicShadowMap : THREE.PCFShadowMap
     }
     key.shadow.intensity = level
     v.lights.ambient.color.setHex(l.ambient.color)
@@ -1415,11 +1434,21 @@ export class VrmPuppet implements Puppet {
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
     this.applySprings()
     this.smooth(look.smooth)
+    const { skinGlow, hairHighlight, animeLook } = this.gfx
+    const skinHairKey = skinGlow || hairHighlight ? [skinGlow > 0, hairHighlight > 0, animeLook].join() : ''
+    if (skinHairKey !== this.skinHairKey) {
+      this.skinHair?.restore()
+      this.skinHair = null
+    }
     // After the smooth shading, which gives a model without normals the ones its outlines need.
     if (!this.gfx.animeLook) {
       this.toon?.restore()
       this.toon = null
     } else if (v.skeleton) this.toon ??= new Toon(v.parts.flatMap((p) => p.meshes))
+    // three.js compiles the materials in the scene again for another shadow type, not the ones the anime look has put aside.
+    if (shadowType !== v.renderer.shadowMap.type) for (const m of this.toon?.originals ?? []) m.needsUpdate = true
+    if (skinHairKey) (this.skinHair ??= new SkinHair(v.parts.flatMap((p) => p.meshes), { skin: skinGlow > 0, hair: hairHighlight > 0 })).set(skinGlow, hairHighlight)
+    this.skinHairKey = skinHairKey
     for (const m of this.outlines) m.visible = look.outline
     if (this.ro) this.resize()
   }
@@ -1478,6 +1507,13 @@ export class VrmPuppet implements Puppet {
       chains: this.v.swing.found.map(({ kind, name }) => ({ kind, name })),
       noAnchor: (Object.keys(this.v.swing.anchors) as SwingKind[]).filter((k) => !this.v.swing.anchors[k]),
     }
+  }
+
+  /** For the editor: the names of the materials Skin glow and Hair highlight recognise, and how many there are in all. */
+  get recognised() {
+    const all = [...lookUp(this.v.parts.flatMap((p) => p.meshes))]
+    const of = (kind: string) => all.filter(([, k]) => k === kind).map(([m]) => m.name || '(unnamed)')
+    return { skin: of('skin'), hair: of('hair'), all: all.length }
   }
 
   /**
@@ -1636,6 +1672,7 @@ export class VrmPuppet implements Puppet {
     this.ro.disconnect()
     this.themed.disconnect()
     this.post?.dispose()
+    this.skinHair?.restore()
     // The model's own materials are freed with the scene.
     this.toon?.restore()
     this.v.renderer.domElement.removeEventListener('webglcontextrestored', this.relight)
