@@ -159,6 +159,7 @@
     stiffness: settings?.avatar3dStiffness ?? 100,
     damping: settings?.avatar3dDamping ?? 100,
     graphics: $state.snapshot(settings?.avatarGraphics) ?? defaultGraphics(),
+    showFps: settings?.avatarShowFps ?? false,
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
   })

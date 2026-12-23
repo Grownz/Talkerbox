@@ -25,6 +25,8 @@ import {
   pixelRatio,
   scaleSpring,
   springSteps,
+  DOCKED_FPS,
+  FpsMeter,
 } from '../src/lib/view3d.ts'
 import { holdCenterChains, release } from '../src/lib/vrmPuppet.ts'
 
@@ -350,4 +352,19 @@ test('an MMD model keeps its material order and its blended materials write dept
   mmdDrawOrder(root)
   assert.deepEqual([body, clothes, solid].map((m) => m.renderOrder), [1, 2, 3])
   assert.deepEqual([clothes.material.depthWrite, clothes.material.alphaTest, solid.material.alphaTest], [true, 1 / 255, 0])
+})
+
+test('the FPS figure counts drawn frames and starts over after a pause', () => {
+  const meter = new FpsMeter()
+  const run = (from: number, step: number, n: number) => Array.from({ length: n }, (_, i) => meter.tick(from + i * step)).filter((v) => v !== null)
+  assert.deepEqual(run(0, 20, 51), [50, 50])
+  assert.deepEqual(run(60_000, 100, 6), [10])
+})
+
+test('the docked view draws 30 frames a second on 60 and 144 Hz screens', () => {
+  for (const hz of [60, 144]) {
+    const budget = new FrameBudget(DOCKED_FPS)
+    const drawn = Array.from({ length: hz * 10 }, (_, i) => budget.due((i * 1000) / hz)).filter(Boolean).length
+    assert.ok(Math.abs(drawn - 300) <= 3, `${hz} Hz: ${drawn}`)
+  }
 })

@@ -65,6 +65,12 @@ import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRe
 import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, dockedShadowMap, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
+import { GesturePlayer } from './gesturePlayer.ts'
+import { armPose } from './armPose.ts'
+import { joinDeformRig } from './deformRig.ts'
+import { addHairColliders } from './hairColliders.ts'
+import { clearArms, measureBody, type Body } from './armClear.ts'
+import clips from './gestureClips.json' with { type: 'json' }
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
 
 /** Elbows slightly bent, radians. */
@@ -128,6 +134,7 @@ export interface Vrm3d {
   armDown: [number, number]
   /** The legs that keep the feet planted; null: incomplete legs, or a mesh that does not follow them (legRig). */
   legs: LegRig | null
+  body: Body | null
   /** Plain glTF: essential humanoid bones not found (they do not move); empty for VRM. */
   missingBones: HumanBone[]
   /** Plain glTF: the joints and how the bones were found (for the editor's Bones section); null for VRM. */
@@ -457,6 +464,12 @@ export function glbVrm(gltf: GLTF, bones: Partial<Record<HumanBone, string>> = {
   for (const [b, name] of Object.entries(resolveHumanoid(names))) pick[b as HumanBone] = names.indexOf(name)
   let guessed: Skeleton['guessed'] = {}
   scene.updateMatrixWorld(true)
+  // A rig whose names lead to helper bones without skin (deformRig.ts).
+  const deform = joinDeformRig(joints)
+  if (deform) {
+    for (const b of Object.keys(pick) as HumanBone[]) delete pick[b]
+    Object.assign(pick, deform)
+  }
   const found = (m: Partial<Record<HumanBone, number>>) => ESSENTIAL_BONES.filter((b) => m[b] !== undefined).length
   if (found(pick) < ESSENTIAL_BONES.length) {
     const g = shapeHumanoid(joints.map(([o]) => ({ parent: joints.findIndex(([p]) => p === o.parent), pos: o.getWorldPosition(new THREE.Vector3()).toArray() })))
@@ -867,6 +880,9 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     showParts(fit, hidden)
     const { box, reach } = fit
     const legs = legRig(vrm)
+    const body = measureBody(vrm)
+    // After the list of the model's own colliders above: the editor's collider size does not apply to these.
+    addHairColliders(vrm)
     const headY = bone('head')?.getWorldPosition(new THREE.Vector3()).y ?? box.max.y - 0.1
     const env = glb && envLight(renderer, GRAPHICS_OFF.environment)
     if (env) {
@@ -886,7 +902,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     scene.add(shadow, floor.mesh)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, antialias, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
+    return { renderer, antialias, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, body, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -1166,6 +1182,7 @@ export class VrmPuppet implements Puppet {
   private globalSprings: Springs = { stiffness: 100, damping: 100 }
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
+  private gestures = new GesturePlayer(clips)
   /** What the eyes follow: the camera, raised while thinking. */
   private look = new THREE.Object3D()
   private settings = defaultLook3d()
@@ -1321,9 +1338,9 @@ export class VrmPuppet implements Puppet {
   }
 
   /** `hold`: no time passes (the model editor, while a face part is set); the springs stay where they are. */
-  frame(pose: Pose, t: number, hold = false) {
+  frame(pose: Pose, t: number, hold = false): void | false {
     const now = performance.now()
-    if (!this.budget.due(now)) return
+    if (!this.budget.due(now)) return false
     // Paused (hidden, minimised) frames are not called at all; a long gap must not throw the spring bones.
     const dt = hold || this.lastMs < 0 ? 0 : Math.min(0.1, (now - this.lastMs) / 1000)
     this.lastMs = now
@@ -1354,6 +1371,11 @@ export class VrmPuppet implements Puppet {
     if (head) head.rotation.set(xz * p.headPitch, p.headYaw, xz * p.headRoll)
     this.arm(-1, bone('leftUpperArm'), bone('leftLowerArm'), p.armInL, p.armFwdL, p.elbowL)
     this.arm(1, bone('rightUpperArm'), bone('rightLowerArm'), p.armInR, p.armFwdR, p.elbowR)
+    // Recorded arm gestures replace the procedural ones; with reduced motion (`t` 0) the arms keep still.
+    let g = t && !this.editor ? this.gestures.step(dt, pose.thinking) : null
+    if (g && this.v.body) g = clearArms(this.v.body, g)
+    this.gesture(g, 0, -1, bone('rightUpperArm'), bone('rightLowerArm'), bone('rightHand'))
+    this.gesture(g, 6, 1, bone('leftUpperArm'), bone('leftLowerArm'), bone('leftHand'))
     // Breathing at 0.25 Hz; `t` is 0 with reduced motion, which holds the figure still.
     const breath = t ? Math.sin((t / 1000) * Math.PI * 0.5) : 0
     const { legs } = this.v
@@ -1387,6 +1409,16 @@ export class VrmPuppet implements Puppet {
     const { xz, armDown } = this.v
     upper?.rotation.set(-xz * fwd, 0, xz * s * (armDown[s < 0 ? 0 : 1] + inward))
     lower?.rotation.set(0, s * elbow, xz * s * ELBOW)
+  }
+
+  /** One arm along the directions at `g[at]` (armPose.ts); without a frame only the hand is put back to rest. */
+  private gesture(g: number[] | null, at: number, s: -1 | 1, upper: THREE.Object3D | null, lower: THREE.Object3D | null, hand: THREE.Object3D | null) {
+    hand?.quaternion.identity()
+    if (!g || !upper || !lower || !hand) return
+    const q = armPose(g, at, s, lower.position, hand.position, this.v.xz)
+    upper.quaternion.copy(q.upper)
+    lower.quaternion.copy(q.lower)
+    hand.quaternion.copy(q.hand)
   }
 
   nudge(sx: number, sy: number) {

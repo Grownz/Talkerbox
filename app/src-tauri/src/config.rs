@@ -55,6 +55,8 @@ pub struct Settings {
     pub avatar3d_damping: u32,
     /// Graphics settings of the 3D characters (avatar window, docked view and model editor).
     pub avatar_graphics: Graphics,
+    /// A small frames-per-second figure over the avatar, docked and in its window (Graphics menu).
+    pub avatar_show_fps: bool,
     /// What reads the mood of a spoken sentence; the word list also stands in whenever the other two cannot answer.
     pub avatar_emotion: EmotionDetector,
     /// Avatar window position and inner size in logical px [x, y, w, h]; owned by the backend.
@@ -262,6 +264,7 @@ impl Default for Settings {
             avatar3d_stiffness: 100,
             avatar3d_damping: 100,
             avatar_graphics: Graphics::default(),
+            avatar_show_fps: false,
             avatar_emotion: EmotionDetector::Lexicon,
             avatar_bounds: None,
             avatar_active: None,

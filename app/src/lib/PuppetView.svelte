@@ -17,7 +17,7 @@
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
-  import { FrameBudget, MAX_FPS, notice3d, paused } from './view3d'
+  import { DOCKED_FPS, FpsMeter, FrameBudget, MAX_FPS, notice3d, paused } from './view3d'
   import VoicePicker from './VoicePicker.svelte'
   import type { VrmPuppet as Vrm } from './vrmPuppet'
 
@@ -28,10 +28,11 @@
     ready = () => void api.puppetReady(),
   }: { docked?: boolean; listen?: Listen; ready?: () => void } = $props()
 
-  let opts = $state<AvatarOptions>({ bg: 'normal', image: null, opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, graphics: defaultGraphics(), character: null, rev: 0 })
+  let opts = $state<AvatarOptions>({ bg: 'normal', image: null, opacity: 100, expression: 100, moods: {}, stiffness: 100, damping: 100, graphics: defaultGraphics(), showFps: false, character: null, rev: 0 })
   let host: HTMLDivElement
   // Why a 3D character is shown as the demo figure (no WebGL, software rendering, broken model); '' otherwise.
   let notice = $state('')
+  let fps = $state<number | null>(null)
 
   // The background image: where it lies behind the shown character, and its average colour once it is shown ('' = none).
   let place = $state.raw(normBackground())
@@ -176,17 +177,15 @@
     const still = matchMedia('(prefers-reduced-motion: reduce)')
     const gen = new PoseGen(Math.random, performance.now())
     let raf = 0
-    let last = -Infinity
-    const budget = new FrameBudget(MAX_FPS)
+    const budget = new FrameBudget(docked ? DOCKED_FPS : MAX_FPS)
+    const meter = new FpsMeter()
     function frame(t: number) {
       const m = queue.sample(now())
-      // Docked, the figure shares the main window's thread with the chat: about 30 fps while it talks, 15 when it
-      // only blinks and sways (barely visible at sidebar size). The window has its own process and runs at up to
-      // MAX_FPS (a 3D character keeps to that itself).
-      if (docked ? t - last >= (m.level > 0.02 ? 33 : 66) : live || budget.due(t)) {
-        last = t
+      // Docked, the figure shares the main window's thread with the chat and draws at DOCKED_FPS. The window has its
+      // own process and runs at up to MAX_FPS (a 3D character keeps to that itself).
+      if ((!docked && live) || budget.due(t)) {
         // Reduced motion: no sway and no gestures; the mouth and blinking still follow.
-        puppet.frame(gen.step(t, m.level, still.matches, m), still.matches ? 0 : t)
+        if (puppet.frame(gen.step(t, m.level, still.matches, m), still.matches ? 0 : t) !== false) fps = meter.tick(t) ?? fps
       }
       raf = requestAnimationFrame(frame)
     }
@@ -329,6 +328,7 @@
   {/if}
   <BackgroundLayer name={shownBackground(opts.bg, opts.image)} {place} opacity={docked ? 1 : opts.opacity / 100} onColour={(c) => (imageColour = c)} />
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+  {#if opts.showFps && fps !== null}<span class="fps" aria-hidden="true">{fps} FPS</span>{/if}
   <div class="figure" bind:this={host} style:opacity={docked || opts.bg === 'transparent' ? 1 : opts.opacity / 100}></div>
 </div>
 
@@ -363,6 +363,24 @@
     font-size: var(--fs-sm);
     text-align: center;
     pointer-events: none;
+  }
+  /* Top left, under the title bar where there is one. */
+  .fps {
+    position: absolute;
+    top: 40px;
+    left: 6px;
+    z-index: 1;
+    padding: 1px 5px;
+    border-radius: var(--r);
+    background: color-mix(in srgb, var(--surface) 75%, transparent);
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  .docked .fps {
+    top: 4px;
+    left: 4px;
   }
   .tb {
     position: absolute;

@@ -22,6 +22,8 @@ export interface AvatarOptions {
   damping: number
   /** Graphics settings of the 3D view (see Settings.avatarGraphics). */
   graphics: GraphicsSettings
+  /** Show the FPS figure (see Settings.avatarShowFps). */
+  showFps: boolean
   /** Saved character id; null = built-in demo figure. */
   character: string | null
   /** Bumped when a saved character changes, so the puppet reloads it. */

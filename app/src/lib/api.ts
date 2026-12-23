@@ -46,6 +46,8 @@ export interface Settings {
   avatar3dDamping: number
   /** Graphics settings of the 3D characters, in the window, docked and in Edit model (Avatar card, "Graphics"). */
   avatarGraphics: GraphicsSettings
+  /** A small FPS figure over the avatar, docked and in its window (Graphics menu). */
+  avatarShowFps: boolean
   /** What reads the mood of a spoken sentence; the word list also stands in whenever the others cannot answer. */
   avatarEmotion: Detector
   /** Character shown in the avatar window; null = built-in demo figure. */

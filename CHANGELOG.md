@@ -5,6 +5,20 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- 3D characters gesture with their arms and hands while idle and thinking, from clips made of pose videos; the arms are bent around each figure's own body.
+- "Show FPS" in the Graphics menu shows the frame rate of the avatar, docked and in its window.
+
+### Changed
+
+- The docked avatar draws at 30 frames per second, also while idle (before: about 15 when idle).
+
+### Fixed
+
+- Figures with a Blender Auto-Rig Pro skeleton move their arms, legs, spine and head.
+- Swinging hair lies on clothes, arms and hands instead of going through them.
+
 ## [0.13.1] - 2026-12-23
 
 ### Changed

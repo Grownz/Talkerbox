@@ -490,6 +490,26 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   function it replaces in three's shader chunk; the default type is not touched. `src/lib/skinHair3d.ts` (skin glow, hair
   highlight) finds materials by name (`materialKind`) and adds light in their shaders through `onBeforeCompile`, and
   `restore` puts the materials back. Tests check that these changes still fit the shaders of three.js and three-vrm.
+- **Recorded arm gestures (3D characters)**: the arms play clips read from rendered DWPose videos instead of the
+  procedural swing (which 2D characters keep), speaking or not; mouth, blink and moods run on top. Idle clips follow
+  each other in random order without an immediate repeat and crossfade (`src/lib/gesturePlayer.ts`); the thinking clips
+  fade in with the thinking mood. `src/lib/armPose.ts` turns each frame into upper arm, forearm and hand rotations with
+  the palm towards the body. The clips come from another body, so `src/lib/armClear.ts` measures each model once at load
+  from its visible skin (the torso's outline with skirts and coats, arm thickness and bone lengths) and bends every
+  frame's arms out of it, forwards and sideways, with the right forearm in front of a crossed left one. Parts switched
+  on in the editor count from the next load. Hair that does not swing counts as body; swinging hair (spring joints below
+  the head) gives way instead.
+- **Hair on clothes** (`src/lib/hairColliders.ts`): at load the visible surface below the head (clothes and skin) is
+  sampled bone by bone, and the hair's spring joints collide with those points, so hair lies on shirts, sleeves, arms
+  and hands. It runs on the CPU with the spring bones (under 2 ms for the whole frame of the figures tried), so there is
+  no GPU path. Only the joints collide: a strand can still cut a corner between two of them, or where an arm squeezes it
+  against the body.
+- **FPS figure**: "Show FPS" in the Graphics menu shows the frames drawn per second in a corner of the avatar window and
+  the docked view (docked, the figure draws at 30 fps by design, in its window at up to 60).
+- **Auto-Rig Pro skeletons** (`src/lib/deformRig.ts`): the Blender export drops the constraints that tie this rig
+  together, which left its `*_ref` helper bones mapped and the skin unmoved. At load the deform bones are joined into one
+  skeleton and mapped instead, for new imports and for characters already imported. Other rigs are not touched. With reduced motion and in the model editor the arms rest. Head, legs and fingers are not
+  taken from the videos. Adding clips: see "Gesture clips from pose videos" below.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
   200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
@@ -586,7 +606,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   their tails (the private `_currentTail`/`_prevTail` of three-vrm 3.6.1) back by each frame's shift, so they swing
   exactly like world-space chains. What the planted feet stop of a push is applied to the tails of every chain, so the
   springs react to a window drag as if the body had followed it. Spring bones run in steps of at most 1/60 s (`springSteps`, at most 4 a frame;
-  three-vrm's inertia is per step, so docked at 15-30 fps they would swing longer). Settings `avatar3dStiffness` and
+  three-vrm's inertia is per step, so docked at 30 fps they would swing longer). Settings `avatar3dStiffness` and
   `avatar3dDamping` (stiffness 0-200 %, damping 10-200 % so the swinging always comes to rest; default 100; clamped in
   `config.rs`, older files with a lower damping are raised on load) scale every joint's `stiffness` and `dragForce` from
   the values captured at load (`scaleSpring`: never compounding, drag kept within 0..1), live through
@@ -1010,6 +1030,25 @@ three bars, heavier), because the outline turns to mush there. Windows caches ic
 build may show the old icon until the exe is rebuilt (`cargo clean -p talkerbox`) or the icon cache is refreshed.
 `public/favicon.svg` is the same logo.
 
+## Gesture clips from pose videos
+
+`scripts/pose-clips.ts` turns pose videos into `src/lib/gestureClips.json`. The videos stay out of the repository
+(`.gitignore`: `DWP_*.mp4`); the JSON is committed, so a build needs neither videos nor ffmpeg.
+
+1. Make a DWPose video (colored skeleton on black, in ComfyUI for example with the DWPose preprocessor of
+   `comfyui_controlnet_aux`): one person, facing the camera, hips and both elbows in view. A close-up without elbows
+   also works for a hand near the face: the arm is then solved from the right hand's position.
+2. Name it `DWP_idle<anything>.mp4` or `DWP_thinking<anything>.mp4` and put it in the repository root.
+3. With [ffmpeg](https://ffmpeg.org) on `PATH`, run from this folder (another folder can be given as an argument):
+
+```powershell
+node scripts/pose-clips.ts
+```
+
+The script rebuilds the whole file from all videos it finds, so keep the older videos. It reads the limbs by their
+DWPose colors, bridges missed frames and smooths the detection jitter. Depth is estimated from foreshortening and
+always points towards the camera: movements behind the body do not come through.
+
 ## TTS sidecar
 
 The sidecar is bundled as a Tauri `externalBin` (`binaries/tts-sidecar`). Tauri expects this file:
@@ -1236,7 +1275,8 @@ to `puppet.json`.
 src/                 Svelte UI (App shell, Chat, Models/Speech, Avatar page, path dialog, theme, fit toolbars, speaker queue,
                      typed API wrappers); avatar: MaskEditor/PartEditor, rig*.ts, mouthWarp, viseme, poseGen,
                      smartSelect/smartSession (shared smart select), puppet window (puppet.html, PuppetView),
-                     3D view (vrmPuppet, view3d, pose3d, face3d)
+                     3D view (vrmPuppet, view3d, pose3d, face3d, gesturePlayer, armPose, armClear, hairColliders, deformRig)
+scripts/             developer tools: pose videos -> gesture clips
 tests/               node --test unit tests for the pure modules
 src-tauri/src/
   lib.rs             Tauri commands, app state, process handling

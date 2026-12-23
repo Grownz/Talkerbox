@@ -443,6 +443,7 @@
       >
       <GraphicsMenu
         bind:value={settings.avatarGraphics}
+        bind:fps={settings.avatarShowFps}
         note={active3d ? '' : `These settings only change 3D characters. ${characters.find((c) => c.id === settings.avatarActive)?.name ?? 'The demo figure'} is a 2D character.`}
       />
     </div>

@@ -12,6 +12,8 @@ const MARGIN = 1.04
 const BUST_FIGURE = 1.6
 /** Frame rate cap of the avatar views: a 144 Hz screen must not make them render (and cost) more than 60 fps. */
 export const MAX_FPS = 60
+/** Rate of the docked view: it shares the main window's thread with the chat. */
+export const DOCKED_FPS = 30
 
 /** Whole figure or head and chest, chosen by the shape of the view (`w`, `h` CSS px). */
 export const fullBody = (w: number, h: number) => h >= w * FULL_BODY_RATIO
@@ -130,6 +132,27 @@ export function dockedShadowMap(preset: number, extent: number, dist: number, he
   return map
 }
 
+/** Frames per second of what is drawn: `tick` per drawn frame (ms clock) answers about twice a second, else null. */
+export class FpsMeter {
+  private since = -1
+  private frames = 0
+
+  tick(now: number): number | null {
+    // The first frame, and the first after a pause (hidden, minimised): the gap says nothing about the speed.
+    if (this.since < 0 || now - this.since > 1500) {
+      this.since = now
+      this.frames = 0
+      return null
+    }
+    this.frames++
+    if (now - this.since < 500) return null
+    const fps = Math.round((1000 * this.frames) / (now - this.since))
+    this.since = now
+    this.frames = 0
+    return fps
+  }
+}
+
 /** Device pixel ratio for the canvas: at most 2 (no visible gain above), docked at most 1.5 (it shares the chat's thread). */
 export const pixelRatio = (dpr: number, docked: boolean) => Math.min(dpr > 0 ? dpr : 1, docked ? 1.5 : 2)
 
@@ -190,7 +213,7 @@ export class BodyShift {
   }
 }
 
-/** Spring-bone steps of at most one 60 Hz frame: three-vrm's inertia is per step, so 15-30 fps (docked) swings like 60; none at all while time stands still. */
+/** Spring-bone steps of at most one 60 Hz frame: three-vrm's inertia is per step, so 30 fps (docked) swings like 60; none at all while time stands still. */
 export const springSteps = (dt: number) => (dt > 0 ? Math.min(4, Math.max(1, Math.round(dt * 60))) : 0)
 
 /** Highest value of the global spring sliders (percent; 100 = the model's own settings). */

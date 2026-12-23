@@ -4,7 +4,8 @@ import type { Pose } from './rigRender'
 
 export interface Puppet {
   /** Draws one frame of the pose (from poseGen.ts); `t` in ms for idle detail, 0 with reduced motion. */
-  frame(pose: Pose, t: number): void
+  /** False = nothing was drawn (the frame came too soon). */
+  frame(pose: Pose, t: number): void | false
   /** Pushes the soft parts (part lengths per second, x right, y down), e.g. when the window is dragged. */
   nudge?(sx: number, sy: number): void
   /** Global spring-bone stiffness and damping in percent (100 = the model's own); only 3D models have spring bones, and a character's own values win. */

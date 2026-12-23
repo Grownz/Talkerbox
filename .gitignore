@@ -34,3 +34,6 @@ app/src-tauri/vosk/*.lib
 # local working material
 design/
 spikes/
+
+# Pose videos for scripts/pose-clips.ts (the clips made from them are committed)
+DWP_*.mp4
