@@ -138,8 +138,9 @@ export class Speaker {
     const text = speakable(raw)
     if (!/[\p{L}\p{N}]/u.test(text)) return
     // The mood comes from the sentence as written (emoji and all), not from the cleaned-up text that is spoken. It is
-    // read while the sentence is synthesised and taken when it plays.
-    const d = this.detector
+    // read while the sentence is synthesised and taken when it plays. Only the avatar shows it: without one the word
+    // list is enough (for an avatar that joins mid-speech).
+    const d = avatarShown() ? this.detector : 'lexicon'
     const chunks = chunkLong(text)
     let left = chunks.length
     const gen = this.gen

@@ -197,6 +197,7 @@ spoken replies:
   next to the chat model) or a local emotion encoder (runs on the CPU in the speech engine, no Ollama needed). Both
   are optional downloads on the Avatar page. Each sentence is classified while it is synthesised; if the detector has
   no answer by the time the sentence plays, the word list decides, so speech never waits.
+  While no avatar is shown, no detector runs.
 - **Life**: random blinking, a gentle sway, and arm and leg gestures that follow the speech energy (no sway or
   gestures when Windows "reduce motion" is on).
 - **Background**: the app theme, green screen (#00ff00) for streaming and video tools, or fully transparent so only

@@ -62,7 +62,7 @@ import {
   type Vec3,
 } from './look3d.ts'
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
-import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
+import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, dockedShadowMap, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
@@ -104,6 +104,8 @@ export function holdCenterChains(joints: Iterable<VRMSpringBoneJoint>, dx: numbe
 /** A loaded model with its scene, ready to be shown by a VrmPuppet; nothing is in the DOM yet. */
 export interface Vrm3d {
   renderer: THREE.WebGLRenderer
+  /** Whether the canvas was made with antialiasing (it cannot be changed later). */
+  antialias: boolean
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
   vrm: VRM
@@ -742,13 +744,14 @@ export function addSprings(vrm: VRM, chains: readonly SwingChain[], box: THREE.B
 /**
  * Starts WebGL and parses the model from `bytes` (only fetched once WebGL works), built after `look` (look3d.buildKey). Throws a View3dError when WebGL is
  * unavailable, runs in software (several CPU cores for one figure) or the model cannot be read; nothing is left
- * allocated then.
+ * allocated then. `antialias`: of the canvas itself; not needed while the post-processing draws the scene into its own
+ * multisampled buffer (post3d.ts; VrmPuppet.fits).
  */
-export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look3d, 'bones' | 'face' | 'hidden' | 'zones' | 'autoChains'>): Promise<Vrm3d> {
+export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look3d, 'bones' | 'face' | 'hidden' | 'zones' | 'autoChains'>, antialias = true): Promise<Vrm3d> {
   const { bones, face, hidden } = look
   let renderer: THREE.WebGLRenderer
   try {
-    renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true })
+    renderer = new THREE.WebGLRenderer({ alpha: true, antialias, premultipliedAlpha: true, failIfMajorPerformanceCaveat: true })
   } catch (e) {
     throw new View3dError('webgl', e instanceof Error ? e.message : undefined)
   }
@@ -883,7 +886,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     scene.add(shadow, floor.mesh)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
+    return { renderer, antialias, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -1121,6 +1124,10 @@ function floorShadow() {
         #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
           DirectionalLightShadow s = directionalLightShadows[ 0 ];
           float d = length( vFloor );
+          // Gone before the edge of the view, where it would be cut off as a visible line.
+          vec2 e = 1.0 - abs( vView.xy / vView.w );
+          float fade = ( 1.0 - smoothstep( 0.1, 1.0, d ) ) * smoothstep( 0.0, 0.35, e.x ) * smoothstep( 0.0, 0.04, e.y );
+          if ( fade <= 0.0 ) return 0.0;
           float phi = interleavedGradientNoise( gl_FragCoord.xy ) * PI2;
           vec4 c = vDirectionalShadowCoord[ 0 ];
           #ifdef SHADOWMAP_TYPE_BASIC
@@ -1132,9 +1139,7 @@ function floorShadow() {
           for ( int i = 0; i < 12; i ++ )
             dark += 1.0 - getShadow( directionalShadowMap[ 0 ], s.shadowMapSize, s.shadowIntensity, s.shadowBias, s.shadowRadius, c + vec4( vogelDiskSample( i, 12, phi ) * spread * mix( 0.01, 0.12, d ), 0.0, 0.0 ) );
           #endif
-          // Gone before the edge of the view, where it would be cut off as a visible line.
-          vec2 e = 1.0 - abs( vView.xy / vView.w );
-          dark *= ( 1.0 - smoothstep( 0.1, 1.0, d ) ) * smoothstep( 0.0, 0.35, e.x ) * smoothstep( 0.0, 0.04, e.y ) / 12.0;
+          dark *= fade / 12.0;
         #endif
         return dark;
       }
@@ -1190,6 +1195,8 @@ export class VrmPuppet implements Puppet {
   private themed = new MutationObserver(() => this.post?.set(this.gfx, this.backdrop()))
   /** Longest side of a buffer the GPU can draw into, px. */
   private maxSide: number
+  /** Shadow bias for the map size of the graphics settings (see fitShadowMap). */
+  private normalBias = 0
   /** Size of the view, CSS px. */
   private size: [number, number] = [1, 1]
 
@@ -1240,14 +1247,6 @@ export class VrmPuppet implements Puppet {
     const { renderer, scene, camera, vrm, env, lights } = this.v
     if (g.anisotropy !== old.anisotropy) for (const t of modelTextures(vrm.scene, this.toon?.originals)) Object.assign(t, { anisotropy: g.anisotropy, needsUpdate: true })
     if (env && g.environment !== old.environment) this.relight()
-    if (g.shadowMap !== old.shadowMap) {
-      const s = lights.key.shadow
-      s.mapSize.set(g.shadowMap, g.shadowMap)
-      // three.js makes the map (and its depth texture) again in the new size.
-      s.map?.depthTexture?.dispose()
-      s.map?.dispose()
-      s.map = null
-    }
     const key = needsPost(g) ? Post.key(g) : null
     if (this.post && this.post.key !== key) {
       this.post.dispose()
@@ -1262,6 +1261,29 @@ export class VrmPuppet implements Puppet {
     renderer.toneMappingExposure = g.exposure / 100
     // The shadow's bias goes by the size of its map; paints again.
     if (this.ro) this.setLook(this.settings)
+  }
+
+  /** Whether the canvas suits these settings: one made without antialiasing shows a smooth picture only through the passes. If not, the model has to be loaded again. */
+  fits(g: Graphics) {
+    return this.v.antialias || needsPost(g)
+  }
+
+  /** The size of the shadow map (docked no larger than the view can show) and what goes by it: setLook sets both for the size of the graphics settings. `dist`: from the camera to the nearest part of the figure. */
+  private fitShadowMap(dist: number) {
+    const { renderer, lights } = this.v
+    const s = lights.key.shadow
+    const { left, right, top, bottom } = s.camera
+    const preset = this.gfx.shadowMap
+    const map = this.docked ? dockedShadowMap(preset, Math.max(right - left, top - bottom), dist, renderer.domElement.height) : preset
+    s.normalBias = (this.normalBias * preset) / map
+    // PCSS has its softness in shares of the map.
+    if (!this.gfx.hardeningShadows) s.radius = (SHADOW_SOFTNESS.radius * map) / preset
+    if (s.mapSize.x === map) return
+    s.mapSize.set(map, map)
+    // three.js makes the map (and its depth texture) again in the new size.
+    s.map?.depthTexture?.dispose()
+    s.map?.dispose()
+    s.map = null
   }
 
   private draw() {
@@ -1293,6 +1315,7 @@ export class VrmPuppet implements Puppet {
     camera.position.set(c.x, c.y, c.dist).applyAxisAngle(UP, this.yaw)
     camera.lookAt(new THREE.Vector3(c.x, c.y, 0).applyAxisAngle(UP, this.yaw))
     camera.updateProjectionMatrix()
+    this.fitShadowMap(c.dist - box.max.z)
     // Setting the size clears the canvas; paint again now, or the window flickers while it is resized (as in rigPuppet.ts).
     this.draw()
   }
@@ -1413,7 +1436,7 @@ export class VrmPuppet implements Puppet {
       key.target.updateMatrixWorld()
       Object.assign(key.shadow.camera, { left: sf.left, right: sf.right, bottom: sf.bottom, top: sf.top, near: sf.near, far: sf.far })
       key.shadow.camera.updateProjectionMatrix()
-      key.shadow.normalBias = sf.normalBias
+      this.normalBias = sf.normalBias
       if (this.gfx.hardeningShadows) setPcss(key)
       else Object.assign(key.shadow, SHADOW_SOFTNESS)
       v.renderer.shadowMap.type = this.gfx.hardeningShadows ? THREE.BasicShadowMap : THREE.PCFShadowMap

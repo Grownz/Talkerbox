@@ -253,8 +253,26 @@ test('the word list alone asks no detector', async () => {
   assert.deepEqual(moods(), ['joy'])
 })
 
+test('without an avatar no detector is asked; an avatar that joins gets the mood of the word list', async () => {
+  for (const d of ['gemma', 'encoder'] as const) {
+    const { sp } = setup()
+    sp.detector = d
+    sp.feed('I am so happy! ')
+    fake.synth[0].resolve()
+    await tick()
+    assert.equal(fake.classify.length, 0)
+    assert.deepEqual(moods(), ['joy'])
+    // Shown from now on: the next sentence is asked about.
+    fake.shown = true
+    sp.feed('Another one. ')
+    await tick()
+    assert.equal(fake.classify.length, 1)
+  }
+})
+
 test('a detector answer that arrives before playback is used; a late or failed one falls back to the word list, in order', async () => {
   const { sp, log } = setup()
+  fake.shown = true
   sp.detector = 'gemma'
   sp.feed('The printer is upstairs. I am so happy! What a lovely day. ')
   await tick()
@@ -279,6 +297,7 @@ test('a detector answer that arrives before playback is used; a late or failed o
 
 test('Gemma is not asked about sentences that already played or were stopped', async () => {
   const { sp } = setup()
+  fake.shown = true
   sp.detector = 'gemma'
   sp.feed('One here. Two here. Three here. ')
   await tick()
@@ -300,6 +319,7 @@ test('Gemma is not asked about sentences that already played or were stopped', a
 
 test('the encoder\'s neutral gives way to a thinking cue of the word list', async () => {
   const { sp } = setup()
+  fake.shown = true
   sp.detector = 'encoder'
   sp.feed('Hmm, maybe we should wait? Hmm, maybe later? ')
   fake.classify[0].resolve({ kind: 'neutral', strength: 0 })

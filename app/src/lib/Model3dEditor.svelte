@@ -44,7 +44,7 @@
   import { missingExpressionPresets } from './pose3d'
   import { PoseGen } from './poseGen'
   import type { Rig } from './rig'
-  import { graphicsOf } from './graphics3d'
+  import { graphicsOf, needsPost } from './graphics3d'
   import { MAX_SPRING_PCT, MIN_DAMPING_PCT, notice3d } from './view3d'
   import { testVisemes } from './viseme'
   import type { BoneTarget } from './look3d'
@@ -363,7 +363,8 @@
   }
 
   // The preview: loaded at the start and again when the bone choices, the swinging parts or the complete face landmarks
-  // change (the humanoid, the springs and the generated expressions are built at load), once a slider rests.
+  // change (the humanoid, the springs and the generated expressions are built at load) or the graphics settings need
+  // another canvas, once a slider rests.
   let alive = true
   let shownKey = ''
   let reloads = 0
@@ -374,7 +375,7 @@
     shownKey = buildKey(draft)
     const token = ++reloads
     const { loadVrm, release, VrmPuppet } = await import('./vrmPuppet')
-    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), look)
+    const v = await loadVrm(() => (bytes ??= api.avatarModel(rig.id)).then((b) => b.slice(0)), look, !needsPost(graphicsOf(settings.avatarGraphics)))
     if (!alive || token !== reloads) return release(v.renderer, v.scene)
     puppet?.destroy()
     smooth = draft.smooth
@@ -385,7 +386,8 @@
     puppet = p
   }
   $effect(() => {
-    if (!loaded || drag || buildKey(draft) === shownKey) return
+    const fits = puppet?.fits(graphicsOf(settings.avatarGraphics)) ?? true
+    if (!loaded || drag || (buildKey(draft) === shownKey && fits)) return
     const timer = setTimeout(() => {
       const run = loadPreview()
       const token = reloads

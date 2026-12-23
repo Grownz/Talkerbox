@@ -6,6 +6,7 @@ use crate::net_err;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
@@ -200,12 +201,51 @@ pub fn kokoro_args(model: &Path, voices: &Path, voices_dir: Option<&Path>, packs
     a
 }
 
+/// Takes `dir` for this process as the place the sidecar unpacks into (PyInstaller onefile: a `_MEI*` folder in the temp
+/// folder, about 100 MB, left behind when the sidecar is killed). It is ours while the returned lock file is open;
+/// Windows closes it with the process, however that ends. None: another Talkerbox has it, it cannot be made, it is a link,
+/// or its path is not plain ASCII (espeak-ng cannot open its data there); then the system's temp folder is used.
+fn claim_unpack_dir(dir: &Path) -> Option<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    if !dir.as_os_str().is_ascii() {
+        return None;
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    if !std::fs::symlink_metadata(dir).ok()?.is_dir() {
+        return None;
+    }
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(dir.join("in-use.lock")).ok()
+}
+
+/// Deletes the folders killed sidecars left in the claimed `dir`. Links are neither followed nor deleted. Windows does not
+/// rename a folder with open files, so one whose sidecar is still about to exit stays whole until the next time.
+fn remove_unpacked(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with("_MEI") && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let old = e.path().with_extension("old");
+            if std::fs::rename(e.path(), &old).is_ok() {
+                let _ = std::fs::remove_dir_all(&old);
+            }
+        }
+    }
+}
+
 /// Starts the sidecar on a port it picks itself (`--port 0`, bound exclusively), so no other process can grab the
 /// port between choosing and binding it. The port arrives on the receiver once the sidecar prints its READY line.
-pub fn spawn(exe: &Path, engine_args: &[OsString], log: &Path) -> Result<(Child, std::sync::mpsc::Receiver<u16>), String> {
+/// `unpack`: the folder it unpacks into (see `claim_unpack_dir`).
+pub fn spawn(exe: &Path, engine_args: &[OsString], log: &Path, unpack: &Path) -> Result<(Child, std::sync::mpsc::Receiver<u16>), String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--port").arg("0").args(engine_args);
     crate::background(&mut cmd, log)?;
+    static CLAIM: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
+    let mut claim = CLAIM.lock().unwrap();
+    if claim.is_none() {
+        *claim = claim_unpack_dir(unpack);
+    }
+    if claim.is_some() {
+        remove_unpacked(unpack);
+        cmd.env("TEMP", unpack).env("TMP", unpack);
+    }
     // The sidecar exits when its stdin closes. The pipe stays open while the Child is held, and closes
     // when Talkerbox exits or dies, so the sidecar never outlives us.
     cmd.stdin(std::process::Stdio::piped());
@@ -248,7 +288,7 @@ pub async fn wait_ready(
                 return Ok(p);
             }
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Err("TTS sidecar did not become ready within 60 s".into())
 }
@@ -298,7 +338,7 @@ pub async fn synthesize(http: &reqwest::Client, port: u16, text: &str, voice: &s
 
 #[cfg(test)]
 mod tests {
-    use super::{base_file_url, kokoro_args, link_kind, pinned_sha256, ready_port, voice_url, LinkKind, KOKORO_MODEL_URL, KOKORO_VOICES_URL};
+    use super::{base_file_url, claim_unpack_dir, kokoro_args, link_kind, pinned_sha256, ready_port, remove_unpacked, voice_url, LinkKind, KOKORO_MODEL_URL, KOKORO_VOICES_URL};
     use std::path::Path;
 
     #[test]
@@ -309,6 +349,43 @@ mod tests {
             kokoro_args(m, v, Some(Path::new("vd")), Some(Path::new("pd"))),
             ["--model", "m.onnx", "--voices", "v.bin", "--voices-dir", "vd", "--packs-dir", "pd"]
         );
+    }
+
+    #[test]
+    fn unpack_dir_is_claimed_once_and_cleaned_without_following_links() {
+        let root = std::env::temp_dir().join(format!("talkerbox-unpack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, outside) = (root.join("tts-tmp"), root.join("outside"));
+        let file = |p: std::path::PathBuf| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        };
+        file(outside.join("keep.txt"));
+        let link = |at: &Path| assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(&outside).output().unwrap().status.success());
+
+        let claim = claim_unpack_dir(&dir).unwrap();
+        assert!(claim_unpack_dir(&dir).is_none(), "a second Talkerbox must not get it");
+        file(dir.join("_MEI1/base/a.pyd"));
+        file(dir.join("_MEI2.old/b.pyd")); // an interrupted removal
+        file(dir.join("_MEI3/c.dll"));
+        file(dir.join("other/d.txt"));
+        link(&dir.join("_MEI4"));
+        link(&dir.join("_MEI1").join("link"));
+        let running = std::fs::File::open(dir.join("_MEI3/c.dll")).unwrap();
+        remove_unpacked(&dir);
+        assert!(!dir.join("_MEI1").exists() && !dir.join("_MEI1.old").exists() && !dir.join("_MEI2.old").exists());
+        assert!(dir.join("_MEI3/c.dll").exists() && dir.join("other/d.txt").exists());
+        assert!(outside.join("keep.txt").exists());
+        drop(running);
+        remove_unpacked(&dir);
+        assert!(!dir.join("_MEI3").exists());
+
+        drop(claim);
+        assert!(claim_unpack_dir(&dir).is_some(), "free again once the owner is gone");
+        link(&root.join("linked"));
+        assert!(claim_unpack_dir(&root.join("linked")).is_none());
+        assert!(claim_unpack_dir(&root.join("M\u{fc}ller")).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

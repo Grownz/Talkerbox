@@ -4,7 +4,7 @@ import { FXAAShader } from 'three/addons/shaders/FXAAShader.js'
 import { SMAABlendShader, SMAAEdgesShader } from 'three/addons/shaders/SMAAShader.js'
 import { GRAPHICS_OFF, PRESET_GRAPHICS, changeGraphics, choosePreset, defaultGraphics, graphicsOf, needsPost, renderRatio, type GraphicsSettings } from '../src/lib/graphics3d.ts'
 import { fxaaAlpha, smaaBlendAlpha, smaaEdgesAlpha } from '../src/lib/post3d.ts'
-import { SHADOW_MAP, pixelRatio, shadowFrustum } from '../src/lib/view3d.ts'
+import { SHADOW_MAP, dockedShadowMap, pixelRatio, shadowFrustum } from '../src/lib/view3d.ts'
 
 test('off is the default, the plain renderer without passes', () => {
   assert.deepEqual(graphicsOf(defaultGraphics()), GRAPHICS_OFF)
@@ -61,6 +61,21 @@ test('the shadow bias follows the size of the map', () => {
   const at = (map?: number) => shadowFrustum([-1, 0, -1], [1, 2, 1], [1, 1, 1], undefined, map)!.normalBias
   assert.equal(at(), at(1024))
   assert.equal(at(4096), at() / 4)
+})
+
+test('the docked shadow map keeps two texels per pixel, between the smallest size and the preset', () => {
+  // A 1.6 m figure whose map covers 2.2 m, in a view 464 px high: whole figure (3.7 m away) and head and chest (1.3 m).
+  assert.equal(dockedShadowMap(4096, 2.2, 3.7, 464), 2048)
+  assert.equal(dockedShadowMap(4096, 2.2, 1.3, 464), 4096)
+  assert.equal(dockedShadowMap(2048, 2.2, 3.7, 464), 2048)
+  assert.equal(dockedShadowMap(4096, 2.2, 3.7, 100), SHADOW_MAP)
+  assert.equal(dockedShadowMap(1024, 2.2, 3.7, 100), 1024)
+  assert.equal(dockedShadowMap(4096, 2.2, 0, 464), 4096)
+  for (const height of [200, 309, 464, 900]) {
+    const map = dockedShadowMap(4096, 2.2, 3.7, height)
+    const pixels = (height * 2.2) / (2 * 3.7 * Math.tan((12.5 * Math.PI) / 180))
+    assert.ok(map === 4096 || map >= 2 * pixels)
+  }
 })
 
 test('the alpha changes still fit the shaders of three.js', () => {

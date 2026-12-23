@@ -122,7 +122,10 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   "New chat", the composer's Stop and starting the microphone also stop speech. Sentences also end at CJK `。！？`, and any piece over 1500 characters is cut
   at the last space or comma (the sidecar rejects texts over 2000). TTS start, stop and restart run one at a time.
   Stopping closes the sidecar's stdin and waits up to 3 s before killing it: only a clean exit lets the PyInstaller
-  exe delete its `%TEMP%\_MEI*` folder. App exit uses the same path, and the job object stays as a safety net.
+  exe delete the `_MEI*` folder it unpacks into. App exit uses the same path, and the job object stays as a safety net.
+  That folder lies in `tts-tmp` in the app data folder (`TEMP`/`TMP` of the sidecar), where each start removes what killed
+  sidecars left. A lock file gives `tts-tmp` to one app process; a second one, and an app data path with non-ASCII characters
+  (espeak-ng cannot open its data there), use the system's temp folder.
 - **Avatar window**: the "Avatar" button in the chat header or the switch on the Avatar page opens a second window
   (`puppet.html`, label `puppet`) with the selected character (or the built-in demo figure) whose mouth follows the
   loudness of the spoken reply. For every sentence the main window sends one `avatar://sentence` event with a 20 ms
@@ -496,7 +499,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   three to four times its size, briefly (the Rust buffer until the IPC response is sent, the JS `ArrayBuffer`, the
   copy of the BIN chunk `GLTFLoader` makes, and the embedded images as blobs); the file buffer is not kept after
   parsing, so afterwards only the decoded meshes and textures remain. `loadVrm` first creates the WebGL renderer
-  (`alpha`, `antialias`, `premultipliedAlpha`, `failIfMajorPerformanceCaveat`) and refuses a software renderer
+  (`alpha`, `antialias` unless the passes of `post3d.ts` run, which draw the scene into their own 4x multisampled buffer; when
+  they are switched off later, the model is loaded again, see `VrmPuppet.fits`; `premultipliedAlpha`, `failIfMajorPerformanceCaveat`) and refuses a software renderer
   (`WEBGL_debug_renderer_info` names SwiftShader, WARP, llvmpipe or the Basic Render Driver), then fetches and parses
   the model with `GLTFLoader` + `VRMLoaderPlugin`; textures are decoded through `TextureLoader` (`<img>`), because
   the default `ImageBitmapLoader` uses `fetch(blob:)`, which the CSP's `connect-src` blocks. On any failure everything
@@ -538,7 +542,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   defaults are the earlier fixed light); the shadow under the feet is a radial-gradient canvas texture on a plane
   (fine on a transparent window). The model shadows itself from the key light: a 1024 px PCF shadow map whose
   orthographic camera fits the figure's bounds (grown by 15 %) from the key light's direction, so its resolution does
-  not depend on the window (`view3d.shadowFrustum`, tested); the generated mouth and lid meshes neither cast nor
+  not depend on the window (`view3d.shadowFrustum`, tested); docked, a larger map of the graphics settings is halved while
+  two texels per pixel remain (`dockedShadowMap`), with the same softness on the figure; the generated mouth and lid meshes neither cast nor
   receive it. `shadowStrength` darkens both shadows (three's `shadow.intensity`); with `shadow` off or a strength of 0
   no shadow map is rendered. MToon materials (three-vrm) receive it too and darken towards the model's shade colour. VRM 0.x normalized bones face -z, so their x and z rotations are
   negated (`xz`). The Pose is mapped by `src/lib/pose3d.ts` (pure, tested; no extra smoothing or emotion gain, PoseGen
@@ -590,7 +595,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   without swing zones has the sliders disabled and the note "This model has no spring bones" on the Avatar page. Whether hair passes through clothes
   depends on the model's colliders: the sample's front strand rests on its chest collider but the shirt mesh sticks out
   beyond it, so a little shirt shows through while the head is tilted. Frames are capped at 60 fps by a frame budget
-  (`FrameBudget`; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
+  (`FrameBudget`, also for 2D characters; docked, PuppetView's 33/66 ms throttle applies first), the pixel ratio at 2 (docked 1.5);
   nothing is drawn while the view is paused (same rule as the 2D figure). A resize renders at once (no flicker).
   `destroy` disposes geometries, materials, textures and skeletons (`VRMUtils.deepDispose`), the renderer and forces
   a context loss; a superseded load is disposed the same way. When the GPU driver resets, three.js restores the
@@ -806,6 +811,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   and, for the other two, starts `emotion_classify` (`src-tauri/src/emotion.rs`) in parallel with the synthesis. When
   the synthesised sentence is scheduled, the detector's answer is used if it has arrived, otherwise the word-list mood
   (also after any error: Ollama or speech not running, model missing, garbled answer), so speech never waits for it.
+  While no avatar is shown only the word list runs.
   `gemma` sends one `/api/chat` request per sentence to Ollama (`gemma4:e4b`, `stream: false`, `think: false`,
   temperature 0, `num_predict` 8, `num_ctx` 2048, `keep_alive` 5m, 30 s timeout for a cold load) with a fixed
   system prompt and few-shot example; the answer `1:<code><digit>` (codes n, j, s, a, u, t) is parsed leniently

@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Changed
+
+- The avatar window draws 2D characters at no more than 60 frames per second, like 3D characters.
+- Mood detection with Gemma or the encoder runs only while an avatar is shown. For an avatar opened while a reply is being spoken, the sentences already queued have the mood of the built-in word list.
+- 3D characters, docked: the shadow map is no larger than the small view can show, which uses less graphics memory at the High preset.
+- 3D characters: while effects of the graphics menu that need extra passes are on, the canvas is created without its own antialiasing, as the picture is smoothed before it gets there. Switching all of them off loads the character again once.
+- 3D characters, Ground shadow: no shadow samples are taken where the shadow has faded out.
+- Speech is reported ready up to 0.25 seconds earlier after the speech engine has started.
+
+### Fixed
+
+- The speech engine left a folder of about 100 MB (`_MEI…`) in the Windows temp folder each time it was ended abruptly. It now unpacks into `tts-tmp` in the app data folder, and leftovers there are removed at the next start of speech. Folders from earlier versions in the temp folder are not touched. With non-ASCII characters in the path of the app data folder, or for a second running Talkerbox, the Windows temp folder is still used.
+
 ## [0.13.0] - 2026-12-23
 
 ### Added

@@ -11,13 +11,13 @@
   import BackgroundLayer from './BackgroundLayer.svelte'
   import { EnvelopeQueue, type AvatarSentence } from './avatarQueue'
   import { DemoPuppet, type Puppet } from './demoPuppet'
-  import { defaultGraphics, graphicsOf } from './graphics3d'
+  import { defaultGraphics, graphicsOf, needsPost } from './graphics3d'
   import Icon from './Icon.svelte'
   import { buildKey, normLook3d } from './look3d'
   import { MoveImpulse } from './moveImpulse'
   import { PoseGen } from './poseGen'
   import { RigPuppet } from './rigPuppet'
-  import { notice3d, paused } from './view3d'
+  import { FrameBudget, MAX_FPS, notice3d, paused } from './view3d'
   import VoicePicker from './VoicePicker.svelte'
   import type { VrmPuppet as Vrm } from './vrmPuppet'
 
@@ -95,10 +95,20 @@
     let shown = 'demo'
     let imageUrl = ''
     let loading = 0
+    /** The load (`loading`) under way for a canvas with antialiasing. */
+    let refit = 0
     /** The shown 3D character and what it was built from: a saved edit of the rest is applied to it without a reload. */
     let live: { id: string; key: string; puppet: Vrm } | null = null
     // Docked, the green screen is not shown: the theme's background is behind the figure.
-    const graphics = () => puppet.graphics?.(graphicsOf(opts.graphics), opts.bg === 'green' && !docked ? '#00ff00' : imageColour)
+    const graphics = () => {
+      const g = graphicsOf(opts.graphics)
+      puppet.graphics?.(g, opts.bg === 'green' && !docked ? '#00ff00' : imageColour)
+      // Its canvas has no antialiasing and now needs it: loaded again, once.
+      if (live && !live.puppet.fits(g) && refit !== loading) {
+        void show(opts.character)
+        refit = loading
+      }
+    }
     regraph = graphics
     // Swaps to the saved character, or back to the demo figure when there is none or it cannot be loaded.
     async function show(id: string | null) {
@@ -121,11 +131,12 @@
             const look = normLook3d(rig.look3d)
             const key = buildKey(look)
             if (token !== loading) return
-            if (live?.id === id && live.key === key) {
+            const g = graphicsOf(opts.graphics)
+            if (live?.id === id && live.key === key && live.puppet.fits(g)) {
               place = at
               return live.puppet.setLook(look)
             }
-            const v = await loadVrm(() => api.avatarModel(id), look)
+            const v = await loadVrm(() => api.avatarModel(id), look, !needsPost(g))
             if (token === loading) next3d = { id, key, puppet: (next = new VrmPuppet(host, v, docked, rig.name, look, false, graphicsOf(opts.graphics))) }
             else release(v.renderer, v.scene)
           } else {
@@ -153,6 +164,7 @@
       puppet.destroy?.()
       puppet = next ?? new DemoPuppet(host)
       live = next3d
+      refit = 0
       puppet.springs?.(opts.stiffness, opts.damping)
       graphics()
       URL.revokeObjectURL(imageUrl)
@@ -165,11 +177,13 @@
     const gen = new PoseGen(Math.random, performance.now())
     let raf = 0
     let last = -Infinity
+    const budget = new FrameBudget(MAX_FPS)
     function frame(t: number) {
       const m = queue.sample(now())
       // Docked, the figure shares the main window's thread with the chat: about 30 fps while it talks, 15 when it
-      // only blinks and sways (barely visible at sidebar size). The window has its own process and runs at full rate.
-      if (!docked || t - last >= (m.level > 0.02 ? 33 : 66)) {
+      // only blinks and sways (barely visible at sidebar size). The window has its own process and runs at up to
+      // MAX_FPS (a 3D character keeps to that itself).
+      if (docked ? t - last >= (m.level > 0.02 ? 33 : 66) : live || budget.due(t)) {
         last = t
         // Reduced motion: no sway and no gestures; the mouth and blinking still follow.
         puppet.frame(gen.step(t, m.level, still.matches, m), still.matches ? 0 : t)

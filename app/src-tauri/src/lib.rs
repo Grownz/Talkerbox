@@ -1014,7 +1014,8 @@ async fn start_tts_locked(app: &AppHandle, state: &AppState) -> Res<()> {
     };
     // The mood encoder loads from here on first use, so it may be downloaded while the sidecar runs.
     let args = [args, vec!["--emotion-dir".into(), emotion::encoder_dir(app)?.into()]].concat();
-    let (child, ready) = tts::spawn(&exe, &args, &data_dir(app)?.join("logs").join("sidecar.log"))?;
+    let data = data_dir(app)?;
+    let (child, ready) = tts::spawn(&exe, &args, &data.join("logs").join("sidecar.log"), &data.join("tts-tmp"))?;
     state.track(&child);
     state.tts.lock().unwrap().child = Some(child);
     let ready = tts::wait_ready(&state.http, ready, || state.tts.lock().unwrap().child.as_mut().and_then(exited)).await;
@@ -1043,7 +1044,7 @@ async fn stop_tts_locked(state: &AppState) {
 }
 
 /// Closes the child's stdin and waits up to 3 s for it to exit before killing it. The sidecar exits on stdin
-/// EOF, and only a clean exit lets its PyInstaller bootloader delete the unpacked `%TEMP%\_MEI*` folder.
+/// EOF, and only a clean exit lets its PyInstaller bootloader delete the unpacked `_MEI*` folder.
 fn stop_gracefully(mut c: Child) {
     drop(c.stdin.take());
     let deadline = Instant::now() + Duration::from_secs(3);

@@ -10,7 +10,7 @@ export const FULL_BODY_RATIO = 1.2
 const MARGIN = 1.04
 /** Figure height (metres) the head-and-chest framing is made for: 0.65 m high around the head; other figures scale it. */
 const BUST_FIGURE = 1.6
-/** Frame rate cap of the 3D view: a 144 Hz screen must not make it render (and cost) more than 60 fps. */
+/** Frame rate cap of the avatar views: a 144 Hz screen must not make them render (and cost) more than 60 fps. */
 export const MAX_FPS = 60
 
 /** Whole figure or head and chest, chosen by the shape of the view (`w`, `h` CSS px). */
@@ -116,6 +116,18 @@ export function shadowFrustum(min: readonly number[], max: readonly number[], di
       }
   const normalBias = (1.5 * Math.max(b.right - b.left, b.top - b.bottom)) / map
   return { ...b, near: Math.max(0.001, b.near), position, target, normalBias }
+}
+
+/**
+ * Side (px) of the shadow map for the small docked view: `preset` halved while two texels still fit into every pixel of
+ * the picture, so the edges look the same. The map covers `extent` metres; the view is `height` px high and the nearest
+ * part of the figure `dist` metres from the camera.
+ */
+export function dockedShadowMap(preset: number, extent: number, dist: number, height: number) {
+  const need = (2 * extent * height) / (2 * Math.max(dist, 1e-3) * Math.tan(((FOV / 2) * Math.PI) / 180))
+  let map = preset
+  while (map / 2 >= Math.max(need, SHADOW_MAP)) map /= 2
+  return map
 }
 
 /** Device pixel ratio for the canvas: at most 2 (no visible gain above), docked at most 1.5 (it shares the chat's thread). */
