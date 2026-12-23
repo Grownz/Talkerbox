@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-23
+
 ### Added
 
 - Graphics menu, Anime look: glTF, FBX, Blender and MMD characters are drawn with the MToon toon material of VRM models and with outlines; the model file is not changed and switching it off brings back the own materials. The "Outline" setting in Edit model now also applies to these characters while it is on. VRM characters do not change.
@@ -445,7 +447,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/Grownz/Talkerbox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Grownz/Talkerbox/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Grownz/Talkerbox/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/Grownz/Talkerbox/compare/v0.10.0...v0.10.1
