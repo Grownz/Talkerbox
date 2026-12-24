@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
 ### Added
 
 - 3D characters gesture with their arms and hands while idle and thinking, from clips made of pose videos; the arms are bent around each figure's own body.
@@ -476,7 +478,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/Grownz/Talkerbox/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/Grownz/Talkerbox/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/Grownz/Talkerbox/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Grownz/Talkerbox/compare/v0.11.0...v0.12.0
