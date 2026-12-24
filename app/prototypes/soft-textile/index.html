@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Soft + textile prototype</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #23262d; color: #e8eaee; font: 14px/1.45 system-ui, sans-serif; }
+    canvas { display: block; touch-action: none; }
+    #panel { position: fixed; top: 12px; left: 12px; width: 250px; padding: 12px; border-radius: 8px; background: #14161bdd; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    #panel label { display: flex; gap: 8px; align-items: center; }
+    #panel select { flex: 1; min-width: 0; }
+    output { font-variant-numeric: tabular-nums; white-space: pre-line; }
+    #report { position: fixed; left: 12px; right: 12px; bottom: 12px; max-height: 40%; overflow: auto; margin: 0; padding: 12px; border-radius: 8px; background: #14161bee; font: 12px/1.4 ui-monospace, monospace; }
+    #report:empty { display: none; }
+  </style>
+</head>
+<body>
+  <div id="panel">
+    <button id="shake" aria-pressed="false">Shake</button>
+    <label><input type="checkbox" id="soft" checked> Soft body</label>
+    <label><input type="checkbox" id="cloth" checked> Cloth</label>
+    <label><input type="checkbox" id="guard" checked> No clipping</label>
+    <label><input type="checkbox" id="count"> Count clipping (costs time)</label>
+    <label>Optimiser <select id="optimiser"></select></label>
+    <output id="readout"></output>
+    <button id="parity">Check GPU against CPU</button>
+    <button id="stress">Stress test, 3x motion</button>
+    <button id="cost">Measure cost per iteration</button>
+    <small>Drag a mass to push it, drag elsewhere to turn the view.</small>
+  </div>
+  <pre id="report" aria-live="polite"></pre>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
