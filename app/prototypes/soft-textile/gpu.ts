@@ -2,7 +2,7 @@
 // frame (several time steps, each with all its iterations) is one submission; positions are read back once at its end.
 import { BULK, FALLBACK, GUARD_ROUNDS, HEADER, MAX_STEPS, PHYSICS, restFrame, SHAPE_FLOATS, SLOPE, type Cloth } from './cloth.ts'
 import { INITIAL_LOG_SCALE, LAYERS, MAX_LOG_SCALE, MIN_LOG_SCALE, WIDTH, type LayerName, type Network } from './network.ts'
-import type { Vec3 } from './soft.ts'
+import type { Vec3 } from '../../src/lib/soft.ts'
 
 // Missing from TypeScript's DOM library.
 declare const GPUShaderStage: Record<'COMPUTE', number>

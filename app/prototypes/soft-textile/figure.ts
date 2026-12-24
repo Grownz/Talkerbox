@@ -1,6 +1,6 @@
 // A procedural bust with two soft masses, the ellipsoids the cloth collides with, and a sleeveless top around it.
 import { buildCloth, matMul, mul, nearest, packStep, touch, type Cloth, type Shape } from './cloth.ts'
-import type { Mat3, Pose, Vec3 } from './soft.ts'
+import type { Mat3, Pose, Vec3 } from '../../src/lib/soft.ts'
 
 /** Centre and radii. */
 type Ellipsoid = [Vec3, Vec3]

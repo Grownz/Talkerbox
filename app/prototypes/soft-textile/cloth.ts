@@ -1,7 +1,7 @@
 // The "textile" half on the CPU: NeDO's incremental potential and time step (github.com/zhojyu/nedo, Apache-2.0,
 // nedo/energy/kernels.py, nedo/energy/contact.py, nedo/solver/solver.py). Slow and readable: the reference for gpu.ts.
 import { forward, INITIAL_LOG_SCALE, MAX_LOG_SCALE, MIN_LOG_SCALE, softClip, type Network } from './network.ts'
-import type { Mat3, Vec3 } from './soft.ts'
+import type { Mat3, Vec3 } from '../../src/lib/soft.ts'
 
 export const PHYSICS = {
   gravity: 9.81, density: 0.2, triKe: 10, triKa: 20, edgeKe: 0.001, friction: 0.6, radius: 0.002, stiffness: 1000, frictionEps: 0.01,

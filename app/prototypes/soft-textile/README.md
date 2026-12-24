@@ -38,7 +38,7 @@ This writes `weights/nedo.bin` (ignored by git). Without it the page runs the fa
 
 | File | Content | Source |
 | --- | --- | --- |
-| `soft.ts` | springs, tip, contact between the masses, pose | Booboink, `site/js/physics.js`; without its boink and jiggle events |
+| `../../src/lib/soft.ts` (used by the app too) | springs, tip, contact between the masses, pose | Booboink, `site/js/physics.js`; without its boink and jiggle events |
 | `cloth.ts` | energy, gradient, time step on the CPU (reference) | NeDO, `nedo/energy`, `nedo/solver` |
 | `network.ts` | the learned optimiser on the CPU (reference) | NeDO, `nedo/nn/network.py` |
 | `gpu.ts` | both of the above in WGSL; this is what runs | same |

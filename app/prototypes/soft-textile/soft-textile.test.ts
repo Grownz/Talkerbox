@@ -6,7 +6,7 @@ import { CENTRES, clearance, deform, garment, REST_POSES, shapes, torso } from '
 import { Motion } from './motion.ts'
 import { forward, gelu, network, PARAMETERS, random, randomWeights } from './network.ts'
 import { LEVELS, Quality, stepsOf } from './quality.ts'
-import { SoftPair, type Vec3 } from './soft.ts'
+import type { Vec3 } from '../../src/lib/soft.ts'
 
 const cloth = garment()
 const rest = shapes(REST_POSES, [0, 0, 0])
@@ -69,36 +69,6 @@ test('network: size, output shapes and ranges, pins stay, history persists', () 
   assert.ok(sim.lastUpdate.some((v) => v !== 0) && sim.lastGradient.some((v) => v !== 0))
   assert.notEqual(sim.logScale[0], Math.log(1e-4))
   cloth.pinned.forEach((p, i) => { if (p) assert.ok(Math.abs(sim.x[3 * i] - cloth.rest[3 * i] - 0.01) < 1e-6) })
-})
-
-test('springs: ring at about 2 Hz, die out, stay within their travel and never pass through each other', () => {
-  const soft = new SoftPair(CENTRES), dt = 1 / 240
-  soft.masses[0].v[1] = 0.1
-  let crossings = 0, before = 0
-  for (let i = 0; i < 480; i++) {
-    soft.advance(dt)
-    const y = soft.masses[0].x[1]
-    if (before < 0 && y >= 0) crossings++
-    before = y
-  }
-  assert.ok(crossings >= 3 && crossings <= 4, `${crossings} upward crossings in 2 s`)
-  for (let i = 0; i < 2400; i++) soft.advance(dt)
-  assert.ok(Math.hypot(...soft.masses[0].x) < 1e-4)
-
-  const gap = Math.hypot(...CENTRES[0].map((c, i) => c - CENTRES[1][i]))
-  let pressed = 0
-  for (let i = 0; i < 2400; i++) {
-    if (i % 60 === 0) [soft.masses[0].v[0], soft.masses[1].v[0]] = [3, -3]
-    soft.advance(dt)
-    pressed = Math.max(pressed, soft.press)
-    assert.ok(soft.separate() > gap - 0.015 - 0.022 - 1e-3)
-    for (const m of soft.masses) assert.ok(Math.hypot(...m.x) < 0.0465 && m.x[2] >= -0.008 && Math.hypot(...m.y) < 0.0121)
-  }
-  assert.ok(pressed > 0.01)
-  // the squash keeps the volume
-  const { turn: t } = soft.poses()[0]
-  const volume = t[0] * (t[4] * t[8] - t[5] * t[7]) - t[1] * (t[3] * t[8] - t[5] * t[6]) + t[2] * (t[3] * t[7] - t[4] * t[6])
-  assert.ok(Math.abs(volume - 1) < 1e-9)
 })
 
 test('clipping guard: skin shows through without it and never with it, at three times the motion', () => {

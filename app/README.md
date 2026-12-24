@@ -690,6 +690,21 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   drag; every joint adds to the swing of the one before, so past three joints each is made stiffer, or a long chain would
   never come to rest. Capsules for the head, trunk and thighs, never larger than the clearance at rest, keep hair, tails
   and skirts outside (none for ears and bust). `VrmPuppet.tint` colours the active zone's skin.
+  *Bust zones* are soft bodies instead of spring joints (`src/lib/softZones.ts`; the springs in `src/lib/soft.ts` are
+  ported from Booboink, MIT): each zone gets a bone for the mass, 7 cm behind the zone's end, and one for the tip in it,
+  which the springs shift, turn and scale. One zone is one side: `pairSides` joins it with the zone on the other side of
+  the chest bone nearest to its mirror image, and the two touch and squash each other; a zone without a counterpart swings
+  on its own. The springs feel the acceleration of the place between the masses (sway, lean, bob, breathing) and the
+  window drag including what the planted feet stop of it; arm gestures do not move the chest and have no effect. All
+  lengths go by the figure's height, with zones below 5 % by their size too. The springs run in steps of 1/240 s; a frame
+  of 0.1 s or longer, a jump of over 20 % of the height in one frame, and a held preview give no push. The stiffness (at
+  least 10 %) and damping sliders and `look3d.springs` scale them as well. Bones a model brings for its bust keep swinging as spring
+  joints, except for named bones on a side with a zone, which takes over there (`withoutZoned`). Layers move together:
+  the finer one of skin, shirt and tie takes the zone's weights as they are interpolated on the triangle of the coarsest
+  layer across from it (up to 2.5 cm away, `layerOf`), because the curved weights followed vertex by vertex would cut
+  through its flat triangles; and the limit of four bones per vertex drops the model's bones, never the zone's
+  (`mixWeights`, `keep`). Only meshes switched on at load count as layers. Parts on swinging bones of their own (a tie)
+  can still cut into the clothes.
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
   a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or

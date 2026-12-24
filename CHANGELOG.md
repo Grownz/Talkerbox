@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Changed
+
+- Bust zones of 3D characters (Edit model, Swinging parts) move as soft bodies: they shift, lean and squash, with a softer tip, and two zones on opposite sides touch instead of passing through each other. Before, they only turned. Skin and the clothes over it move together. Existing zones and the stiffness and damping sliders apply as before. A model's own bust bones swing as before without a zone; in models other than VRM, a zone replaces them on its side.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

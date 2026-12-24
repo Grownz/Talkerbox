@@ -1,7 +1,7 @@
 // What moves: the body's sway, the two springs that feel it, and the packed time step the cloth solver gets from both.
 import { packStep, type Optimiser, type Shape } from './cloth.ts'
 import { CENTRES, REST_POSES, shapes } from './figure.ts'
-import { SoftPair, type Pose, type Vec3 } from './soft.ts'
+import { SoftPair, type Pose, type Vec3 } from '../../src/lib/soft.ts'
 
 /** Sway: sideways reach and hop in metres, rate, and Booboink's gain on the felt acceleration. */
 const SWAY = 0.03, HOP = 0.012, SWAY_HZ = 1.7, SHAKE_GAIN = 1.5

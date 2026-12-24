@@ -26,6 +26,7 @@ against a primary source.
 | fflate (zlib decompression inside FBXLoader, vendored by three.js as `examples/jsm/libs/fflate.module.js`) | 0.8.3 (as vendored by three.js 0.187.0) | MIT | Copyright (c) 2023 Arjun Barrett | bundled (in the FBX import chunk) |
 | SMAA (edge smoothing of 3D characters: shaders and lookup textures inside three.js, `examples/jsm/shaders/SMAAShader.js` and `examples/jsm/postprocessing/SMAAPass.js`) | 2.8 (as ported in three.js 0.187.0) | MIT | Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro, Diego Gutierrez; https://github.com/iryoku/smaa | bundled (in the same chunk as the 3D view) |
 | @pixiv/three-vrm with three-vrm-core, three-vrm-materials-mtoon, three-vrm-materials-v0compat, three-vrm-materials-hdr-emissive-multiplier, three-vrm-node-constraint, three-vrm-springbone | 3.6.1 (each) | MIT | Copyright (c) 2019-2026 pixiv Inc. | bundled (in the same chunk) |
+| Booboink (springs of the bust zones of 3D characters: `site/js/physics.js`, ported to TypeScript in `app/src/lib/soft.ts`) | repository state of December 2026 | MIT | Copyright (c) 2026 SlimeCodex; https://github.com/SlimeCodex/Booboink | bundled (in the same chunk) |
 | entities (HTML entity tables, used by markdown-it) | 8.1.0 | BSD-2-Clause (section 6.4) | Copyright (c) Felix Böhm | bundled (in the frontend) |
 
 No GPL or LGPL crate is part of the Windows dependency tree. A per-crate listing can be produced with
