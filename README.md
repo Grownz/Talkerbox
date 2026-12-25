@@ -178,7 +178,7 @@ spoken replies:
   | External data | refused: the model must be one self-contained `.vrm` or `.glb` file (no `.gltf` with separate files) |
   | Skeleton (`.glb`, `.fbx`, `.blend`, `.pmx`) | required |
   | Blender (`.blend`) | Blender 2.80 or newer installed; conversion at most 10 minutes; hair at most 150,000 triangles |
-  | MMD (`.pmx`) | PMX 2.0 and 2.1; 1,000,000 vertices, 1,024 bones, 5,000 morphs; a `.zip` with at most 2,000 entries; each converted texture at most 256 MB while it is decoded |
+  | MMD (`.pmx`) | PMX 2.0 and 2.1; 1,000,000 vertices, 4,096 bones, 5,000 morphs; a `.zip` with at most 2,000 entries; each converted texture at most 256 MB while it is decoded |
   | FBX (`.fbx`) | binary FBX 7.1 to 7.7; 2,000,000 nodes, 16,000,000 values, 256 embedded images; at most 512 MB of unpacked data |
   | Not yet supported | MMD rigid-body physics, motions and animations |
 

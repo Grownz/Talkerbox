@@ -26,7 +26,7 @@ pub const MAX_EMBEDDED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Sum over all primitives (index count / 3 for triangle lists), as often as nodes draw them.
 pub const MAX_TRIANGLES: u64 = 1_000_000;
 /// Joints of the largest skin (bones that deform one mesh).
-pub const MAX_JOINTS: usize = 1_024;
+pub const MAX_JOINTS: usize = 4_096;
 /// Embedded images are decoded to RGBA textures on the GPU: each side at most `rig::MAX_SIDE` (8192 px), and all of
 /// them together at most this many GPU bytes, estimated as width x height x 4 bytes x 4/3 for the mipmaps
 /// (1 GiB: twelve 4096 x 4096 or 48 2048 x 2048 textures).

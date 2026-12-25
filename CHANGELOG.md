@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Changed
+
+- 3D models may have up to 4,096 joints in one skin, and MMD models up to 4,096 bones (before: 1,024).
+
 ## [0.15.0] - 2026-12-25
 
 ### Added

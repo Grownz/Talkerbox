@@ -295,7 +295,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `MAX_TEXTURE_GPU_BYTES` | 1 GiB | all images together, estimated as w x h x 4 bytes x 4/3 (mipmaps) |
   | `MAX_ALLOCATED_ACCESSOR_BYTES` | 512 MB | accessors the renderer allocates fresh (no buffer view: zero-filled; sparse: copied) |
   | `MAX_TRIANGLES` | 1,000,000 | index count / 3 (strips and fans - 2); without indices the position count |
-  | `MAX_JOINTS` | 1,024 | joints of the largest skin |
+  | `MAX_JOINTS` | 4,096 | joints of the largest skin |
   | `MAX_MANIFEST_BYTES` | 256 KB | `model3d.json` |
   | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
   | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 128 |
