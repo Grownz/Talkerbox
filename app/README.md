@@ -729,6 +729,8 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   reduced motion nothing is simulated.
   Starting takes about 0.7 s of main thread once per load. Not covered: cloth against cloth, hands and head, the floor,
   morph targets of the garment. The prototype with the CPU reference and the stress tests is in `prototypes/soft-textile`.
+  "Cloth-Simulation" in the Graphics menu (`avatar_cloth`, on by default) turns it off for every character (`VrmPuppet.clothes`);
+  the editor marks parts whose name sounds loose (`looksLoose`).
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
   a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or

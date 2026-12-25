@@ -354,3 +354,8 @@ test('a vertex that is not finite is left out of the bounds', () => {
   assert.deepEqual([part.box.min.toArray(), part.box.max.toArray()], [[0, 0, 0], [1, 2, 0]])
   assert.ok(Number.isFinite(part.reach.up + part.reach.down))
 })
+
+test('parts whose name sounds loose are suggested as cloth', async () => {
+  const { looksLoose } = await import('../src/lib/look3d.ts')
+  assert.deepEqual(['Long_Dress', 'スカート', 'Shirt', 'Body'].map(looksLoose), [true, true, false, false])
+})

@@ -387,3 +387,6 @@ export function adjustCamera(c: { y: number; dist: number }, zoom: number, pan: 
 /** A collider radius at `pct` of the model's own `radius` (captured at load, so values never compound), 100-125 %. */
 export const colliderRadius = (radius: number, pct: number) =>
   (radius * Math.min(LIMITS.colliderRadius[1], Math.max(LIMITS.colliderRadius[0], Number.isFinite(pct) ? pct : 100))) / 100
+
+// shortcut: judged by the name only; measure the gap to the skin when models with meaningless names matter.
+export const looksLoose = (label: string) => /skirt|dress|gown|cape|cloak|robe|スカート|ドレス|マント|裙/i.test(label)

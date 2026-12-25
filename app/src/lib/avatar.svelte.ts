@@ -24,6 +24,8 @@ export interface AvatarOptions {
   graphics: GraphicsSettings
   /** Show the FPS figure (see Settings.avatarShowFps). */
   showFps: boolean
+  /** Loose clothes are simulated (see Settings.avatarCloth). */
+  cloth: boolean
   /** Saved character id; null = built-in demo figure. */
   character: string | null
   /** Bumped when a saved character changes, so the puppet reloads it. */

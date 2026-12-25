@@ -1226,6 +1226,7 @@ export class VrmPuppet implements Puppet {
   private moved: [number, number] = [0, 0]
   /** The global spring sliders (percent); look3d `springs` replaces them. */
   private globalSprings: Springs = { stiffness: 100, damping: 100 }
+  private clothOn = true
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   private gestures = new GesturePlayer(clips)
@@ -1462,7 +1463,7 @@ export class VrmPuppet implements Puppet {
     vrm.update(dt)
     this.v.soft.update(dt, legs ? this.shift.x - this.moved[0] : 0, legs ? this.shift.y - this.moved[1] : 0)
     // With reduced motion (`t` 0) nothing would move the clothes: they stay skinned.
-    this.dress(t ? this.settings.cloth : undefined, now)
+    this.dress(t && this.clothOn ? this.settings.cloth : undefined, now)
     this.cloth?.frame(dt)
     this.draw()
   }
@@ -1821,6 +1822,11 @@ export class VrmPuppet implements Puppet {
   springs(stiffness: number, damping: number) {
     this.globalSprings = { stiffness, damping }
     this.applySprings()
+  }
+
+  /** The global "Cloth-Simulation" switch of the Graphics menu. */
+  clothes(on: boolean) {
+    this.clothOn = on
   }
 
   /** Applied live, always from the model's values. */

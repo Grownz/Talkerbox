@@ -16,7 +16,7 @@
   import {
     BONE_TARGETS,
     CLOTH_GAP,
-    CLOTH_PCT,
+    CLOTH_PCT, looksLoose,
     FACE_PREFIX,
     FACE_REQUIRED,
     FACE_ROLES,
@@ -367,6 +367,7 @@
   let turn = $state(0)
   $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
+  $effect(() => puppet?.clothes(settings.avatarCloth))
   $effect(() => {
     puppet?.graphics(graphicsOf(settings.avatarGraphics), imageColour)
     // The anime look gives outlines to models that have none.
@@ -988,7 +989,7 @@
             <h3 id="m3-cloth">Loose clothes</h3>
             <p class="help">
               Moves the chosen parts as cloth that hangs and swings on the body. Only for loose clothes such as long dresses and wide skirts:
-              tight ones look better without. Needs a graphics card with WebGPU.
+              tight ones look better without. Parts whose name sounds loose are marked. Needs a graphics card with WebGPU.
             </p>
             <div class="parts-list cloth" role="group" aria-label="Parts that move as cloth">
               {#each traits.parts.filter((p, i) => shown[i] || draft.cloth?.parts.includes(p.key)) as p (p.key)}
@@ -999,11 +1000,12 @@
                     checked={on}
                     disabled={!loaded || (!on && (draft.cloth?.parts.length ?? 0) >= MAX_CLOTH_PARTS)}
                     onchange={(e) => setCloth(p.key, e.currentTarget.checked)}
-                  /><span>{p.label}</span></label
+                  /><span>{p.label}{looksLoose(p.label) ? ' (suggested)' : ''}</span></label
                 >
               {/each}
             </div>
             {#if draft.cloth}
+              {#if !settings.avatarCloth}<p class="help" role="note">Cloth-Simulation is switched off in the Graphics menu.</p>{/if}
               <label class="field" title="Down to here the part is held to the body, percent of its height from its top. For a skirt about 25, for a long dress the height of the hips, about 30">
                 <span class="label">Held down to</span>
                 <span class="range"

@@ -7,6 +7,7 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ### Added
 
+- "Cloth-Simulation" in the Graphics menu switches the simulation of loose clothes off for all characters; in Edit model, parts whose name sounds loose are marked as suggested.
 - 3D characters, Edit model: "Loose clothes" moves chosen parts of a model as cloth that hangs, swings and stays outside the body, in the avatar window and docked. Two sliders set how far down a part is held to the body and from where it hangs freely. It is off by default and meant for long dresses and wide skirts; tight clothes look better without. It needs a graphics card with WebGPU and draws the figure a few hundredths of a second later. Without WebGPU, or when the graphics card is too slow, the clothes follow the bones as before. The choice is part of a `.tbavatar` export.
 
 ### Changed

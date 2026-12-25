@@ -71,7 +71,7 @@ Result (`garment.html`, numbers in README.md), one plain glTF model, three of it
 - Unverified: VRM files, other models, weaker GPUs, WebView2, window drags and recorded gestures (the motion is
   scripted: sway up to 5 cm and turning by 20 degrees, times three in the stress test), garments that need reducing by
   more than a few percent, and the soft springs as colliders. Not built: hands as colliders.
-- Still open from the user test above: why bust zones do not carry a separate clothing layer on real models.
+- The user test above (clothing layer and bust zones) is explained and fixed, see phase 1.
 
 ### 3. Solver in the app (M): implemented, with the least of phase 4
 `src/lib/`: `cloth3d.ts` (the garment, and its pacing with the animation), `clothFit.ts`, `clothBody.ts`, `cloth.ts`,
@@ -109,9 +109,9 @@ Open:
 - A garment that is one mesh with the body cannot be chosen; morph targets of a garment are ignored in the fit.
 - Once off for being too slow, it stays off until the character is loaded again.
 
-### 4. Settings and UI (M): partly done
+### 4. Settings and UI (M): implemented
 - Done: `look3d.cloth` (parts, hold, free), "Loose clothes" in the model editor, the licence list and the notices.
-- Open: a graphics option to switch cloth off altogether; a suggestion which parts are loose.
+- Done: "Cloth-Simulation" in the Graphics menu switches it off for all characters; parts with a loose-sounding name are marked.
 
 ### 5. NeDO, only if it earns its place (M)
 On the 690-vertex prototype it needs half the iterations at ten times the cost each. Measure again on the real garment
