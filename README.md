@@ -84,7 +84,8 @@ spoken replies:
   themselves; Edit model lists them under "Swinging parts" and can turn them off. Parts without bones swing with
   **zones**: choose Hair, Ear, Tail or Bust there, click where the part starts on the preview and then where it ends, and
   set the size until the blue colour covers the part ("Turn view" shows the figure from behind for a tail, "Mirror" adds
-  the same zone on the other side, "Nudge" shows the swing). Up to 16 zones per character. "Edit model" on a 3D character opens an editor with a live preview: choose which
+  the same zone on the other side, "Nudge" shows the swing). Up to 16 zones per character. "Loose clothes" there
+  moves chosen parts of the model as cloth (off by default; for long dresses and wide skirts, not for tight clothes; needs WebGPU). "Edit model" on a 3D character opens an editor with a live preview: choose which
   of the model's expressions show each mouth shape, the blink and each mood (detected automatically for VRM 0.x and
   1.0 names, common viseme names and VRoid morph names; parts without an expression are flagged), set the light (presets, direction,
   strength), outline, shadow, camera framing, zoom and position (also with the mouse: drag the preview, turn
@@ -424,7 +425,7 @@ described in [app/README.md](app/README.md). The sidecar has its own pytest suit
 The full list with versions, copyright holders and licence texts is in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the installer places a copy next to `talkerbox.exe`, and the
 **About & licences** page (the "i" button at the bottom of the sidebar) lists the main components and opens it. In short:
-the app includes three.js and three-vrm (both MIT) for the 3D characters, the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runtime DLLs: `libstdc++-6.dll` and
+the app includes three.js and three-vrm (both MIT) for the 3D characters and reimplements parts of NeDO (Apache-2.0) for their loose clothes, the installer ships the Vosk runtime (`libvosk.dll`, Apache-2.0) with MinGW runtime DLLs: `libstdc++-6.dll` and
 `libgcc_s_seh-1.dll` (GPL-3.0 with the GCC Runtime Library Exception) and `libwinpthread-1.dll` (MIT-style licence),
 and the TTS sidecar, a separate program the app talks to over local HTTP. The sidecar is a PyInstaller one-file
 executable (bootloader GPL-2.0-or-later with the PyInstaller exception) built from kokoro-onnx (MIT), ONNX Runtime

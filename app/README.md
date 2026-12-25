@@ -300,6 +300,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   | `rig::MAX_PACKAGE_3D_BYTES` | model + manifest + image + rig + 64 KB | `.tbavatar` of a 3D character |
   | `look3d` ranges | see Model editor below | `LIGHT_AZIMUTH` … `COLLIDER_PCT`, `MAX_EXPRESSION_CHARS` 128 |
   | `MAX_ZONES` / `ZONE_SIZE` | 16 / 0.5..20 % | swing zones of a character, their size in percent of its height |
+  | `MAX_CLOTH_PARTS` / `CLOTH_PCT` / `CLOTH_GAP` | 8 / 0..100 % / 5 % | parts moved as cloth, the heights they are held to and free from, the least way between the two |
   | `config::MAX_SPRING_PCT` / `MIN_DAMPING_PCT` | 200 % / 10 % | global spring sliders |
   | `MAX_COMMENT_CHARS` | 8,000 | MMD comment (terms of use) in `meta.comment` |
   | `pmx::MAX_VERTICES` / `MAX_MORPHS` / `MAX_MORPH_OFFSETS` | 1,000,000 / 5,000 / 4,000,000 | PMX vertices, morphs, vertex morph offsets (bones: `MAX_JOINTS`, faces: `MAX_TRIANGLES`, materials and textures: `MAX_MATERIALS`/`MAX_TEXTURES`) |
@@ -512,7 +513,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   taken from the videos. Adding clips: see "Gesture clips from pose videos" below.
 - **3D view** (`src/lib/vrmPuppet.ts`, pure helpers in `src/lib/view3d.ts` and `src/lib/pose3d.ts`): PuppetView loads `vrmPuppet.ts` with a
   dynamic `import()`, so three.js 0.187.0 and @pixiv/three-vrm 3.6.1 (pinned) are separate chunks (about 790 kB,
-  200 kB gzip; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
+  200 kB gzip; loose clothes have one more, see Model editor; three.js core is shared with the FBX import chunk, about 90 kB more) fetched only when a 3D character is shown; `VrmPuppet` implements the same `Puppet` interface as the 2D
   renderer and is swapped in by the same code in the avatar window and the docked view. `avatar_model` returns the
   raw model file named by the manifest (`tauri::ipc::Response`, no JSON; only for a character with `engine: 3d`, size checked against
   `MAX_MODEL_BYTES` again before reading; about 70 ms for an 11 MB model). Peak memory while a model loads is about
@@ -637,7 +638,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   because the humanoid is built at load), `hidden` (meshes switched off under Parts / outfit, by the same kind of key;
   absent = the model's own default, its `tb_hidden` marks; written as a full list with the first change; at most
   `MAX_HIDDEN_PARTS` 1000 names of `MAX_PART_CHARS` 128 characters; hidden meshes are on no render layer, so they cost
-  no draw call, shadow or texture upload, and do not count for framing, smoothing and the generated face; the generated mouth and lids are hidden with the skin around the lips), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
+  no draw call, shadow or texture upload, and do not count for framing, smoothing and the generated face; the generated mouth and lids are hidden with the skin around the lips), `cloth` (`parts` by the same kind of key, `hold` and `free`; absent = none; see Loose clothes below), `face` (see Face parts below), `light` (`neutral`, `warm`, `cool`,
   `dim`), `lightAzimuth` (-180..180 degrees, default 27), `lightElevation` (-30..85, default 34), `lightIntensity` and
   `ambient` (0..200 %, default 100), `outline` and `shadow` (default on; the shadow under the feet and the self-shadow), `shadowStrength` (0..100 %, default 100; both shadows),
   `framing` (`auto`, `bust`, `full`; auto = the earlier rule), `zoom` (50..200 %, default 100), `pan` (-50..50 % of
@@ -690,6 +691,46 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   drag; every joint adds to the swing of the one before, so past three joints each is made stiffer, or a long chain would
   never come to rest. Capsules for the head, trunk and thighs, never larger than the clearance at rest, keep hair, tails
   and skirts outside (none for ears and bust). `VrmPuppet.tint` colours the active zone's skin.
+  *Bust zones* are soft bodies instead of spring joints (`src/lib/softZones.ts`; the springs in `src/lib/soft.ts` are
+  ported from Booboink, MIT): each zone gets a bone for the mass, 7 cm behind the zone's end, and one for the tip in it,
+  which the springs shift, turn and scale. One zone is one side: `pairSides` joins it with the zone on the other side of
+  the chest bone nearest to its mirror image, and the two touch and squash each other; a zone without a counterpart swings
+  on its own. The springs feel the acceleration of the place between the masses (sway, lean, bob, breathing) and the
+  window drag including what the planted feet stop of it; arm gestures do not move the chest and have no effect. All
+  lengths go by the figure's height, with zones below 5 % by their size too. The springs run in steps of 1/240 s; a frame
+  of 0.1 s or longer, a jump of over 20 % of the height in one frame, and a held preview give no push. The stiffness (at
+  least 10 %) and damping sliders and `look3d.springs` scale them as well. Bones a model brings for its bust keep swinging as spring
+  joints, except for named bones on a side with a zone, which takes over there (`withoutZoned`). Layers move together:
+  the finer one of skin, shirt and tie takes the zone's weights as they are interpolated on the triangle of the coarsest
+  layer across from it (up to 2.5 cm away, `layerOf`), because the curved weights followed vertex by vertex would cut
+  through its flat triangles; and the limit of four bones per vertex drops the model's bones, never the zone's
+  (`mixWeights`, `keep`). Only meshes switched on at load count as layers. Parts on swinging bones of their own (a tie)
+  can still cut into the clothes.
+  **Skin under clothes** (`src/lib/skinUnder.ts`): clothes that cut into the body in the model file itself show skin at
+  rest. When the shown parts change, skin with cloth between 7 mm inside and 3 mm outside of it (along the mean normal
+  of the skin around, rest pose) is moved to 3 mm under that cloth. Skin goes by the materials' names, else it is the
+  part that follows the most humanoid bones. Skin with no cloth over it, the head and what lies under nails and hair
+  keep their place.
+  **Loose clothes** (`look3d.cloth`; `src/lib/cloth3d.ts`, about 45 kB, a chunk of its own that is loaded, and a WebGPU
+  device that is requested, only for a character with cloth switched on): the chosen parts hang and swing on the body.
+  `clothFit.ts` closes seams, drops linings and outlines, takes what is not wholly held (`hold`, `free`: percent of the
+  part's height from its top) and reduces it to at most 1500 vertices. The skin is the shown part that follows the most
+  humanoid bones; `clothBody.ts` turns it into ellipsoids on them, and on the masses of bust zones. `clothGpu.ts` solves
+  the cloth in compute shaders in steps of 1/300 s (`cloth.ts`: the potential and time step are reimplemented from NeDO,
+  Apache-2.0, without its learned optimiser) and pushes its triangles out of the ellipsoids. Only the positions are read
+  back, once per update. The garment stays the same skinned mesh: what hangs follows the solver's vertices as bones, so
+  materials, outlines and shadows work as before. Skin and clothes under it are drawn 2 mm deeper.
+  The solver can only use motion that has happened, so the whole figure (not the lip-sync) is drawn about 37 ms late, or
+  73 ms at the lower rate; body and cloth are always of the same moment (`clothPace.ts`). `clothQuality.ts` picks 60 or
+  30 updates/s and 30 to 10 iterations from the measured time. A late solver never slows the figure: it goes on and takes
+  the cloth along as it is. The parts are skinned as without cloth when there is no WebGPU, the device is lost, nothing
+  can hang, the cloth comes apart three times, or the solver stays behind for some seconds. That holds until the
+  character is loaded again or its cloth, parts or smooth shading change; the editor and the console say why. With
+  reduced motion nothing is simulated.
+  Starting takes about 0.7 s of main thread once per load. Not covered: cloth against cloth, hands and head, the floor,
+  morph targets of the garment. The prototype with the CPU reference and the stress tests is on the branch `feature/soft-textile`.
+  "Cloth-Simulation" in the Graphics menu (`avatar_cloth`, on by default) turns it off for every character (`VrmPuppet.clothes`);
+  the editor marks parts whose name sounds loose (`looksLoose`).
   **Face parts** (shown when none of the mouth shapes, blink and moods resolves to an expression of the model's own,
   or landmarks are stored): the user places `FACE_ROLES` landmarks on the model in the preview (Place arms a click,
   a raycast on the skinned meshes with the face at rest; the preview's face rests meanwhile, and the whole figure holds still while a marker is dragged or the pointer is over the preview with Place armed; markers are dots on top of the model in the editor only and can be dragged or

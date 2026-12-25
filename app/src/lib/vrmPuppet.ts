@@ -6,7 +6,8 @@
 // moods, blinking, thinking, arm gestures, sway and the bob with the feet planted (legIk.ts), plus breathing and eyes on the camera. The character's
 // look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`; its
 // face landmarks become generated expressions at load (addFaceMorphs, face3d.ts), and swing zones and named bone chains
-// of models without spring data become spring bones (addZones, nameChains, addSprings; swing3d.ts).
+// of models without spring data become spring bones (addZones, nameChains, addSprings; swing3d.ts), bust zones soft
+// bodies (softZones.ts). Loose clothes (look3d `cloth`) are simulated by cloth3d.ts, a chunk of its own.
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import {
@@ -52,6 +53,7 @@ import {
   shownParts,
   thumbLook,
   validName,
+  type ClothLook,
   type Face,
   type Look3d,
   type Part,
@@ -64,6 +66,7 @@ import {
 import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, dockedShadowMap, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
+import { MAX_DT, SoftZones, layerOf, softJoints, softScale, softWeights } from './softZones.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { GesturePlayer } from './gesturePlayer.ts'
 import { armPose } from './armPose.ts'
@@ -71,7 +74,9 @@ import { joinDeformRig } from './deformRig.ts'
 import { addHairColliders } from './hairColliders.ts'
 import { clearArms, measureBody, type Body } from './armClear.ts'
 import clips from './gestureClips.json' with { type: 'json' }
+import { sinkSkin } from './skinUnder.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
+import type { ClothView } from './cloth3d.ts'
 
 /** Elbows slightly bent, radians. */
 const ELBOW = 0.15
@@ -80,6 +85,8 @@ const ENV_INTENSITY = 0.5
 /** A plain glTF model outside this height (metres) is scaled to GLB_HEIGHT: the bust framing works in metres. */
 const GLB_HEIGHTS = [0.5, 3]
 const GLB_HEIGHT = 1.6
+/** Cloth is fitted once its settings have rested this long, ms: a slider in the editor changes them many times. */
+const CLOTH_REST = 300
 /** Roughness of a material whose own values are unknown (view3d.isBareMetal). */
 const PLAIN_ROUGHNESS = 0.7
 
@@ -145,6 +152,8 @@ export interface Vrm3d {
   swing: { found: SwingChain[]; anchors: Anchors; rest: (() => RestSkin) | null }
   /** Spring-bone joints with the model's own (or the kind's, swing3d.SWING) stiffness and drag, which the global sliders scale; empty: a stiff model. */
   springs: { joint: VRMSpringBoneJoint; stiffness: number; dragForce: number }[]
+  /** The user's bust zones. */
+  soft: SoftZones
   /** Sphere and capsule colliders with their own radius, which the collider slider scales. */
   colliders: { shape: { radius: number }; radius: number }[]
   lights: { ambient: THREE.AmbientLight; key: THREE.DirectionalLight; fill: THREE.DirectionalLight; rim: THREE.DirectionalLight }
@@ -515,6 +524,8 @@ export interface SwingChain {
   kind: ChainKind
   name: string
   links: [bone: THREE.Object3D, child: THREE.Object3D][]
+  /** A bust zone, moved by softZones.ts and not by spring joints: model units per metre of soft.ts. */
+  soft?: number
 }
 /** The bone the zones of each kind hang on and the way from the model's space into the bone's, at rest; null without the bone. */
 export type Anchors = Record<SwingKind, { bone: THREE.Object3D; inv: THREE.Matrix4 } | null>
@@ -572,6 +583,12 @@ export function restSkin(root: THREE.Object3D): () => RestSkin {
   }
 }
 
+/** The triangles of the meshes that are switched on (showParts): what is off is no layer. */
+const shownTris = ({ meshes, tris }: RestSkin) => {
+  const off = meshes.filter((m) => !m.mesh.layers.mask)
+  return off.length ? tris.filter((_, i) => !off.some((m) => tris[i - (i % 3)] >= m.start && tris[i - (i % 3)] < m.start + m.count)) : tris
+}
+
 /** The bones the zones of each kind hang on, in the present (rest) pose. */
 export function swingAnchors(vrm: Pick<VRM, 'humanoid' | 'scene'>): Anchors {
   const raw = (n: HumanBone) => vrm.humanoid.getRawBoneNode(n)
@@ -583,24 +600,33 @@ export function swingAnchors(vrm: Pick<VRM, 'humanoid' | 'scene'>): Anchors {
 /**
  * Bones and skin weights for the user's swing zones, in the rest pose: a chain of new bones below the head, hips or
  * chest per zone (swing3d.zoneShape), added to every skeleton of the model. The new bones stand exactly as their parent
- * does, so nothing moves by itself. A zone whose bone is missing or whose points are one place does nothing.
+ * does, so nothing moves by itself. A bust zone gets a mass and a tip bone (softZones.ts) along the figure's axes, so
+ * the figure must face +z in the scene. A zone whose bone is missing or whose points are one place does nothing.
  */
 export function addZones(root: THREE.Object3D, zones: readonly SwingZone[], anchors: Anchors, rest: () => RestSkin): SwingChain[] {
   const out: SwingChain[] = []
   const bones: THREE.Object3D[] = []
   const parents: THREE.Object3D[] = []
   const added = new Map<number, [number, number][]>()
+  /** The bones of the bust zones (numbers as in `added`). */
+  const softBones = new Set<number>()
+  const shown = zones.some((z) => z.kind === 'bust') && anchors.bust ? shownTris(rest()) : []
+  const skin = new THREE.Vector3()
   for (const z of zones) {
     const anchor = anchors[z.kind]
     const shape = anchor && zoneShape(rest().surface, z, rest().height)
     if (!shape) continue
-    const chain = shape.joints.map((p, i) => {
+    const soft = z.kind === 'bust' ? softScale(z, rest().height) : 0
+    const forward = new THREE.Vector3(0, 0, 1).transformDirection(root.matrixWorld.clone().invert())
+    const joints = soft ? softJoints(z, forward, soft) : shape.joints
+    const chain = joints.map((p, i) => {
       const b = new THREE.Bone()
       b.name = `tb_${z.kind}_${out.length}_${i}`
       b.position.set(...p)
       return b
     })
     const first = bones.length
+    if (soft) anchor.bone.getWorldQuaternion(chain[0].quaternion).invert()
     let above = anchor.bone
     for (const b of chain) {
       above.worldToLocal(root.localToWorld(b.position))
@@ -610,12 +636,20 @@ export function addZones(root: THREE.Object3D, zones: readonly SwingZone[], anch
     }
     bones.push(...chain.slice(0, -1))
     parents.push(...chain.slice(1).map(() => anchor.bone))
-    out.push({ kind: z.kind, name: chain[0].name, links: chain.slice(1).map((b, i) => [chain[i], b]) })
-    shape.vertices.forEach((v, i) => {
-      const list = added.get(v) ?? []
-      for (const [j, w] of chainWeights(shape.along[i], chain.length - 1)) list.push([first + j, w * shape.weight[i]])
-      added.set(v, list)
-    })
+    out.push({ kind: z.kind, name: chain[0].name, links: chain.slice(1).map((b, i) => [chain[i], b]), ...(soft && { soft }) })
+    const { points } = rest().surface
+    if (soft) softBones.add(first).add(first + 1)
+    const shares = new Map(
+      shape.vertices.map((v, i) => {
+        const share = soft ? softWeights(skin.fromArray(points, v * 3).distanceTo(new THREE.Vector3(...joints[1])), soft) : chainWeights(shape.along[i], chain.length - 1)
+        return [v, share.map(([j, w]): [number, number] => [first + j, w * shape.weight[i]])]
+      }),
+    )
+    const layer = soft ? layerOf(rest().surface, shown, shape.vertices, joints[0], forward, soft) : null
+    for (const [v, own] of shares) {
+      const across = layer?.get(v)?.flatMap(([c, k]) => (shares.get(c) ?? []).map(([b, w]): [number, number] => [b, k * w]))
+      added.set(v, [...(added.get(v) ?? []), ...(across ?? own)])
+    }
   }
   if (!out.length) return out
   const base = new Map<THREE.Skeleton, number>()
@@ -645,7 +679,7 @@ export function addZones(root: THREE.Object3D, zones: readonly SwingZone[], anch
     for (let i = 0; i < count; i++) {
       let own = [0, 1, 2, 3].map((c): [number, number] => [skinIndex.getComponent(i, c), skinWeight.getComponent(i, c)])
       const more = added.get(start + i)
-      if (more) own = mixWeights(own, more.map(([b, w]) => [from + b, w]))
+      if (more) own = mixWeights(own, more.map(([b, w]) => [from + b, w]), more.some(([b]) => softBones.has(b)))
       own.forEach(([b, w], c) => {
         index.setComponent(i, c, b)
         weight.setComponent(i, c, w)
@@ -701,6 +735,13 @@ export function nameChains(vrm: Pick<VRM, 'humanoid' | 'scene'>, joints: readonl
     const use = out.filter(([b, c]) => at(b).distanceTo(at(c)) > 0.001 * height)
     return use.length ? [{ kind, name: joints[links[0][0]][1], links: use }] : []
   })
+}
+
+/** The model's own chains without the bust bones on a side that has a bust zone, which moves that skin instead: on both, skin and clothes on different bones would come apart. */
+export function withoutZoned(found: readonly SwingChain[], placed: readonly SwingChain[]): SwingChain[] {
+  const x = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3()).x
+  const zones = placed.filter((c) => c.soft).map(({ links: [[mass]] }) => ({ chest: x(mass.parent!), side: x(mass) - x(mass.parent!) }))
+  return found.filter((c) => c.kind !== 'bust' || !zones.some((z) => (x(c.links[0][1]) - z.chest) * z.side > 0))
 }
 
 /**
@@ -802,7 +843,8 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     const anchors = swingAnchors(vrm)
     // By name before the zones, whose bones are not the model's. VRM models have their own spring data.
     const found = glb ? nameChains(vrm, glb.joints) : []
-    const chains = [...(look.autoChains ? found : []), ...addZones(vrm.scene, look.zones, anchors, rest)]
+    const placed = addZones(vrm.scene, look.zones, anchors, rest)
+    const chains = [...(look.autoChains ? withoutZoned(found, placed) : []), ...placed]
     // The model's own meshes that may get smooth shading (look3d `smooth`): plain glTF models only, before the generated ones.
     const smoothable = new Set<THREE.BufferGeometry>()
     if (glb)
@@ -862,7 +904,11 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     if (k !== 1 || offset.x || offset.z) measureParts(parts)
     // The figure's bounds with its default parts, as for the scale.
     showParts(fit)
-    addSprings(vrm, chains, fit.box)
+    addSprings(vrm, chains.filter((c) => !c.soft), fit.box)
+    const soft = new SoftZones(
+      chains.flatMap(({ soft, links: [[mass, tip]] }) => (soft ? [{ mass, tip, scale: soft * vrm.scene.scale.x }] : [])),
+      fit.box.max.y - fit.box.min.y,
+    )
     const sb = vrm.springBoneManager
     if (sb) {
       // Each frame in steps of at most 1/60 s (view3d.springSteps); the rest of vrm.update keeps the whole frame time.
@@ -902,7 +948,7 @@ export async function loadVrm(bytes: () => Promise<ArrayBuffer>, look: Pick<Look
     scene.add(shadow, floor.mesh)
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 50)
     renderer.setClearColor(0x000000, 0)
-    return { renderer, antialias, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, body, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, colliders, lights, shadow, floor, env, outlines: [...outlines] }
+    return { renderer, antialias, scene, camera, vrm, parts, faceExtras: fit.faceExtras, offset, box, headY, reach, smoothable: [...smoothable], xz, armDown, legs, body, missingBones: glb?.missing ?? [], skeleton: glb?.skeleton ?? null, names, swing: { found, anchors, rest }, springs, soft, colliders, lights, shadow, floor, env, outlines: [...outlines] }
   } catch (e) {
     release(renderer, scene)
     throw new View3dError('load', e instanceof Error ? e.message : String(e))
@@ -1180,6 +1226,7 @@ export class VrmPuppet implements Puppet {
   private moved: [number, number] = [0, 0]
   /** The global spring sliders (percent); look3d `springs` replaces them. */
   private globalSprings: Springs = { stiffness: 100, damping: 100 }
+  private clothOn = true
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   private gestures = new GesturePlayer(clips)
@@ -1216,6 +1263,16 @@ export class VrmPuppet implements Puppet {
   private normalBias = 0
   /** Size of the view, CSS px. */
   private size: [number, number] = [1, 1]
+  /** The model's objects and their matrices in the rest pose, which clothes are fitted in (skinned meshes follow their bones). */
+  private rest = new Map<THREE.Object3D, THREE.Matrix4>()
+  /** The simulated clothes; what they were asked for with ('' = none, or not yet) and since when that holds. */
+  private cloth: ClothView | null = null
+  private clothFor = ''
+  private clothSince = 0
+  /** The shown parts the skin was last moved in for (skinUnder.ts). */
+  private sunkFor = ''
+  /** Called with why the chosen clothes are not simulated, '' when they are. */
+  onCloth: (problem: string) => void = (problem) => problem && console.warn(`Cloth is off: ${problem}`)
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
   constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d(), editor = false, gfx = GRAPHICS_OFF) {
@@ -1225,6 +1282,7 @@ export class VrmPuppet implements Puppet {
     this.docked = docked
     // Only the editor places zones: the skin at rest takes some megabytes.
     if (!editor) v.swing.rest = null
+    v.vrm.scene.traverse((o) => void ((o as THREE.SkinnedMesh).isSkinnedMesh || this.rest.set(o, o.matrixWorld.clone())))
     const gl = v.renderer.getContext()
     this.maxSide = Math.min(v.renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number)
     this.graphics(gfx)
@@ -1307,8 +1365,10 @@ export class VrmPuppet implements Puppet {
     const { vrm, box, headY, camera } = this.v
     const head = this.gfx.hairHighlight > 0 && vrm.humanoid.getNormalizedBoneNode('head')
     if (head) this.skinHair?.follow(head, box.max.y - headY, camera)
+    const back = this.cloth?.pose()
     if (this.post) this.post.render()
     else this.v.renderer.render(this.v.scene, this.v.camera)
+    back?.()
   }
 
   private ratio() {
@@ -1342,7 +1402,7 @@ export class VrmPuppet implements Puppet {
     const now = performance.now()
     if (!this.budget.due(now)) return false
     // Paused (hidden, minimised) frames are not called at all; a long gap must not throw the spring bones.
-    const dt = hold || this.lastMs < 0 ? 0 : Math.min(0.1, (now - this.lastMs) / 1000)
+    const dt = hold || this.lastMs < 0 ? 0 : Math.min(MAX_DT, (now - this.lastMs) / 1000)
     this.lastMs = now
     // Moving the window to a screen with another scale changes devicePixelRatio without a resize.
     if (this.v.renderer.getPixelRatio() !== this.ratio()) this.resize()
@@ -1401,7 +1461,42 @@ export class VrmPuppet implements Puppet {
       vrm.scene.position.set(offset.x + this.shift.x, this.shift.y + up, offset.z)
     }
     vrm.update(dt)
+    this.v.soft.update(dt, legs ? this.shift.x - this.moved[0] : 0, legs ? this.shift.y - this.moved[1] : 0)
+    // With reduced motion (`t` 0) nothing would move the clothes: they stay skinned.
+    this.dress(t && this.clothOn ? this.settings.cloth : undefined, now)
+    this.cloth?.frame(dt)
     this.draw()
+  }
+
+  /** Starts, checks and ends the simulated clothes. */
+  private dress(look: ClothLook | undefined, now: number) {
+    if (!look) return this.undress()
+    const problem = this.cloth?.problem
+    if (problem) {
+      this.undress()
+      this.clothFor = 'off'
+      this.onCloth(problem)
+    }
+    if (this.clothFor || now - this.clothSince < CLOTH_REST) return
+    const job = (this.clothFor = `${now}`)
+    const alive = () => this.clothFor === job
+    import('./cloth3d.ts')
+      .then((m) => m.ClothView.create(this.v, this.rest, look, alive))
+      .then(
+        (cloth) => {
+          if (!cloth) return
+          this.cloth = cloth
+          this.onCloth('')
+        },
+        (e) => alive() && this.onCloth(e instanceof Error ? e.message : String(e)),
+      )
+  }
+
+  /** Plain skinning again; the next frame may start over. */
+  private undress() {
+    this.cloth?.destroy()
+    this.cloth = null
+    this.clothFor = ''
   }
 
   /** One arm (`s` -1 left, 1 right); Euler XYZ turns about z first: down (further: towards the body), then forward about x. */
@@ -1431,6 +1526,12 @@ export class VrmPuppet implements Puppet {
    */
   setLook(look: Look3d) {
     const v = this.v
+    // The clothes are fitted to what is shown and shaded now: everything below works on the model's own meshes.
+    const fit = (l: Look3d) => JSON.stringify([l.cloth, l.hidden, l.smooth])
+    if (look.cloth ? fit(look) !== fit(this.settings) : this.settings.cloth) {
+      this.undress()
+      this.clothSince = performance.now()
+    }
     this.settings = look
     const em = v.vrm.expressionManager
     if (em) {
@@ -1489,6 +1590,12 @@ export class VrmPuppet implements Puppet {
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
     this.applySprings()
     this.smooth(look.smooth)
+    // After the smooth shading, which gives a model without normals the ones this goes by.
+    const parts = v.parts.map((p) => +p.meshes.some((m) => m.layers.mask)).join('')
+    if (parts !== this.sunkFor) {
+      this.sunkFor = parts
+      sinkSkin(v, this.rest)
+    }
     const { skinGlow, hairHighlight, animeLook } = this.gfx
     const skinHairKey = skinGlow || hairHighlight ? [skinGlow > 0, hairHighlight > 0, animeLook].join() : ''
     if (skinHairKey !== this.skinHairKey) {
@@ -1554,7 +1661,7 @@ export class VrmPuppet implements Puppet {
   get traits() {
     return {
       outline: this.outlines.length > 0,
-      springs: this.v.springs.length > 0,
+      springs: this.v.springs.length > 0 || this.v.soft.size > 0,
       missingBones: this.v.missingBones,
       skeleton: this.v.skeleton,
       head: !!this.v.vrm.humanoid.getRawBoneNode('head'),
@@ -1717,13 +1824,20 @@ export class VrmPuppet implements Puppet {
     this.applySprings()
   }
 
+  /** The global "Cloth-Simulation" switch of the Graphics menu. */
+  clothes(on: boolean) {
+    this.clothOn = on
+  }
+
   /** Applied live, always from the model's values. */
   private applySprings() {
     const { stiffness, damping } = this.settings.springs ?? this.globalSprings
     for (const s of this.v.springs) Object.assign(s.joint.settings, scaleSpring(s.stiffness, s.dragForce, stiffness, damping))
+    this.v.soft.springs(stiffness, damping)
   }
 
   destroy() {
+    this.undress()
     this.ro.disconnect()
     this.themed.disconnect()
     this.post?.dispose()

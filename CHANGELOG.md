@@ -5,6 +5,19 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- "Cloth-Simulation" in the Graphics menu switches the simulation of loose clothes off for all characters; in Edit model, parts whose name sounds loose are marked as suggested.
+- 3D characters, Edit model: "Loose clothes" moves chosen parts of a model as cloth that hangs, swings and stays outside the body, in the avatar window and docked. Two sliders set how far down a part is held to the body and from where it hangs freely. It is off by default and meant for long dresses and wide skirts; tight clothes look better without. It needs a graphics card with WebGPU and draws the figure a few hundredths of a second later. Without WebGPU, or when the graphics card is too slow, the clothes follow the bones as before. The choice is part of a `.tbavatar` export.
+
+### Changed
+
+- Bust zones of 3D characters (Edit model, Swinging parts) move as soft bodies: they shift, lean and squash, with a softer tip, and two zones on opposite sides touch instead of passing through each other. Before, they only turned. Skin and the clothes over it move together. Existing zones and the stiffness and damping sliders apply as before. A model's own bust bones swing as before without a zone; in models other than VRM, a zone replaces them on its side.
+
+### Fixed
+
+- 3D characters: skin no longer shows through clothes that cut up to 7 mm into the body in the model file. Such skin is moved in to 3 mm under the clothes; skin without clothes over it does not change. Existing characters need no new import.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

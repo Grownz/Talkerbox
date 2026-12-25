@@ -372,16 +372,30 @@ export function chainWeights(along: number, n: number): [joint: number, weight: 
 
 /**
  * A vertex's four strongest influences after the zones `added` (bone and weight) took their share from its `own`: zones
- * that overlap share, and what they leave stays with the model's bones. The sum is 1.
+ * that overlap share, and what they leave stays with the model's bones. The sum is 1. `keep`: the zones have their share
+ * in full and only the model's bones give way, so that skin and the clothes over it, which hang on other bones, get the
+ * same (bust zones).
  */
-export function mixWeights(own: readonly [number, number][], added: readonly [number, number][]): [number, number][] {
+export function mixWeights(own: readonly [number, number][], added: readonly [number, number][], keep = false): [number, number][] {
   const total = added.reduce((a, [, w]) => a + w, 0)
   const have = own.reduce((a, [, w]) => a + w, 0)
   const sum = new Map<number, number>()
   const add = (b: number, w: number) => w > 0 && sum.set(b, (sum.get(b) ?? 0) + w)
   for (const [b, w] of own) add(b, (w / (have || 1)) * Math.max(0, 1 - total))
   for (const [b, w] of added) add(b, w / Math.max(1, total))
-  const top = [...sum].sort((a, b) => b[1] - a[1]).slice(0, 4)
+  const strongest = (list: [number, number][], n: number) => list.sort((a, b) => b[1] - a[1]).slice(0, n)
+  if (keep && total > 0 && sum.size > 4) {
+    const zone = new Set(added.map(([b]) => b))
+    const rest = [...sum].filter(([b]) => !zone.has(b))
+    const full = (list: [number, number][], to: number) => {
+      const have = list.reduce((a, [, w]) => a + w, 0)
+      return list.map(([b, w]): [number, number] => [b, (w / have) * to])
+    }
+    const left = Math.max(0, 1 - total)
+    const kept = strongest([...sum].filter(([b]) => zone.has(b)), rest.length ? 3 : 4)
+    return [...full(kept, 1 - left), ...full(strongest(rest, 4 - kept.length), left)]
+  }
+  const top = strongest([...sum], 4)
   const all = top.reduce((a, [, w]) => a + w, 0)
   return top.map(([b, w]) => [b, w / all])
 }

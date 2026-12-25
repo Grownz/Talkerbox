@@ -1989,6 +1989,7 @@ mod tests {
         look.springs = Some(crate::model3d::Springs { stiffness: 40.0, damping: 150.0 });
         look.zones = vec![crate::model3d::SwingZone { kind: "tail".into(), root: [0.0, 0.9, -0.1], tip: [0.0, 0.3, -0.3], size: 4.5 }];
         look.auto_chains = false;
+        look.cloth = Some(crate::model3d::ClothLook { parts: vec!["Dress".into()], hold: 30.0, free: 45.0 });
         let saved = save(&avatars, Rig { look3d: Some(look.clone()), ..rig.clone() }).unwrap();
         let want = Look3d { zoom: crate::model3d::ZOOM_PCT[1], ..look.clone() };
         assert_eq!(saved.look3d.as_ref(), Some(&want));

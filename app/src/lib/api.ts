@@ -48,6 +48,7 @@ export interface Settings {
   avatarGraphics: GraphicsSettings
   /** A small FPS figure over the avatar, docked and in its window (Graphics menu). */
   avatarShowFps: boolean
+  avatarCloth: boolean
   /** What reads the mood of a spoken sentence; the word list also stands in whenever the others cannot answer. */
   avatarEmotion: Detector
   /** Character shown in the avatar window; null = built-in demo figure. */

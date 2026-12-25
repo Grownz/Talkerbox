@@ -15,6 +15,8 @@
   import Icon from './Icon.svelte'
   import {
     BONE_TARGETS,
+    CLOTH_GAP,
+    CLOTH_PCT, looksLoose,
     FACE_PREFIX,
     FACE_REQUIRED,
     FACE_ROLES,
@@ -22,6 +24,7 @@
     FRAMINGS,
     LIGHT_PRESETS,
     LIMITS,
+    MAX_CLOTH_PARTS,
     MAX_ZONES,
     SWING_KINDS,
     TARGETS,
@@ -141,6 +144,19 @@
     partsOpen = false
     partFilter = ''
   }
+
+  // Loose clothes: the parts that are simulated, and why they are not.
+  let clothNote = $state<string | null>(null)
+  function setCloth(key: string, on: boolean) {
+    const parts = (draft.cloth?.parts ?? []).filter((k) => k !== key)
+    if (on) parts.push(key)
+    if (parts.length) draft.cloth = { hold: 30, free: 50, ...draft.cloth, parts }
+    else delete draft.cloth
+  }
+  $effect(() => {
+    void JSON.stringify([draft.cloth, draft.hidden])
+    clothNote = null
+  })
 
   // The global background image, if it is shown now: its place behind this character. `moving`: the pointer moves it, not the view.
   const image = $derived(shownBackground(settings.avatarBg, settings.avatarBgImage))
@@ -351,6 +367,7 @@
   let turn = $state(0)
   $effect(() => puppet?.turn(turn))
   $effect(() => puppet?.springs(settings.avatar3dStiffness, settings.avatar3dDamping))
+  $effect(() => puppet?.clothes(settings.avatarCloth))
   $effect(() => {
     puppet?.graphics(graphicsOf(settings.avatarGraphics), imageColour)
     // The anime look gives outlines to models that have none.
@@ -380,6 +397,8 @@
     puppet?.destroy()
     smooth = draft.smooth
     const p = new VrmPuppet(host, v, false, `Preview of ${base.name}`, $state.snapshot(draft) as Look3d, true, graphicsOf(settings.avatarGraphics))
+    clothNote = null
+    p.onCloth = (problem) => (clothNote = problem)
     names = p.expressions.names
     lookAt = p.expressions.lookAt
     traits = p.traits
@@ -964,6 +983,59 @@
             <p class="help">Nothing swings on this model. Add zones under Swinging parts{traits.chains.length ? " or turn on the model's own bones" : ''}.</p>
           {/if}
         </section>
+
+        {#if traits.parts.length > 1}
+          <section aria-labelledby="m3-cloth">
+            <h3 id="m3-cloth">Loose clothes</h3>
+            <p class="help">
+              Moves the chosen parts as cloth that hangs and swings on the body. Only for loose clothes such as long dresses and wide skirts:
+              tight ones look better without. Parts whose name sounds loose are marked. Needs a graphics card with WebGPU.
+            </p>
+            <div class="parts-list cloth" role="group" aria-label="Parts that move as cloth">
+              {#each traits.parts.filter((p, i) => shown[i] || draft.cloth?.parts.includes(p.key)) as p (p.key)}
+                {@const on = !!draft.cloth?.parts.includes(p.key)}
+                <label title={p.label}
+                  ><input
+                    type="checkbox"
+                    checked={on}
+                    disabled={!loaded || (!on && (draft.cloth?.parts.length ?? 0) >= MAX_CLOTH_PARTS)}
+                    onchange={(e) => setCloth(p.key, e.currentTarget.checked)}
+                  /><span>{p.label}{looksLoose(p.label) ? ' (suggested)' : ''}</span></label
+                >
+              {/each}
+            </div>
+            {#if draft.cloth}
+              {#if !settings.avatarCloth}<p class="help" role="note">Cloth-Simulation is switched off in the Graphics menu.</p>{/if}
+              <label class="field" title="Down to here the part is held to the body, percent of its height from its top. For a skirt about 25, for a long dress the height of the hips, about 30">
+                <span class="label">Held down to</span>
+                <span class="range"
+                  ><input
+                    type="range"
+                    min={CLOTH_PCT[0]}
+                    max={CLOTH_PCT[1] - CLOTH_GAP}
+                    step="1"
+                    bind:value={draft.cloth.hold}
+                    oninput={() => draft.cloth && (draft.cloth.free = Math.max(draft.cloth.free, draft.cloth.hold + CLOTH_GAP))}
+                  /><output>{Math.round(draft.cloth.hold)}%</output></span
+                >
+              </label>
+              <label class="field" title="From here on the part hangs freely, percent of its height from its top. For a skirt about 60, for a long dress about 45">
+                <span class="label">Free from</span>
+                <span class="range"
+                  ><input
+                    type="range"
+                    min={CLOTH_PCT[0] + CLOTH_GAP}
+                    max={CLOTH_PCT[1]}
+                    step="1"
+                    bind:value={draft.cloth.free}
+                    oninput={() => draft.cloth && (draft.cloth.hold = Math.min(draft.cloth.hold, draft.cloth.free - CLOTH_GAP))}
+                  /><output>{Math.round(draft.cloth.free)}%</output></span
+                >
+              </label>
+              {#if clothNote}<p class="warn" role="status"><Icon name="alert" />These parts only follow the bones now: {clothNote}</p>{/if}
+            {/if}
+          </section>
+        {/if}
       </div>
     </div>
 
@@ -1076,6 +1148,9 @@
     overflow: auto;
     display: grid;
     gap: 2px;
+  }
+  .parts-list.cloth {
+    max-height: 160px;
   }
   .parts-list label {
     display: flex;

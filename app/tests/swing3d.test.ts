@@ -138,6 +138,11 @@ test('skin weights sum to 1, with at most four bones, and hardly change between 
     }
   assert.deepEqual(mixWeights([[3, 1]], [[9, 0.25]]), [[3, 0.75], [9, 0.25]])
   assert.deepEqual(mixWeights([[3, 1]], [[9, 1], [8, 1]]), [[9, 0.5], [8, 0.5]], 'overlapping zones share')
+  assert.deepEqual(
+    mixWeights([[0, 0.4], [1, 0.3], [2, 0.2], [3, 0.1]], [[9, 0.3], [8, 0.02]], true).map(([b, w]) => [b, +w.toFixed(3)]),
+    [[9, 0.3], [8, 0.02], [0, 0.389], [1, 0.291]],
+    'kept zones have all of their share',
+  )
   const many = mixWeights([[0, 0.25], [1, 0.25], [2, 0.25], [3, 0.25]], [[9, 0.5]])
   assert.equal(many.length, 4)
   near(many.reduce((s, [, v]) => s + v, 0), 1)

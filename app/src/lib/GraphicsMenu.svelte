@@ -15,7 +15,7 @@
   } from './graphics3d'
   import Icon from './Icon.svelte'
 
-  let { value = $bindable(), fps = $bindable(), note }: { value: GraphicsSettings; fps: boolean; note: string } = $props()
+  let { value = $bindable(), fps = $bindable(), cloth = $bindable(), note }: { value: GraphicsSettings; fps: boolean; cloth: boolean; note: string } = $props()
 
   const shown = $derived(graphicsOf(value))
   const PRESET_LABELS: Record<Preset, string> = { off: 'Off', low: 'Low', medium: 'Medium', high: 'High', custom: 'Custom' }
@@ -84,6 +84,7 @@
       {@render check('groundShadow', 'Ground shadow', "The figure's own shadow on the floor, from the main light, instead of the round one; its strength is set per character in Edit model. With the main light lower than 10 degrees the round one stays")}
       {@render check('hardeningShadows', 'Contact-hardening shadows', "The main light's shadow is sharp where it touches what throws it and softer further away, on the figure and with Ground shadow on the floor")}
       <label class="check" title="Frames drawn per second, in a corner of the avatar window and the docked view. Also for 2D characters; no preset changes it"><input type="checkbox" bind:checked={fps} />Show FPS</label>
+      <label class="check" title="Simulates the parts chosen under Loose clothes in Edit model; off, they only follow the bones. No preset changes it"><input type="checkbox" bind:checked={cloth} />Cloth-Simulation</label>
       {@render check('animeLook', 'Anime look', 'Draws glTF, FBX, Blender and MMD models like VRM ones: toon shading with outlines. The model file stays as it is; VRM models do not change. Outlines are switched per character in Edit model')}
     </div>
   </div>

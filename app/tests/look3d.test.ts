@@ -8,6 +8,7 @@ import {
   LIMITS,
   MAX_FACE_COORD,
   MAX_EXPRESSION_CHARS,
+  MAX_CLOTH_PARTS,
   MAX_HIDDEN_PARTS,
   MAX_PART_CHARS,
   MAX_ZONES,
@@ -271,6 +272,17 @@ test('switched-off parts: stored list, model default and limits', () => {
   assert.deepEqual(shownParts(parts, ['Body', 'gone']), [false, true])
 })
 
+test('cloth: off by default, parts as for hidden ones, heights in range and apart, live without a reload', () => {
+  const cloth = (c: unknown) => normLook3d({ cloth: c } as never).cloth
+  assert.ok(!('cloth' in normLook3d({})) && !('cloth' in defaultLook3d()))
+  assert.deepEqual(cloth({ parts: ['Dress', '', 'Dress', 'a\nb', 7], hold: 30, free: 45 }), { parts: ['Dress'], hold: 30, free: 45 })
+  assert.deepEqual(cloth({ parts: ['Dress'], hold: 60, free: 10 }), { parts: ['Dress'], hold: 60, free: 65 })
+  assert.deepEqual(cloth({ parts: ['Dress'], hold: 400, free: 400 }), { parts: ['Dress'], hold: 95, free: 100 })
+  assert.equal(cloth({ parts: Array.from({ length: 20 }, (_, i) => `p${i}`), hold: 30, free: 45 })!.parts.length, MAX_CLOTH_PARTS)
+  for (const bad of [null, 'Dress', {}, { parts: [], hold: 30, free: 45 }, { parts: ['Dress'], hold: '30', free: 45 }, { parts: ['Dress'], hold: 30, free: NaN }]) assert.equal(cloth(bad), undefined)
+  assert.equal(buildKey(normLook3d({ cloth: { parts: ['Dress'], hold: 30, free: 45 } })), buildKey(defaultLook3d()))
+})
+
 test('meshes become parts by node, and hidden ones leave the drawing layer and the framing', () => {
   const mesh = (y: number) => {
     const m = new THREE.Mesh(new THREE.BufferGeometry())
@@ -341,4 +353,9 @@ test('a vertex that is not finite is left out of the bounds', () => {
   measureParts([part])
   assert.deepEqual([part.box.min.toArray(), part.box.max.toArray()], [[0, 0, 0], [1, 2, 0]])
   assert.ok(Number.isFinite(part.reach.up + part.reach.down))
+})
+
+test('parts whose name sounds loose are suggested as cloth', async () => {
+  const { looksLoose } = await import('../src/lib/look3d.ts')
+  assert.deepEqual(['Long_Dress', 'スカート', 'Shirt', 'Body'].map(looksLoose), [true, true, false, false])
 })

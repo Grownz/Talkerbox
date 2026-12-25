@@ -160,6 +160,7 @@
     damping: settings?.avatar3dDamping ?? 100,
     graphics: $state.snapshot(settings?.avatarGraphics) ?? defaultGraphics(),
     showFps: settings?.avatarShowFps ?? false,
+    cloth: settings?.avatarCloth ?? true,
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
   })
