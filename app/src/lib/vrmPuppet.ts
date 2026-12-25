@@ -69,6 +69,7 @@ import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfa
 import { MAX_DT, SoftZones, layerOf, softJoints, softScale, softWeights } from './softZones.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
 import { GesturePlayer } from './gesturePlayer.ts'
+import { EmotionGestures } from './gestureRecipes.ts'
 import { armPose } from './armPose.ts'
 import { joinDeformRig } from './deformRig.ts'
 import { addHairColliders } from './hairColliders.ts'
@@ -1230,6 +1231,7 @@ export class VrmPuppet implements Puppet {
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   private gestures = new GesturePlayer(clips)
+  private emotions = new EmotionGestures()
   /** What the eyes follow: the camera, raised while thinking. */
   private look = new THREE.Object3D()
   private settings = defaultLook3d()
@@ -1427,15 +1429,18 @@ export class VrmPuppet implements Puppet {
     this.look.position.y += this.look.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
     add(this.map.lookUp, p.lookUp / THINK_LOOK_UP)
     if (em) for (const n of this.driven) em.setValue(n, Math.min(1, w.get(n) ?? 0))
-    const head = bone('head')
-    if (head) head.rotation.set(xz * p.headPitch, p.headYaw, xz * p.headRoll)
     this.arm(-1, bone('leftUpperArm'), bone('leftLowerArm'), p.armInL, p.armFwdL, p.elbowL)
     this.arm(1, bone('rightUpperArm'), bone('rightLowerArm'), p.armInR, p.armFwdR, p.elbowR)
     // Recorded arm gestures replace the procedural ones; with reduced motion (`t` 0) the arms keep still.
     let g = t && !this.editor ? this.gestures.step(dt, pose.thinking) : null
+    const felt = g && this.emotions.step(dt, pose, g)
+    if (felt) g = felt.arms
     if (g && this.v.body) g = clearArms(this.v.body, g)
-    this.gesture(g, 0, -1, bone('rightUpperArm'), bone('rightLowerArm'), bone('rightHand'))
-    this.gesture(g, 6, 1, bone('leftUpperArm'), bone('leftLowerArm'), bone('leftHand'))
+    this.gesture(g, 0, -1, bone('rightUpperArm'), bone('rightLowerArm'), bone('rightHand'), felt?.palm[0])
+    this.gesture(g, 6, 1, bone('leftUpperArm'), bone('leftLowerArm'), bone('leftHand'), felt?.palm[1])
+    const [yaw, pitch, roll] = felt ? felt.head.map(THREE.MathUtils.degToRad) : [0, 0, 0]
+    const head = bone('head')
+    if (head) head.rotation.set(xz * (p.headPitch + pitch), p.headYaw + yaw, xz * (p.headRoll + roll))
     // Breathing at 0.25 Hz; `t` is 0 with reduced motion, which holds the figure still.
     const breath = t ? Math.sin((t / 1000) * Math.PI * 0.5) : 0
     const { legs } = this.v
@@ -1446,7 +1451,7 @@ export class VrmPuppet implements Puppet {
       spine.rotation.z = xz * (THREE.MathUtils.degToRad(pose.sway * 1.25) - (legs ? p.hipRoll : 0))
     }
     const chest = bone('upperChest') ?? bone('chest')
-    if (chest) chest.rotation.x = xz * 0.015 * breath
+    if (chest) chest.rotation.x = xz * (0.015 * breath + THREE.MathUtils.degToRad(felt?.chest ?? 0))
     const [dx, dy] = this.shift.step(dt)
     // `lift` is a share of the figure's height, positive down (rigRender.ts).
     const up = -pose.lift * (box.max.y - box.min.y)
@@ -1507,10 +1512,10 @@ export class VrmPuppet implements Puppet {
   }
 
   /** One arm along the directions at `g[at]` (armPose.ts); without a frame only the hand is put back to rest. */
-  private gesture(g: number[] | null, at: number, s: -1 | 1, upper: THREE.Object3D | null, lower: THREE.Object3D | null, hand: THREE.Object3D | null) {
+  private gesture(g: number[] | null, at: number, s: -1 | 1, upper: THREE.Object3D | null, lower: THREE.Object3D | null, hand: THREE.Object3D | null, show = 0) {
     hand?.quaternion.identity()
     if (!g || !upper || !lower || !hand) return
-    const q = armPose(g, at, s, lower.position, hand.position, this.v.xz)
+    const q = armPose(g, at, s, lower.position, hand.position, this.v.xz, show)
     upper.quaternion.copy(q.upper)
     lower.quaternion.copy(q.lower)
     hand.quaternion.copy(q.hand)

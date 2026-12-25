@@ -21,9 +21,9 @@ function frame(d0: Vector3, s0: Vector3, d: Vector3, s: Vector3): Quaternion {
  * Local rotations of upper arm, forearm and hand that point the arm along `g[at..at+5]` (upper arm, forearm: x to the
  * picture's right, y up, z to the viewer). `side` -1 is the figure's right arm, 1 its left. `upperRest` and
  * `foreRest` are the child bone's positions (normalized bones rest unturned, so that is each bone's direction at rest);
- * `xz` -1 for a rig that faces -z (VRM 0).
+ * `xz` -1 for a rig that faces -z (VRM 0). `show` 0..1 turns the palm from the body towards the viewer (a wave).
  */
-export function armPose(g: ArrayLike<number>, at: number, side: -1 | 1, upperRest: Vector3, foreRest: Vector3, xz: number) {
+export function armPose(g: ArrayLike<number>, at: number, side: -1 | 1, upperRest: Vector3, foreRest: Vector3, xz: number, show = 0) {
   const vec = (i: number) => new Vector3(g[i], g[i + 1], g[i + 2]).normalize()
   const rig = (v: Vector3) => new Vector3(xz * v.x, v.y, xz * v.z)
   const u = vec(at)
@@ -44,9 +44,23 @@ export function armPose(g: ArrayLike<number>, at: number, side: -1 | 1, upperRes
   // The forearm takes half the twist and the hand the rest, as real forearm bones do; the skin does not wring at the elbow.
   const swing = new Quaternion().setFromUnitVectors(f0.clone().applyQuaternion(upper), rig(f)).multiply(upper)
   const fore = swing.slerp(wrist, 0.5)
-  return {
-    upper,
-    lower: upper.clone().invert().multiply(fore),
-    hand: fore.clone().invert().multiply(wrist),
+  const lower = upper.clone().invert().multiply(fore)
+  const turned = fore.clone().invert().multiply(wrist)
+  if (show > 0) {
+    // Forearm and hand twist about the bone by half the angle each, on top of the pose above.
+    const axis = f0.clone().applyQuaternion(wrist)
+    const flat = (v: Vector3) => v.addScaledVector(axis, -v.dot(axis))
+    const now = flat(down.clone().applyQuaternion(wrist)).normalize()
+    const want = flat(rig(forward))
+    // Only for a raised forearm (a hanging one keeps its palm), and not where it points at the viewer: the palm would spin.
+    const fade = (v: number) => Math.min(1, Math.max(0, v))
+    const share = (Math.min(1, show) * fade(f.y * 2) * fade((want.length() - 0.3) * 2)) / 2
+    let angle = Math.atan2(now.clone().cross(want).dot(axis), now.dot(want))
+    // From the body to the viewer the palm turns one way per side; a palm facing back must not pick the other one.
+    if (angle * side < -Math.PI / 2) angle += side * 2 * Math.PI
+    const twist = new Quaternion().setFromAxisAngle(f0, angle * share)
+    lower.multiply(twist)
+    turned.premultiply(twist)
   }
+  return { upper, lower, hand: turned }
 }

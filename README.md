@@ -75,7 +75,8 @@ spoken replies:
   sharing). The file is checked before it is stored; see the limits below. The avatar window and the docked view show the model in 3D (toon shading with outlines, shadows on the floor and on the figure itself, hair and
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
-  and looks up while thinking, gestures with its arms, and shifts its weight with soft knees while its feet stay in place (models without
+  and looks up while thinking, gestures with its arms (and with arms, head and
+  chest when a mood sets in), and shifts its weight with soft knees while its feet stay in place (models without
   complete leg bones move as a whole). A model without expressions gets mouth,
   blink and moods under "Face parts" in Edit model: mark the eyes and the upper and lower lip on the preview. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later;
