@@ -23,6 +23,41 @@ await softTextile.stress()                                                      
 softTextile.use({ optimiser: 'fallback', dt: 1 / 300, iterations: 30, rate: 60 }) // a fixed level, live; null for automatic
 ```
 
+## Cloth on a real model
+
+`http://localhost:5190/garment.html` (also linked in the panel). The model stays in the page, nothing is stored.
+
+1. Choose or drop a .glb or .vrm file (3D characters saved by the app are such files, under
+   `%LOCALAPPDATA%\com.talkerbox.app\avatars`).
+2. Pick the garment. The skin is the shown part on the most humanoid bones. Hide other outfits and hair that is
+   in the way under "Shown parts".
+3. "Held to" and "Free from": how far down from its top the garment is fixed to the body, and from where it hangs freely.
+   For a skirt start with 25 and 60; for a long dress choose hip height, about 30 and 45.
+4. Set a motion and switch "Cloth" off and on: the same motion with plain skinning and with cloth.
+5. "Stress test, 3x motion" counts skin showing through: plain skinning, cloth, cloth with "No clipping". It takes 1 to 3
+   minutes. More levels in the console: `await clothTest.stress(3, 10, { optimiser: 'fallback', dt: 1 / 300, iterations: 10, rate: 30 })`.
+
+The page wears the garment with the app's own code (`src/lib/cloth3d.ts`); only the motion is scripted. How it works:
+`app/README.md`, "Loose clothes". A real body does not match its ellipsoids exactly, so each cloth vertex may be as deep
+inside one as it is at rest. Folds keep the angle they were modelled with, and driven cloth has air drag. The numbers below
+are from before the move to the app; checked again since: the dress for 2.5 s, 0 of 300.
+
+Ten seconds of the stress test on one model with three garments, fallback x 30 at 60/s; "through" is drawn states with
+skin through the cloth, and the mean number of skin vertices there:
+
+| Garment | Vertices, colliders | Plain skinning | Cloth | Cloth, no clipping |
+| --- | --- | --- | --- | --- |
+| Long loose dress | 1028, 40 | 87 of 100, 64 | 0 of 1200 | **0 of 1200** |
+| Tight short skirt A | 281, 14 | 24 of 100, 0.2 | 27 of 1200, 0.02 | **0 of 1200** |
+| Tight short skirt B | 1118, 16 | 0 of 100 | 597 of 1200, 1.0 | **0 of 1200** |
+
+At 30/s x 10 the last column is 0 of 600 for all three. At 7 iterations skirt B breaks, so this page does not go below 10.
+The counter sees cloth up to 5 cm behind the skin and covers only the hanging part of the garment.
+
+GPU time per update (5 steps, solves back to back, high-end desktop GPU): dress 7.4 ms, skirts 5.1 and 5.7 ms, about 3 ms
+more until the result is on the CPU. Main thread: 3.1 ms per drawn frame for the dress (0.5 and 1.3 for the skirts), 0.3 ms per
+time step for bones, targets and colliders. Live, with the GPU at low clock speeds, the dress mostly ran at 30/s x 10.
+
 ## NeDO's weights
 
 The checkpoint is not part of this folder. Take `checkpoints/2026-12-05.pt` from github.com/zhojyu/nedo and convert it
@@ -39,14 +74,18 @@ This writes `weights/nedo.bin` (ignored by git). Without it the page runs the fa
 | File | Content | Source |
 | --- | --- | --- |
 | `../../src/lib/soft.ts` (used by the app too) | springs, tip, contact between the masses, pose | Booboink, `site/js/physics.js`; without its boink and jiggle events |
-| `cloth.ts` | energy, gradient, time step on the CPU (reference) | NeDO, `nedo/energy`, `nedo/solver` |
-| `network.ts` | the learned optimiser on the CPU (reference) | NeDO, `nedo/nn/network.py` |
-| `gpu.ts` | both of the above in WGSL; this is what runs | same |
+| `../../src/lib/cloth.ts` (used by the app too) | rest state, contacts, packed time step | NeDO, `nedo/energy`, `nedo/solver` |
+| `../../src/lib/clothGpu.ts` (used by the app too) | the time step in WGSL with the fallback; this is what runs | same |
+| `cloth.ts` | energy, gradient, time step on the CPU (reference) | same |
+| `network.ts`, `nedo.ts` | the learned optimiser on the CPU (reference) and in WGSL | NeDO, `nedo/nn/network.py` |
 | `figure.ts` | bust, ellipsoids, garment | own |
 | `motion.ts` | sway, and the order springs, body, cloth | own |
-| `quality.ts` | quality levels, and the controller that picks one | own |
+| `../../src/lib/clothPace.ts`, `clothQuality.ts` (used by the app too) | working ahead of the display; quality levels and their controller | own |
 | `clipping.ts` | counts skin showing through, on the drawn meshes | own |
 | `measure.ts`, `main.ts` | checks, page | own |
+| `../../src/lib/clothFit.ts`, `clothBody.ts`, `cloth3d.ts` (used by the app too) | a model's garment for the solver, its skin and ellipsoids, how it is drawn | own |
+| `wearer.ts` | scripted motion of a real figure | own |
+| `garment.html`, `garment.ts` | page and stress test for a real model | own |
 
 The fallback optimiser (preconditioned descent with momentum on the same energy) is ours and has nothing to do with NeDO.
 
@@ -55,7 +94,7 @@ The fallback optimiser (preconditioned descent with momentum on the same energy)
 - The solver works up to two updates ahead of the display and hands over every 1/300 s time step. A drawn frame blends the
   two steps around its own time, so solver rate and screen rate are independent. Cost: about 35 ms of delay at 60
   updates/s, 70 ms at 30. Blending whole updates (16 to 33 ms apart) instead cuts through the curved motion and clips.
-- `quality.ts` measures each update and picks the level: 60/s with 30, 20, 14 or 10 iterations, then 30/s with 10 or 7
+- `clothQuality.ts` measures each update and picks the level: 60/s with 30, 20, 14 or 10 iterations, then 30/s with 10 or 7
   (NeDO: 60/s with 10 or 6, 30/s with 6 or 5). The time step never changes. Down at once, up after 2 s of spare time;
   a level that failed is barred for 5 to 80 s.
 
@@ -77,7 +116,7 @@ hardware has not been tried.
 "No clipping" in the panel works after the optimiser, whichever it is, and rests on two things:
 
 1. At the end of every time step whole cloth triangles, not only their vertices, are pushed out of the body's ellipsoids
-   (`pushOut` in `cloth.ts`, `plan` and `push` in `gpu.ts`). A push gives a vertex at most the speed of the skin.
+   (`pushOut` in `cloth.ts`, `plan` and `push` in `clothGpu.ts`). A push gives a vertex at most the speed of the skin.
 2. The ellipsoids are 4 mm larger than the drawn body, and `deform` pulls skin that stands out further back in.
 
 The counter knows nothing of the ellipsoids: it looks for cloth right under the skin, inside the drawn body.
@@ -126,7 +165,11 @@ frame. Measured without the clipping guard, which adds up to 1 ms. No setting br
 - A GPU too slow for the lowest level gets slow motion. Fewer than 7 iterations is no way out: with 4 the cloth breaks.
 - The first start after a shader change compiles for some seconds.
 
+- Real garments: tight tops fail (a shirt with sleeves: single edges stretched to six times their length, skin through in 10 of 480 states, and it broke in between).
+  Hands and head are no colliders. Layers of one garment can cross. Where a lining bends sharply, single quads of it can show.
+
 ## Licences
 
-Booboink: MIT, Copyright (c) 2026 SlimeCodex. NeDO and its weights: Apache License 2.0. `soft.ts` is a TypeScript port of the first;
-`cloth.ts`, `network.ts` and `gpu.ts` reimplement parts of the second. Shipping them needs both licence texts in the app.
+Booboink: MIT, Copyright (c) 2026 SlimeCodex. NeDO and its weights: Apache License 2.0. `soft.ts` is a TypeScript port of
+the first; `src/lib/cloth.ts` and `clothGpu.ts`, which ship with the app, and `cloth.ts`, `network.ts` and `nedo.ts` here
+reimplement parts of the second. What ships is listed in `THIRD_PARTY_NOTICES.md`.

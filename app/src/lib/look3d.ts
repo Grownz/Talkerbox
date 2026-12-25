@@ -45,6 +45,16 @@ export interface SwingZone {
 /** Most zones of a character and the range of their size (`MAX_ZONES`, `ZONE_SIZE` in model3d.rs). */
 export const MAX_ZONES = 16
 export const ZONE_SIZE = [0.5, 20] as const
+/** Parts that move as cloth (cloth3d.ts), with how far down from its top each is held to the body and from where it hangs freely, percent of its height. */
+export interface ClothLook {
+  parts: string[]
+  hold: number
+  free: number
+}
+/** Most cloth parts, the range of the two heights and the least way between them (`MAX_CLOTH_PARTS`, `CLOTH_PCT`, `CLOTH_GAP` in model3d.rs). */
+export const MAX_CLOTH_PARTS = 8
+export const CLOTH_PCT = [0, 100] as const
+export const CLOTH_GAP = 5
 export type LightPreset = 'neutral' | 'warm' | 'cool' | 'dim'
 export type Framing = 'auto' | 'bust' | 'full'
 
@@ -88,6 +98,8 @@ export interface Look3d {
    * empty or not unique (vrmPuppet.ts). Absent: the model's own default (parts that were hidden in Blender).
    */
   hidden?: string[]
+  /** Loose clothes moved by the cloth simulation; absent: none, all clothes only follow the bones. */
+  cloth?: ClothLook
   /** This character's own spring stiffness and damping (percent of the model's); absent: the global sliders (Settings.avatar3dStiffness). */
   springs?: Springs
   /** Swing zones placed by the user. */
@@ -172,8 +184,19 @@ export function normLook3d(raw?: Partial<Look3d> | null): Look3d {
     const pct = (v: unknown, lo: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(MAX_SPRING_PCT, Math.max(lo, v)) : 100)
     out.springs = { stiffness: pct(raw.springs.stiffness, 0), damping: pct(raw.springs.damping, MIN_DAMPING_PCT) }
   }
+  const cloth = normCloth(raw.cloth)
+  if (cloth) out.cloth = cloth
   out.zones = normZones(raw.zones)
   return out
+}
+
+/** Undefined without a usable part; the heights in their range with CLOTH_GAP between them. */
+function normCloth(raw: unknown): ClothLook | undefined {
+  const c = raw as Partial<ClothLook> | null | undefined
+  const parts = Array.isArray(c?.parts) ? [...new Set(c.parts.filter((v) => validName(v, MAX_PART_CHARS) && v !== ''))].slice(0, MAX_CLOTH_PARTS) : []
+  if (!parts.length || typeof c!.hold !== 'number' || typeof c!.free !== 'number' || !Number.isFinite(c!.hold + c!.free)) return
+  const hold = Math.min(CLOTH_PCT[1] - CLOTH_GAP, Math.max(CLOTH_PCT[0], c!.hold))
+  return { parts, hold, free: Math.min(CLOTH_PCT[1], Math.max(hold + CLOTH_GAP, c!.free)) }
 }
 
 /** What a model is built from at load: the bones, the swinging parts and, once complete, the face landmarks. The rest of a look applies live (VrmPuppet.setLook). */

@@ -20,6 +20,7 @@ export const COMPONENTS: Component[] = [
   { name: 'flag-icons', licence: 'MIT', url: 'https://github.com/lipis/flag-icons', source: 'shipped' },
   { name: 'markdown-it', licence: 'MIT (its entities tables: BSD-2-Clause)', url: 'https://github.com/markdown-it/markdown-it', source: 'shipped' },
   { name: 'Booboink (bust zones of 3D characters)', licence: 'MIT', url: 'https://github.com/SlimeCodex/Booboink', source: 'shipped' },
+  { name: 'NeDO (cloth of 3D characters, reimplemented and changed)', licence: 'Apache-2.0', url: 'https://github.com/zhojyu/nedo', source: 'shipped' },
   { name: 'Vosk API', licence: 'Apache-2.0', url: 'https://github.com/alphacep/vosk-api', source: 'shipped' },
   { name: 'GCC runtime libraries', licence: 'GPL-3.0-or-later with GCC Runtime Library Exception', url: 'https://gcc.gnu.org', source: 'shipped' },
   { name: 'eSpeak NG (TTS sidecar)', licence: 'GPL-3.0-or-later', url: 'https://github.com/espeak-ng/espeak-ng', source: 'shipped' },

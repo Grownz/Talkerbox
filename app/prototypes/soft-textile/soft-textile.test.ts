@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { CpuCloth, MAX_STEPS, packStep, touch } from './cloth.ts'
+import { buildCloth, CpuCloth, insets, packStep, touch, type Shape } from './cloth.ts'
 import { clipping } from './clipping.ts'
-import { CENTRES, clearance, deform, garment, REST_POSES, shapes, torso } from './figure.ts'
+import { clearance, deform, garment, REST_POSES, shapes, torso } from './figure.ts'
 import { Motion } from './motion.ts'
+import { cover, hold, oneSided, weld } from '../../src/lib/clothFit.ts'
+import { leg, skirt } from '../../tests/fixtures/skirt.ts'
 import { forward, gelu, network, PARAMETERS, random, randomWeights } from './network.ts'
-import { LEVELS, Quality, stepsOf } from './quality.ts'
 import type { Vec3 } from '../../src/lib/soft.ts'
 
 const cloth = garment()
@@ -101,29 +102,41 @@ test('the counter finds a point pushed through a triangle and reports its depth,
   assert.equal(clipping(pyramid(-0.025), index, sheet(-0.04), [0, 1, 2]).count, 0)
 })
 
-/** A GPU on which an update takes `perWork` ms per step and iteration, plus `latency`; returns the level over a minute. */
-function drive(perWork: number, latency: number, list = LEVELS.fallback) {
-  const q = new Quality(list), seen: number[] = []
-  const r = random(2)
-  for (let now = 0; now < 60;) {
-    const l = q.level, gpu = perWork * stepsOf(l) * (l.iterations + 7) * (0.8 + 0.4 * r()), whole = gpu + latency
-    now += Math.max(whole / 1000, 1 / l.rate)
-    q.report(gpu, whole, whole > 1500 / l.rate, now)
-    seen.push(q.index)
-  }
-  return { index: q.index, share: q.share(q.index), switches: seen.slice(1).filter((v, i) => v !== seen[i]).length, late: seen.slice(-300) }
-}
+// ---- a real garment
 
-test('quality: full on a fast GPU, lower but in real time on slow ones, without flapping', () => {
-  assert.equal(drive(0.02, 6).index, 0)
-  let before = 0
-  for (const perWork of [0.05, 0.08, 0.12, 0.16]) {
-    const { index, share, switches, late } = drive(perWork, 6)
-    assert.ok(share < 0.85, `${perWork}: takes ${share} of its slot`)
-    assert.ok(index >= before && switches < 12, `${perWork}: level ${index}, ${switches} switches`)
-    assert.ok(new Set(late).size <= 2)
-    before = index
+const heights = (points: Float64Array) => Float64Array.from({ length: points.length / 3 }, (_, i) => hold(points[3 * i + 1], 0.25, 0.1))
+
+test('a driven cloth: rests in the shape it was modelled in, follows its pins, stays off a leg that swings out', () => {
+  const { points, tris } = skirt(), one = oneSided(weld(points, tris), leg.flat()), held = heights(one.points)
+  const worn = buildCloth(one.points, one.faces, Uint8Array.from(held, (h) => (h >= 1 ? 1 : 0)), true), body = cover(leg, [0, 1, 0])
+  const moved = (x: number): Shape[] => body.map((s) => ({ c: [s.c[0] + x, s.c[1], s.c[2]], m: s.m }))
+  const targets = (x: number) => Array.from({ length: worn.count }, (_, i) => [one.points[3 * i] + x, one.points[3 * i + 1], one.points[3 * i + 2], 3600 * held[i] ** 2]).flat()
+  const at = (from: number, to: number, dt: number) => packStep(moved(from), moved(to), [0, 0, 0], dt, 'fallback', true, targets(to))
+  worn.inset = insets(worn, at(0, 0, 1))
+  const sim = new CpuCloth(worn)
+  sim.prepare(at(0, 0, 1 / 300))
+  const { gradient } = sim.evaluate(worn.rest)
+  worn.mass.forEach((m, i) => { gradient[3 * i + 1] -= 9.81 * m })
+  // unlike in the prototype's top, folds do not pull either
+  assert.ok(Math.max(...gradient.map(Math.abs)) < 1e-6)
+
+  // the gradient with targets, folds and insets
+  const r = random(5), x = sim.x.map((v) => v + 0.003 * (r() - 0.5)), { gradient: g } = sim.evaluate(x), biggest = Math.max(...g.map(Math.abs))
+  for (let i = 0; i < x.length; i += 7) {
+    const up = x.slice(), down = x.slice()
+    up[i] += 1e-6
+    down[i] -= 1e-6
+    assert.ok(Math.abs((sim.energy(up, x) - sim.energy(down, x)) / 2e-6 - g[i]) < 1e-5 * biggest)
   }
-  assert.equal(drive(5, 6).index, LEVELS.fallback.length - 1)
-  assert.ok(Object.values(LEVELS).flat().every((l) => l.rate >= 30 && stepsOf(l) <= MAX_STEPS))
+
+  let [last, near] = [0, Infinity]
+  for (let s = 1; s <= 60; s++) {
+    const now = 0.04 * Math.sin((s / 60) * 2 * Math.PI * 2)
+    const step = at(last, now, 1 / 300)
+    sim.step(step, 10)
+    for (let i = 0; i < worn.count; i++) for (let k = 0; k < body.length; k++) near = Math.min(near, touch(step, k, [...sim.x.subarray(3 * i, 3 * i + 3)] as Vec3).distance + worn.inset[i * body.length + k])
+    last = now
+  }
+  worn.pinned.forEach((p, i) => { if (p) assert.ok(Math.abs(sim.x[3 * i] - one.points[3 * i] - last) < 1e-6) })
+  assert.ok(near > -0.0005, `${near}`)
 })

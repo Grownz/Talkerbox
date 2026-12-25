@@ -1,12 +1,14 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { clipping } from './clipping.ts'
+import { clipping, type Clipping } from './clipping.ts'
 import { CENTRES, deform, garment, SHAPE_COUNT, torso } from './figure.ts'
-import { GpuCloth, requestDevice } from './gpu.ts'
+import { GpuCloth, requestDevice } from '../../src/lib/clothGpu.ts'
+import { nedo } from './nedo.ts'
 import { cost, evaluate, parity, reference, stress, type Recording } from './measure.ts'
 import { between, Motion, type Moment } from './motion.ts'
 import { network, PARAMETERS, randomWeights } from './network.ts'
-import { LEVELS, Quality, stepsOf, type Level, type Setting } from './quality.ts'
+import { Pacer } from '../../src/lib/clothPace.ts'
+import { LEVELS, stepsOf, type Level, type Setting } from '../../src/lib/clothQuality.ts'
 import type { Optimiser } from './cloth.ts'
 
 const DRAG_GAIN = 6, GRAB_RADIUS = 0.085
@@ -105,36 +107,27 @@ async function loadWeights() {
 }
 
 const motion = new Motion()
-const quality: Record<Optimiser, Quality> = { fallback: new Quality(LEVELS.fallback), nedo: new Quality(LEVELS.nedo) }
-/** `fixed` overrides the automatic choice; only from the console. */
-let solver: GpuCloth | null = null, active: Optimiser = 'fallback', fixed: Level | null = null
-let busy = false, solveMs = 0, solves = 0, stalls = 0, note = ''
-const level = () => fixed ?? quality[active].level
+const pacer: Pacer<Moment> = new Pacer({ poses: motion.poses, offset: motion.offset }, (l) => {
+  const step = motion.advance(l.dt, l.optimiser)
+  return { step, moment: { poses: motion.poses, offset: motion.offset } }
+}, () => pacer.solver?.reset(motion.offset))
 
 async function start() {
-  const device = await requestDevice(), net = await loadWeights().catch((e: Error) => { note = e.message; return null })
-  device.addEventListener('uncapturederror', (e) => { note = (e as GPUUncapturedErrorEvent).error.message })
-  void device.lost.then((e) => { solver = null; note = `GPU device lost: ${e.message}` })
+  const device = await requestDevice(), net = await loadWeights().catch((e: Error) => { pacer.note = e.message; return null })
+  device.addEventListener('uncapturederror', (e) => { pacer.note = (e as GPUUncapturedErrorEvent).error.message })
+  void device.lost.then((e) => { pacer.solver = null; pacer.note = `GPU device lost: ${e.message}` })
   // without a checkpoint the network never runs; its buffer still needs some numbers
-  solver = await GpuCloth.create(device, cloth, SHAPE_COUNT, net ?? network(randomWeights()))
-  // The first runs are slow, and the controller needs a measurement to start from.
-  for (let i = 0; i < 8; i++) {
-    const q = quality.fallback, began = performance.now()
-    const { milliseconds } = await solver.solve(Array.from({ length: stepsOf(q.level) }, () => motion.advance(q.level.dt, 'fallback')), q.level.iterations)
-    if (i > 2) q.report(milliseconds, performance.now() - began, false, 0)
-  }
-  quality.fallback.settle()
+  await pacer.warmUp(await GpuCloth.create(device, cloth, SHAPE_COUNT, nedo(device, cloth, net ?? network(randomWeights()))))
   const select = $<HTMLSelectElement>('optimiser')
   select.add(new Option('Fallback descent (not NeDO)', 'fallback'))
-  const nedo = new Option(net ? 'NeDO, pretrained (slower)' : 'NeDO: no weights', 'nedo')
-  nedo.disabled = !net
-  select.add(nedo)
-  select.onchange = () => { active = select.value as Optimiser }
-  ready = true
+  const learned = new Option(net ? 'NeDO, pretrained (slower)' : 'NeDO: no weights', 'nedo')
+  learned.disabled = !net
+  select.add(learned)
+  select.onchange = () => { pacer.active = select.value as Optimiser }
 
   /** Runs a check while the live cloth waits, so that they do not share the GPU. */
   const check = async (name: string, run: () => Promise<unknown>) => {
-    paused = true
+    pacer.paused = true
     report(`${name} ...`)
     try {
       const result = await run()
@@ -142,22 +135,22 @@ async function start() {
       return result
     } catch (e) {
       report(`${name} failed: ${(e as Error).message}`)
-    } finally { paused = false }
+    } finally { pacer.paused = false }
   }
   $('parity').onclick = () => check('GPU against CPU', () => parity(device, cloth, net))
-  $('stress').onclick = () => check('Stress test, 3x motion, guard off and on', () => stress(device, cloth, net ?? network(randomWeights()), level()))
+  $('stress').onclick = () => check('Stress test, 3x motion, guard off and on', () => stress(device, cloth, net ?? network(randomWeights()), pacer.level))
   $('cost').onclick = () => check('Cost per iteration', () => cost(device, cloth))
   let against: Recording | undefined
   Object.assign(window, {
     softTextile: {
       motion,
       /** A fixed level instead of the automatic one, for example { optimiser: 'fallback', dt: 1 / 300, iterations: 10, rate: 30 }; null to undo. */
-      use: (l: Level | null) => { if (l?.optimiser !== 'nedo' || net) fixed = l },
+      use: (l: Level | null) => { if (l?.optimiser !== 'nedo' || net) pacer.fixed = l },
       levels: LEVELS,
-      state: () => ({ fps, updates, solveMs, solves, stalls, shown, level: level(), note }),
+      state: () => ({ fps, updates, solveMs: pacer.solveMs, solves: pacer.solves, stalls: pacer.stalls, shown: pacer.shown, level: pacer.level, note: pacer.note }),
       parity: () => check('GPU against CPU', () => parity(device, cloth, net)),
       cost: () => check('Cost per iteration', () => cost(device, cloth)),
-      stress: (l: Level = level(), strength = 3) => check('Stress test', () => stress(device, cloth, net ?? network(randomWeights()), l, strength)),
+      stress: (l: Level = pacer.level, strength = 3) => check('Stress test', () => stress(device, cloth, net ?? network(randomWeights()), l, strength)),
       evaluate: (s: Setting) => check('Scripted motion', async () => {
         if (s.optimiser === 'nedo' && !net) throw new Error('no weights')
         const any = net ?? network(randomWeights())
@@ -166,7 +159,6 @@ async function start() {
     },
   })
 }
-let paused = false, ready = false
 
 // ---- controls
 
@@ -178,8 +170,8 @@ $('shake').onclick = () => {
 $<HTMLInputElement>('soft').onchange = (e) => { motion.softOn = (e.target as HTMLInputElement).checked }
 $<HTMLInputElement>('guard').onchange = (e) => { motion.guard = (e.target as HTMLInputElement).checked }
 $<HTMLInputElement>('cloth').onchange = (e) => {
-  top.mesh.visible = (e.target as HTMLInputElement).checked
-  if (top.mesh.visible) solver?.reset(motion.offset)
+  pacer.cloth = top.mesh.visible = (e.target as HTMLInputElement).checked
+  if (pacer.cloth) pacer.solver?.reset(motion.offset)
 }
 
 const held = new Map<number, { side: number; x: number; y: number }>()
@@ -213,46 +205,7 @@ const metresPerPixel = () => (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov /
 
 // ---- loop
 
-/** Finished time steps; the first two are the ones around what is drawn. `made` is where the simulation is, in s. */
-const trail: Moment[] = [{ time: 0, x: null, poses: motion.poses, offset: [0, 0, 0] }]
-let made = 0, shown = 0, waited = false
-
-/** Works ahead of the display by two updates, so that one that takes longer goes unnoticed. */
-async function simulate() {
-  while (!busy && !paused && ready) {
-    const l = level()
-    if (made - shown >= 2 / l.rate) return
-    const moments: Moment[] = []
-    const steps = Array.from({ length: stepsOf(l) }, () => {
-      const step = motion.advance(l.dt, l.optimiser)
-      moments.push({ time: (made += l.dt), x: null, poses: motion.poses, offset: motion.offset })
-      return step
-    })
-    if (solver && top.mesh.visible) {
-      busy = true
-      try {
-        const began = performance.now(), out = await solver.solve(steps, l.iterations)
-        solves++
-        solveMs += 0.1 * (out.milliseconds - solveMs)
-        if (!fixed) quality[l.optimiser].report(out.milliseconds, performance.now() - began, waited, performance.now() / 1000)
-        waited = false
-        if (out.x.every(Number.isFinite)) moments.forEach((m, s) => { m.x = out.trail[s] })
-        else {
-          note = 'The cloth broke and was reset.'
-          solver.reset(motion.offset)
-        }
-      } catch (e) {
-        solver = null
-        note = (e as Error).message
-      } finally { busy = false }
-    }
-    trail.push(...moments)
-  }
-}
-
-function present() {
-  while (trail.length > 2 && trail[1].time <= shown) trail.shift()
-  const [a, b = a] = trail, now = between(a, b, b.time > a.time ? (shown - a.time) / (b.time - a.time) : 1)
+function present(now: Moment) {
   deform(figure.position, figure.skin, now.poses, body.positions, motion.guard)
   body.mesh.position.set(...now.offset)
   body.changed()
@@ -269,38 +222,29 @@ function pierced() {
   if (worst.guard !== motion.guard) worst = { guard: motion.guard, count: 0, depth: 0 }
   worst.count = Math.max(worst.count, now.count)
   worst.depth = Math.max(worst.depth, now.depth)
-  const text = (c: typeof now) => `${c.count} points, ${(1000 * c.depth).toFixed(1)} mm`
+  const text = (c: Pick<Clipping, 'count' | 'depth'>) => `${c.count} points, ${(1000 * c.depth).toFixed(1)} mm`
   return `\nClipping: ${text(now)}\nWorst seen: ${text(worst)}`
 }
 
 let last = performance.now(), frames = 0, counted = last, fps = 0, updates = 0, solvesBefore = 0
 renderer.setAnimationLoop((now) => {
-  // after a long pause go on from where it was
-  if (!paused && ready) shown += Math.min(Math.max(now - last, 0), 100) / 1000
+  present(between(...pacer.tick(now - last)))
   last = now
-  const end = trail[trail.length - 1].time
-  if (shown > end) {
-    if (!waited && ready) stalls++
-    waited = true
-    shown = end
-  }
-  present()
-  void simulate()
   renderer.render(scene, camera)
   frames++
   if (now - counted > 500) {
     fps = (1000 * frames) / (now - counted)
-    updates = (1000 * (solves - solvesBefore)) / (now - counted)
-    ;[counted, frames, solvesBefore] = [now, 0, solves]
-    const l = level(), on = solver && top.mesh.visible, q = quality[l.optimiser]
+    updates = (1000 * (pacer.solves - solvesBefore)) / (now - counted)
+    ;[counted, frames, solvesBefore] = [now, 0, pacer.solves]
+    const l = pacer.level, on = pacer.solver && pacer.cloth, q = pacer.quality[l.optimiser]
     $('readout').textContent = `${fps.toFixed(0)} fps, cloth ${on ? `${updates.toFixed(0)} updates/s` : 'off'}`
-      + (on ? `\n${l.optimiser === 'nedo' ? 'NeDO, pretrained weights' : 'Fallback descent, not NeDO'}\nLevel ${fixed ? 'fixed' : `${q.index + 1} of ${q.levels.length}`}: ${l.rate}/s, ${stepsOf(l)} steps x ${l.iterations}\nGPU ${solveMs.toFixed(1)} ms per update` : '')
-      + (on && $<HTMLInputElement>('count').checked ? pierced() : '') + (note ? `\n${note}` : '')
+      + (on ? `\n${l.optimiser === 'nedo' ? 'NeDO, pretrained weights' : 'Fallback descent, not NeDO'}\nLevel ${pacer.fixed ? 'fixed' : `${q.index + 1} of ${q.levels.length}`}: ${l.rate}/s, ${stepsOf(l)} steps x ${l.iterations}\nGPU ${pacer.solveMs.toFixed(1)} ms per update` : '')
+      + (on && $<HTMLInputElement>('count').checked ? pierced() : '') + (pacer.note ? `\n${pacer.note}` : '')
   }
 })
 
 start().catch((e: Error) => {
-  note = `Cloth is off: ${e.message}`
-  top.mesh.visible = false
-  ready = true
+  pacer.note = `Cloth is off: ${e.message}`
+  pacer.cloth = top.mesh.visible = false
+  pacer.ready = true
 })

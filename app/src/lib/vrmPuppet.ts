@@ -7,7 +7,7 @@
 // look3d (look3d.ts: expression choices, light, outline, shadow, camera, collider size) is applied by `setLook`; its
 // face landmarks become generated expressions at load (addFaceMorphs, face3d.ts), and swing zones and named bone chains
 // of models without spring data become spring bones (addZones, nameChains, addSprings; swing3d.ts), bust zones soft
-// bodies (softZones.ts).
+// bodies (softZones.ts). Loose clothes (look3d `cloth`) are simulated by cloth3d.ts, a chunk of its own.
 import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import {
@@ -53,6 +53,7 @@ import {
   shownParts,
   thumbLook,
   validName,
+  type ClothLook,
   type Face,
   type Look3d,
   type Part,
@@ -73,7 +74,9 @@ import { joinDeformRig } from './deformRig.ts'
 import { addHairColliders } from './hairColliders.ts'
 import { clearArms, measureBody, type Body } from './armClear.ts'
 import clips from './gestureClips.json' with { type: 'json' }
+import { sinkSkin } from './skinUnder.ts'
 import { MAX_SMOOTH_TRIANGLES, creasedNormals } from './smoothNormals.ts'
+import type { ClothView } from './cloth3d.ts'
 
 /** Elbows slightly bent, radians. */
 const ELBOW = 0.15
@@ -82,6 +85,8 @@ const ENV_INTENSITY = 0.5
 /** A plain glTF model outside this height (metres) is scaled to GLB_HEIGHT: the bust framing works in metres. */
 const GLB_HEIGHTS = [0.5, 3]
 const GLB_HEIGHT = 1.6
+/** Cloth is fitted once its settings have rested this long, ms: a slider in the editor changes them many times. */
+const CLOTH_REST = 300
 /** Roughness of a material whose own values are unknown (view3d.isBareMetal). */
 const PLAIN_ROUGHNESS = 0.7
 
@@ -1257,6 +1262,16 @@ export class VrmPuppet implements Puppet {
   private normalBias = 0
   /** Size of the view, CSS px. */
   private size: [number, number] = [1, 1]
+  /** The model's objects and their matrices in the rest pose, which clothes are fitted in (skinned meshes follow their bones). */
+  private rest = new Map<THREE.Object3D, THREE.Matrix4>()
+  /** The simulated clothes; what they were asked for with ('' = none, or not yet) and since when that holds. */
+  private cloth: ClothView | null = null
+  private clothFor = ''
+  private clothSince = 0
+  /** The shown parts the skin was last moved in for (skinUnder.ts). */
+  private sunkFor = ''
+  /** Called with why the chosen clothes are not simulated, '' when they are. */
+  onCloth: (problem: string) => void = (problem) => problem && console.warn(`Cloth is off: ${problem}`)
 
   /** Shows a model from `loadVrm` in `host` (replacing what is there) with the character's `look`; `destroy` frees it. */
   constructor(host: HTMLElement, v: Vrm3d, docked: boolean, name: string, look: Look3d = defaultLook3d(), editor = false, gfx = GRAPHICS_OFF) {
@@ -1266,6 +1281,7 @@ export class VrmPuppet implements Puppet {
     this.docked = docked
     // Only the editor places zones: the skin at rest takes some megabytes.
     if (!editor) v.swing.rest = null
+    v.vrm.scene.traverse((o) => void ((o as THREE.SkinnedMesh).isSkinnedMesh || this.rest.set(o, o.matrixWorld.clone())))
     const gl = v.renderer.getContext()
     this.maxSide = Math.min(v.renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number)
     this.graphics(gfx)
@@ -1348,8 +1364,10 @@ export class VrmPuppet implements Puppet {
     const { vrm, box, headY, camera } = this.v
     const head = this.gfx.hairHighlight > 0 && vrm.humanoid.getNormalizedBoneNode('head')
     if (head) this.skinHair?.follow(head, box.max.y - headY, camera)
+    const back = this.cloth?.pose()
     if (this.post) this.post.render()
     else this.v.renderer.render(this.v.scene, this.v.camera)
+    back?.()
   }
 
   private ratio() {
@@ -1443,7 +1461,41 @@ export class VrmPuppet implements Puppet {
     }
     vrm.update(dt)
     this.v.soft.update(dt, legs ? this.shift.x - this.moved[0] : 0, legs ? this.shift.y - this.moved[1] : 0)
+    // With reduced motion (`t` 0) nothing would move the clothes: they stay skinned.
+    this.dress(t ? this.settings.cloth : undefined, now)
+    this.cloth?.frame(dt)
     this.draw()
+  }
+
+  /** Starts, checks and ends the simulated clothes. */
+  private dress(look: ClothLook | undefined, now: number) {
+    if (!look) return this.undress()
+    const problem = this.cloth?.problem
+    if (problem) {
+      this.undress()
+      this.clothFor = 'off'
+      this.onCloth(problem)
+    }
+    if (this.clothFor || now - this.clothSince < CLOTH_REST) return
+    const job = (this.clothFor = `${now}`)
+    const alive = () => this.clothFor === job
+    import('./cloth3d.ts')
+      .then((m) => m.ClothView.create(this.v, this.rest, look, alive))
+      .then(
+        (cloth) => {
+          if (!cloth) return
+          this.cloth = cloth
+          this.onCloth('')
+        },
+        (e) => alive() && this.onCloth(e instanceof Error ? e.message : String(e)),
+      )
+  }
+
+  /** Plain skinning again; the next frame may start over. */
+  private undress() {
+    this.cloth?.destroy()
+    this.cloth = null
+    this.clothFor = ''
   }
 
   /** One arm (`s` -1 left, 1 right); Euler XYZ turns about z first: down (further: towards the body), then forward about x. */
@@ -1473,6 +1525,12 @@ export class VrmPuppet implements Puppet {
    */
   setLook(look: Look3d) {
     const v = this.v
+    // The clothes are fitted to what is shown and shaded now: everything below works on the model's own meshes.
+    const fit = (l: Look3d) => JSON.stringify([l.cloth, l.hidden, l.smooth])
+    if (look.cloth ? fit(look) !== fit(this.settings) : this.settings.cloth) {
+      this.undress()
+      this.clothSince = performance.now()
+    }
     this.settings = look
     const em = v.vrm.expressionManager
     if (em) {
@@ -1531,6 +1589,12 @@ export class VrmPuppet implements Puppet {
     for (const c of v.colliders) c.shape.radius = colliderRadius(c.radius, look.colliderRadius)
     this.applySprings()
     this.smooth(look.smooth)
+    // After the smooth shading, which gives a model without normals the ones this goes by.
+    const parts = v.parts.map((p) => +p.meshes.some((m) => m.layers.mask)).join('')
+    if (parts !== this.sunkFor) {
+      this.sunkFor = parts
+      sinkSkin(v, this.rest)
+    }
     const { skinGlow, hairHighlight, animeLook } = this.gfx
     const skinHairKey = skinGlow || hairHighlight ? [skinGlow > 0, hairHighlight > 0, animeLook].join() : ''
     if (skinHairKey !== this.skinHairKey) {
@@ -1767,6 +1831,7 @@ export class VrmPuppet implements Puppet {
   }
 
   destroy() {
+    this.undress()
     this.ro.disconnect()
     this.themed.disconnect()
     this.post?.dispose()

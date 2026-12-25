@@ -165,6 +165,11 @@ export class SoftZones {
     return this.groups.length
   }
 
+  /** The bones of the masses. */
+  get masses() {
+    return this.groups.flatMap((g) => g.sides.map((s) => s.mass))
+  }
+
   /** The spring sliders, percent (100 = soft.ts). */
   springs(stiffness: number, damping: number) {
     // Half the most drag scaleSpring allows, so that all of the slider counts.

@@ -8,6 +8,7 @@ import {
   LIMITS,
   MAX_FACE_COORD,
   MAX_EXPRESSION_CHARS,
+  MAX_CLOTH_PARTS,
   MAX_HIDDEN_PARTS,
   MAX_PART_CHARS,
   MAX_ZONES,
@@ -269,6 +270,17 @@ test('switched-off parts: stored list, model default and limits', () => {
   assert.deepEqual(shownParts(parts), [true, false])
   assert.deepEqual(shownParts(parts, []), [true, true])
   assert.deepEqual(shownParts(parts, ['Body', 'gone']), [false, true])
+})
+
+test('cloth: off by default, parts as for hidden ones, heights in range and apart, live without a reload', () => {
+  const cloth = (c: unknown) => normLook3d({ cloth: c } as never).cloth
+  assert.ok(!('cloth' in normLook3d({})) && !('cloth' in defaultLook3d()))
+  assert.deepEqual(cloth({ parts: ['Dress', '', 'Dress', 'a\nb', 7], hold: 30, free: 45 }), { parts: ['Dress'], hold: 30, free: 45 })
+  assert.deepEqual(cloth({ parts: ['Dress'], hold: 60, free: 10 }), { parts: ['Dress'], hold: 60, free: 65 })
+  assert.deepEqual(cloth({ parts: ['Dress'], hold: 400, free: 400 }), { parts: ['Dress'], hold: 95, free: 100 })
+  assert.equal(cloth({ parts: Array.from({ length: 20 }, (_, i) => `p${i}`), hold: 30, free: 45 })!.parts.length, MAX_CLOTH_PARTS)
+  for (const bad of [null, 'Dress', {}, { parts: [], hold: 30, free: 45 }, { parts: ['Dress'], hold: '30', free: 45 }, { parts: ['Dress'], hold: 30, free: NaN }]) assert.equal(cloth(bad), undefined)
+  assert.equal(buildKey(normLook3d({ cloth: { parts: ['Dress'], hold: 30, free: 45 } })), buildKey(defaultLook3d()))
 })
 
 test('meshes become parts by node, and hidden ones leave the drawing layer and the framing', () => {

@@ -2,10 +2,11 @@
 import { CpuCloth, PHYSICS, type Cloth } from './cloth.ts'
 import { clipping } from './clipping.ts'
 import { clearance, deform, SHAPE_COUNT, torso } from './figure.ts'
-import { GpuCloth } from './gpu.ts'
+import { GpuCloth } from '../../src/lib/clothGpu.ts'
+import { nedo } from './nedo.ts'
 import { between, Motion, type Moment } from './motion.ts'
 import { network, random, randomWeights, type Network } from './network.ts'
-import { stepsOf, type Level, type Setting } from './quality.ts'
+import { stepsOf, type Level, type Setting } from '../../src/lib/clothQuality.ts'
 
 const largest = (a: ArrayLike<number>, b?: ArrayLike<number>) => {
   let most = 0
@@ -25,18 +26,18 @@ export async function parity(device: GPUDevice, cloth: Cloth, net: Network | nul
     motion.shaking = true
     for (const m of motion.soft.masses) m.v = [0.3, 0.3, 1]
     const packed = Array.from({ length: steps }, () => motion.advance(1 / 60, optimiser))
-    const cpu = new CpuCloth(cloth, weights, start), gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, weights)
+    const cpu = new CpuCloth(cloth, weights, start), extra = nedo(device, cloth, weights), gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, extra)
     gpu.reset([0, 0, 0], start)
     for (const p of packed) cpu.step(p, iterations)
-    const out = await gpu.solve(packed, iterations)
+    const out = await gpu.solve(packed, iterations), gradient = await gpu.field('gradient'), update = await gpu.field('lastUpdate'), scale = await gpu.read(extra.scale)
     gpu.destroy()
     rows.push({
       label, steps, iterations,
       'position error (m)': largest(cpu.x, out.x),
       'moved (m)': largest(cpu.x, start),
-      'gradient error': largest(cpu.gradient, out.field('gradient')) / largest(cpu.gradient),
-      'update error': largest(cpu.lastUpdate, out.field('lastUpdate')) / largest(cpu.lastUpdate),
-      'log scale error': optimiser === 'nedo' ? largest(cpu.logScale, out.logScale) : 0,
+      'gradient error': largest(cpu.gradient, gradient) / largest(cpu.gradient),
+      'update error': largest(cpu.lastUpdate, update) / largest(cpu.lastUpdate),
+      'log scale error': optimiser === 'nedo' ? largest(cpu.logScale, scale) : 0,
     })
   }
   return rows
@@ -50,7 +51,7 @@ export async function stress(device: GPUDevice, cloth: Cloth, net: Network, leve
   const { optimiser, dt, iterations, rate } = level, updates = 10 * rate
   const figure = torso(), body = figure.position.slice(), rows: Record<string, unknown>[] = []
   for (const guard of [false, true]) {
-    const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, net), motion = new Motion(), ms: number[] = [], r = random(11)
+    const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, nedo(device, cloth, net)), motion = new Motion(), ms: number[] = [], r = random(11)
     Object.assign(motion, { guard, strength, shaking: true })
     let drawn = 0, clipped = 0, most = 0, deepest = 0, mass = 0, vertex = 0, broken = 0, calm = 0
     let last: Moment | null = null
@@ -97,7 +98,7 @@ const median = (v: number[]) => v.sort((a, b) => a - b)[Math.floor(v.length / 2)
 
 /** Cost of one iteration in milliseconds, and how many fit into a 60 fps frame. The weights do not change it. */
 export async function cost(device: GPUDevice, cloth: Cloth) {
-  const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, network(randomWeights())), rows: Record<string, unknown>[] = []
+  const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, nedo(device, cloth, network(randomWeights()))), rows: Record<string, unknown>[] = []
   for (const optimiser of ['fallback', 'nedo'] as const) {
     const motion = new Motion(), step = motion.advance(1 / 300, optimiser), gpuMs: number[] = [], wallMs: number[] = []
     for (let i = 0; i < 25; i++) {
@@ -117,7 +118,7 @@ export async function cost(device: GPUDevice, cloth: Cloth) {
 
 /** Ten seconds of the same scripted motion: rest, shaking, hard pushes against both masses, rest. */
 async function record(device: GPUDevice, cloth: Cloth, net: Network, { optimiser, dt, iterations }: Setting) {
-  const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, net), motion = new Motion(), perFrame = Math.round(1 / 60 / dt)
+  const gpu = await GpuCloth.create(device, cloth, SHAPE_COUNT, nedo(device, cloth, net)), motion = new Motion(), perFrame = Math.round(1 / 60 / dt)
   const frames: Float32Array[] = [], bodies: { poses: Motion['poses']; offset: Motion['offset'] }[] = [], ms: number[] = [], residual: number[] = []
   let fastest = 0
   for (let frame = 0; frame < 600; frame++) {
@@ -131,7 +132,7 @@ async function record(device: GPUDevice, cloth: Cloth, net: Network, { optimiser
     frames.push(out.x)
     bodies.push({ poses: motion.poses, offset: motion.offset })
     ms.push(time)
-    residual.push(Math.hypot(...out.field('gradient')))
+    residual.push(Math.hypot(...await gpu.field('gradient')))
   }
   gpu.destroy()
   return { frames, bodies, ms, residual, fastest }

@@ -220,6 +220,11 @@ pub const MAX_EXPRESSION_CHARS: usize = 128;
 /// Most entries of `Look3d::hidden` and the longest one (`MAX_HIDDEN_PARTS` and `MAX_PART_CHARS` in src/lib/look3d.ts).
 pub const MAX_HIDDEN_PARTS: usize = 1000;
 pub const MAX_PART_CHARS: usize = 128;
+/// Most entries of `ClothLook::parts`, the range of its heights and the least way between them (`MAX_CLOTH_PARTS`,
+/// `CLOTH_PCT` and `CLOTH_GAP` in src/lib/look3d.ts).
+pub const MAX_CLOTH_PARTS: usize = 8;
+pub const CLOTH_PCT: [f64; 2] = [0.0, 100.0];
+pub const CLOTH_GAP: f64 = 5.0;
 const LIGHT_PRESETS: [&str; 4] = ["neutral", "warm", "cool", "dim"];
 const FRAMINGS: [&str; 3] = ["auto", "bust", "full"];
 /// [min, max] of each number of `Look3d` (`LIMITS` in src/lib/look3d.ts).
@@ -264,6 +269,9 @@ pub struct Look3d {
     /// Parts (meshes) switched off: node name or `#<n>`. None: the model's own default (parts hidden in Blender).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hidden: Option<Vec<String>>,
+    /// Loose clothes moved by the cloth simulation of the UI. None: all clothes only follow the bones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<ClothLook>,
     /// The character's own spring stiffness and damping. None: the global settings (`Settings::avatar3d_stiffness`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub springs: Option<Springs>,
@@ -282,6 +290,16 @@ pub struct SwingZone {
     pub tip: [f64; 3],
     /// Radius around the line from root to tip, percent of the figure's height.
     pub size: f64,
+}
+
+/// Parts that move as cloth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClothLook {
+    /// Node names or `#<n>`, as in `Look3d::hidden`.
+    pub parts: Vec<String>,
+    /// Down to here each part is held to the body, and from here on it hangs freely; percent of its height from its top.
+    pub hold: f64,
+    pub free: f64,
 }
 
 /// Percent of the model's own spring-bone values, in the range of the global sliders.
@@ -319,6 +337,7 @@ impl Default for Look3d {
             collider_radius: 100.0,
             smooth: 60.0,
             hidden: None,
+            cloth: None,
             springs: None,
             zones: Vec::new(),
             auto_chains: true,
@@ -355,10 +374,21 @@ impl Look3d {
         let name = |v: &str, max: usize| v.chars().count() <= max && !v.chars().any(char::is_control);
         self.map.retain(|k, v| LOOK_TARGETS.contains(&k.as_str()) && name(v, MAX_EXPRESSION_CHARS));
         self.bones.retain(|k, v| BONE_TARGETS.contains(&k.as_str()) && !v.is_empty() && name(v, MAX_EXPRESSION_CHARS));
-        if let Some(h) = &mut self.hidden {
+        let part_keys = |keys: &mut Vec<String>, most: usize| {
             let mut seen = std::collections::HashSet::new();
-            h.retain(|v| !v.is_empty() && name(v, MAX_PART_CHARS) && seen.insert(v.clone()));
-            h.truncate(MAX_HIDDEN_PARTS);
+            keys.retain(|v| !v.is_empty() && name(v, MAX_PART_CHARS) && seen.insert(v.clone()));
+            keys.truncate(most);
+        };
+        if let Some(h) = &mut self.hidden {
+            part_keys(h, MAX_HIDDEN_PARTS);
+        }
+        if let Some(c) = &mut self.cloth {
+            part_keys(&mut c.parts, MAX_CLOTH_PARTS);
+            c.hold = c.hold.clamp(CLOTH_PCT[0], CLOTH_PCT[1] - CLOTH_GAP);
+            c.free = c.free.max(c.hold + CLOTH_GAP).min(CLOTH_PCT[1]);
+        }
+        if self.cloth.as_ref().is_some_and(|c| c.parts.is_empty() || !(c.hold + c.free).is_finite()) {
+            self.cloth = None;
         }
         self.face.retain(|k, v| FACE_ROLES.contains(&k.as_str()) && v.iter().all(|x| x.is_finite()));
         self.zones.retain(|z| SWING_KINDS.contains(&z.kind.as_str()) && z.root.iter().chain(&z.tip).chain([&z.size]).all(|x| x.is_finite()));
@@ -1603,6 +1633,9 @@ pub(crate) mod tests {
         assert!(ts.contains(&format!("export const ZONE_SIZE = [{}, {}] as const\n", ZONE_SIZE[0], ZONE_SIZE[1])));
         assert!(ts.contains(&format!("export const MAX_HIDDEN_PARTS = {MAX_HIDDEN_PARTS}\n")));
         assert!(ts.contains(&format!("export const MAX_PART_CHARS = {MAX_PART_CHARS}\n")));
+        assert!(ts.contains(&format!("export const MAX_CLOTH_PARTS = {MAX_CLOTH_PARTS}\n")));
+        assert!(ts.contains(&format!("export const CLOTH_PCT = [{}, {}] as const\n", CLOTH_PCT[0], CLOTH_PCT[1])));
+        assert!(ts.contains(&format!("export const CLOTH_GAP = {CLOTH_GAP}\n")));
         // LOOK_TARGETS is built from several lists in pose3d.ts; tests/look3d.test.ts compares it with TARGETS.
     }
 
@@ -1711,6 +1744,20 @@ pub(crate) mod tests {
         l.hidden = Some((0..MAX_HIDDEN_PARTS + 5).map(|i| format!("p{i}")).collect());
         l.clamp();
         assert_eq!(l.hidden.unwrap().len(), MAX_HIDDEN_PARTS);
+        // Cloth: absent by default, parts as for `hidden`, heights in range and apart; nothing usable means none.
+        assert!(!serde_json::to_string(&Look3d::default()).unwrap().contains("cloth"));
+        let cloth = |parts: Vec<&str>, hold: f64, free: f64| {
+            let parts = parts.into_iter().map(String::from).collect();
+            let mut l = Look3d { cloth: Some(ClothLook { parts, hold, free }), ..Look3d::default() };
+            l.clamp();
+            l.cloth.map(|c| (c.parts.join(","), c.hold, c.free))
+        };
+        assert_eq!(cloth(vec!["Dress", "", "Dress", "a\nb"], 30.0, 45.0), Some(("Dress".into(), 30.0, 45.0)));
+        assert_eq!(cloth(vec!["Dress"], 60.0, 10.0), Some(("Dress".into(), 60.0, 65.0)));
+        assert_eq!(cloth(vec!["Dress"], 400.0, 400.0), Some(("Dress".into(), 95.0, 100.0)));
+        assert_eq!(cloth(vec![""], 30.0, 45.0), None);
+        assert_eq!(cloth(vec!["Dress"], f64::NAN, 45.0), None);
+        assert_eq!(cloth(vec!["Dress"; 20], 30.0, 45.0).unwrap().0, "Dress");
         let mut nan = Look3d::default();
         nan.face.insert("eyeR".into(), [f64::NAN, 0.0, 0.0]);
         nan.clamp();

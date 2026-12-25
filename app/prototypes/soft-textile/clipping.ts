@@ -5,7 +5,7 @@
 const REACH = 0.05
 const CELL = 0.02
 
-export interface Clipping { count: number; depth: number }
+export interface Clipping { count: number; depth: number; /** Which body vertices. */ vertices: number[] }
 
 /** Is the point inside the closed mesh? By its winding number. */
 function inside(mesh: ArrayLike<number>, index: ArrayLike<number>, x: number, y: number, z: number) {
@@ -23,8 +23,9 @@ function inside(mesh: ArrayLike<number>, index: ArrayLike<number>, x: number, y:
 /**
  * Body vertices with cloth right behind them, inside the body, facing the same way; and the deepest, in metres. Without
  * the inside test, cloth in front of a fold would count: from the skin in the fold the way in leads out of the body again.
+ * `solid`: triangles between fewer of the body's vertices, good enough for that test and much faster on a detailed body.
  */
-export function clipping(body: ArrayLike<number>, bodyIndex: ArrayLike<number>, cloth: ArrayLike<number>, faces: ArrayLike<number>): Clipping {
+export function clipping(body: ArrayLike<number>, bodyIndex: ArrayLike<number>, cloth: ArrayLike<number>, faces: ArrayLike<number>, solid = bodyIndex): Clipping {
   const normals = new Float64Array(body.length)
   const corner = (x: ArrayLike<number>, i: number) => [x[3 * i], x[3 * i + 1], x[3 * i + 2]]
   const normalOf = (a: number[], b: number[], c: number[]) => {
@@ -67,9 +68,9 @@ export function clipping(body: ArrayLike<number>, bodyIndex: ArrayLike<number>, 
         const hx = px - depth * dx, hy = py - depth * dy, hz = pz - depth * dz
         const v = ((hy * (c[2] - a[2]) - hz * (c[1] - a[1])) * n[0] + (hz * (c[0] - a[0]) - hx * (c[2] - a[2])) * n[1] + (hx * (c[1] - a[1]) - hy * (c[0] - a[0])) * n[2]) / size
         const w = (((b[1] - a[1]) * hz - (b[2] - a[2]) * hy) * n[0] + ((b[2] - a[2]) * hx - (b[0] - a[0]) * hz) * n[1] + ((b[0] - a[0]) * hy - (b[1] - a[1]) * hx) * n[2]) / size
-        if (v >= 0 && w >= 0 && v + w <= 1 && inside(body, bodyIndex, body[3 * i] - depth * dx, body[3 * i + 1] - depth * dy, body[3 * i + 2] - depth * dz)) deepest.set(i, depth)
+        if (v >= 0 && w >= 0 && v + w <= 1 && inside(body, solid, body[3 * i] - depth * dx, body[3 * i + 1] - depth * dy, body[3 * i + 2] - depth * dz)) deepest.set(i, depth)
       }
     }
   }
-  return { count: deepest.size, depth: Math.max(0, ...deepest.values()) }
+  return { count: deepest.size, depth: Math.max(0, ...deepest.values()), vertices: [...deepest.keys()] }
 }

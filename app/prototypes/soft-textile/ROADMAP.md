@@ -37,7 +37,7 @@ masses by about 6 mm, a window drag by up to 4.5 cm. Differences and open points
 - At the strongest drags single triangles at the edge of a zone can fold over.
 - There is no switch from a model's own bust bones to these springs.
 
-### 2. Cloth on one real mesh (L), the risky part
+### 2. Cloth on one real mesh (L), the risky part: spike done, gate passed for loose garments
 User test of phase 1 (2026-12-24): rest shape, drag strength and zone edges are fine. On real models, clothing that is a
 separate layer is not carried along by the bust zones. The zone code is meant to weight every skinned mesh within reach, so
 find the cause on a real model first; cloth that only has to follow the body needs skin weights, not a simulation.
@@ -57,22 +57,61 @@ Gate: continue only if at least one real garment looks better than plain skinnin
 through cloth. Known trouble: models with no skin
 under the clothes, layered clothes (no self-collision), meshes that start inside the colliders.
 
-### 3. Solver in the app (M)
-- `gpu.ts` in a lazy chunk like three.js; the CPU solver stays in tests as the reference.
-- Recommended default: the fallback optimiser. Target 60 cloth updates/s, never below 30, without slow motion.
-- Take over the prototype's pacing: solve up to two updates ahead, blend the 1/300 s steps per drawn frame (blending
-  whole updates clips), and let `quality.ts` pick the level from the measured solve time. Mesh size stays fixed.
-- Cost: working ahead delays the reaction to dragging by about 35 ms at 60/s and 70 ms at 30/s.
-- Weak GPUs (emulated only): up to 8x slower than the test machine stays in real time; at 16x it drops to 22 updates/s
-  at 0.72 speed. Then: cloth off, or add a coarser mesh level (not built).
-- No WebGPU, device lost or too slow: cloth off, plain skinning. Fewer than about 7 iterations breaks the cloth.
-- Keep main-thread work off the frame: the clipping counter stays a test tool; recompute normals only where needed.
-- Test in WebView2, in the avatar window and docked (30 fps), with Ollama and TTS busy on the same GPU.
+Result (`garment.html`, numbers in README.md), one plain glTF model, three of its garments:
+- **Long loose dress: yes.** Plain skinning moves the panels like boards and lets the legs through in 87 of 100 states of
+  the stress test. As cloth they swing, twist and hang; no skin through in 1200 states, also not at 30/s x 10.
+- **Tight short skirts: no gain.** With the guard the stress test is clean, but plain skinning already looks right. The
+  visible difference is a hem that stays straight between the legs.
+- **Tight top with sleeves: no.** Skin through, edges overstretched, cloth breaks. Leave tops to skin weights.
+- So phase 3 is worth it for loose garments only: `look3d.cloth` should be offered for those, not for every mesh.
+- Needed beyond the plan: linings must be dropped before simulating; each vertex needs its own allowance inside the
+  ellipsoids; folds need their modelled angle; air drag, without which the dress broke at 10 iterations.
+- For phase 3: 60 updates/s are tight for the dress. Before it ships, cut the clipping guard's share (a third of the GPU time)
+  and move the drawing of the hung mesh (3 ms per frame on the main thread) to the GPU.
+- Unverified: VRM files, other models, weaker GPUs, WebView2, window drags and recorded gestures (the motion is
+  scripted: sway up to 5 cm and turning by 20 degrees, times three in the stress test), garments that need reducing by
+  more than a few percent, and the soft springs as colliders. Not built: hands as colliders.
+- Still open from the user test above: why bust zones do not carry a separate clothing layer on real models.
 
-### 4. Settings and UI (M)
-- `look3d.cloth`: the mesh keys to simulate, chosen in the model editor; off by default.
-- A graphics option to switch cloth off altogether; README and licence list (`licences.ts`: MIT Booboink, and
-  Apache 2.0 NeDO if any of its code ships).
+### 3. Solver in the app (M): implemented, with the least of phase 4
+`src/lib/`: `cloth3d.ts` (the garment, and its pacing with the animation), `clothFit.ts`, `clothBody.ts`, `cloth.ts`,
+`clothGpu.ts`, `clothPace.ts`, `clothQuality.ts`; this folder imports them and keeps the CPU reference and NeDO's optimiser
+(`nedo.ts`). How it works: `app/README.md`, "Loose clothes".
+
+Different from the plan:
+- The app's motion is not known ahead. The figure is drawn 2.2 updates late (37 ms at 60/s, 73 ms at 30/s), body and
+  cloth of the same moment; between two frames all matrices are blended, which the solver sees in the same way. A late
+  solver does not slow the figure: the cloth is carried along with the skinning, and after 0.25 s missed time is left out.
+- The hung mesh is drawn by the graphics card: the simulated vertices are bones, the garment stays a skinned mesh.
+- The guard looks at the triangles of a vertex only for ellipsoids within reach. Readback: positions only.
+- `reduce` is our own edge collapse. meshoptimizer is WebAssembly, which the app's CSP blocks (`script-src 'self'`).
+- The skin is chosen by the program: the shown part on the most humanoid bones.
+- Bust zones are colliders (their skin's ellipsoids follow the mass). They only matter for what hangs that high up.
+
+Measured in headless Edge (not WebView2), high-end desktop GPU, the long loose dress of phase 2 (1057 vertices, 40
+colliders), the app's own animation with talking and arm gestures. "Through": drawn states with skin through the cloth.
+
+| | Plain skinning | Cloth |
+| --- | --- | --- |
+| Through, idle | 47 of 75 | 0 of 105 |
+| Through, window dragged | 114 of 165 | 0 of 165 |
+| Through, window dragged, 3x | not counted | 0 of 165, also at 30/s x 10 |
+| Main thread per frame, median / p99 | 1.9 / 2.8 ms | 3.6 / 5.1 ms |
+| Frames per second | 60 | 60 |
+
+GPU time per update 5.6 to 7 ms at 60/s x 20 to 30. Reduced to 600 vertices for a test: also 0 of 140. A solver made
+90 ms slower goes off after 10 s while the figure keeps 60 fps. A tight shirt comes apart and goes off, as phase 2 said.
+
+Open:
+- WebView2, weaker GPUs, Ollama and TTS on the same GPU, VRM files and other models are untested.
+- Fitting blocks the main thread for about 0.7 s once per load; a worker would avoid that.
+- Cloth against itself: sharp folds lie on each other, and a lining can show in them as a thin line.
+- A garment that is one mesh with the body cannot be chosen; morph targets of a garment are ignored in the fit.
+- Once off for being too slow, it stays off until the character is loaded again.
+
+### 4. Settings and UI (M): partly done
+- Done: `look3d.cloth` (parts, hold, free), "Loose clothes" in the model editor, the licence list and the notices.
+- Open: a graphics option to switch cloth off altogether; a suggestion which parts are loose.
 
 ### 5. NeDO, only if it earns its place (M)
 On the 690-vertex prototype it needs half the iterations at ten times the cost each. Measure again on the real garment
@@ -80,6 +119,6 @@ from phase 2; keep it only if it beats the fallback there. If so: the weights (a
 import or a Rust command, because the CSP's `connect-src` blocks `fetch` of bundled files.
 
 ## Open decisions
-1. NeDO in the app, or the fallback only (phase 5).
+1. NeDO in the app, or the fallback only (phase 5). For now: the fallback only.
 2. Which garment type first (suggestion: skirt).
 3. Soft bodies alone as a release of their own after phase 1 (suggestion: yes).
