@@ -1587,7 +1587,7 @@ pub(crate) mod tests {
 
     #[test]
     fn look3d_limits_match_the_ui() {
-        let ts = include_str!("../../src/lib/look3d.ts");
+        let ts = include_str!("../../src/lib/look3d.ts").replace("\r\n", "\n"); // a checkout may have CRLF
         let block = |start: &str| ts.split(start).nth(1).unwrap().split("\n}").next().unwrap().to_string();
         let num = |s: &str| s.trim().trim_end_matches(',').parse::<f64>().unwrap();
         let limits = block("export const LIMITS = {");

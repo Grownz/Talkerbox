@@ -5,14 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
 ### Added
 
-- "Cloth-Simulation" in the Graphics menu switches the simulation of loose clothes off for all characters; in Edit model, parts whose name sounds loose are marked as suggested.
-- 3D characters, Edit model: "Loose clothes" moves chosen parts of a model as cloth that hangs, swings and stays outside the body, in the avatar window and docked. Two sliders set how far down a part is held to the body and from where it hangs freely. It is off by default and meant for long dresses and wide skirts; tight clothes look better without. It needs a graphics card with WebGPU and draws the figure a few hundredths of a second later. Without WebGPU, or when the graphics card is too slow, the clothes follow the bones as before. The choice is part of a `.tbavatar` export.
+- Textile simulation for loose clothes of 3D characters (Edit model, "Loose clothes"): chosen parts of a model hang, swing and stay outside the body, in the avatar window and docked. Two sliders set how far down a part is held to the body and from where it hangs freely. Off by default; meant for long dresses and wide skirts, tight clothes look better without. Needs a graphics card with WebGPU and draws the figure a few hundredths of a second later. Without WebGPU, or when the graphics card is too slow, the clothes follow the bones as before. The choice is part of a `.tbavatar` export.
+- "Cloth-Simulation" in the Graphics menu switches the textile simulation off for all characters; Edit model marks parts whose name sounds loose as suggested.
 
 ### Changed
 
-- Bust zones of 3D characters (Edit model, Swinging parts) move as soft bodies: they shift, lean and squash, with a softer tip, and two zones on opposite sides touch instead of passing through each other. Before, they only turned. Skin and the clothes over it move together. Existing zones and the stiffness and damping sliders apply as before. A model's own bust bones swing as before without a zone; in models other than VRM, a zone replaces them on its side.
+- Soft-body physics: swinging zones of the kind "Bust" now shift, lean and deform instead of only turning, and two opposite zones touch instead of passing through each other. Skin and the clothes over it move together. Existing zones and the stiffness and damping sliders apply as before. A model's own bones for these parts swing as before without a zone; in models other than VRM, a zone replaces them on its side.
 
 ### Fixed
 
@@ -491,7 +493,8 @@ First early release.
 - The speech engine only accepts local requests (local Host header, JSON content type) and rejects oversized or
   malformed voice files.
 
-[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/Grownz/Talkerbox/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/Grownz/Talkerbox/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Grownz/Talkerbox/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/Grownz/Talkerbox/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/Grownz/Talkerbox/compare/v0.12.0...v0.13.0
