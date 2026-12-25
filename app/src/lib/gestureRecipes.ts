@@ -37,7 +37,7 @@ export interface Sample {
 
 /** The moods of emotion.ts that have a gesture; thinking has a recorded clip (gesturePlayer.ts). */
 const FELT = ['joy', 'sadness', 'anger', 'surprise'] as const
-/** 'greet' (a wave) has no mood that starts it yet. */
+/** 'greet' (a wave) is started by a spoken greeting, not by a mood. */
 export const MOODS = [...FELT, 'greet'] as const
 export type Mood = (typeof MOODS)[number]
 
@@ -181,6 +181,8 @@ export class EmotionGestures {
   private rng: () => number
   private recipe: Recipe | null = null
   private felt: (typeof FELT)[number] | null = null
+  private playing: Mood | null = null
+  private greeting = false
   private t = 0
   private clock = 0
   private from = none()
@@ -191,20 +193,26 @@ export class EmotionGestures {
   }
 
   play(mood: Mood) {
+    this.playing = mood
     this.recipe = compose(mood, 0.7, this.rng)
     this.t = 0
     this.from = this.last
   }
 
   /**
-   * `dt` seconds; `feel` holds the pose's mood weights, `base` the frame of the idle clips. Returns that frame with the
+   * `dt` seconds; `feel` holds the pose's mood weights and greeting, `base` the frame of the idle clips. Returns that frame with the
    * gesture over it, and what the gesture adds to palms, head and chest (all zero between gestures).
    */
-  step(dt: number, feel: Record<(typeof FELT)[number], number>, base: number[]): Sample {
+  step(dt: number, feel: Record<(typeof FELT)[number], number> & { greet?: number }, base: number[]): Sample {
     let top: (typeof FELT)[number] | null = null
     for (const m of FELT) if (feel[m] > ON && (!top || feel[m] > feel[top])) top = m
     if (this.felt && !(feel[this.felt] >= OFF)) this.felt = null
-    if (top && top !== this.felt) this.play((this.felt = top))
+    const greet = !!feel.greet
+    if (greet && !this.greeting) this.play('greet')
+    this.greeting = greet
+    // A wave is finished first: most greetings are cheerful, and joy would cut it off at once.
+    const waving = this.recipe && this.playing === 'greet'
+    if (!waving && top && top !== this.felt) this.play((this.felt = top))
     this.t += dt
     this.clock += dt
     const out = (this.last = this.layer())

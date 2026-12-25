@@ -524,6 +524,7 @@
         anger: moodAt('anger'),
         surprise: moodAt('surprise'),
         thinking: moodAt('thinking'),
+        greet: 0,
         // Elbows and knees (where the limb has one) flex and straighten.
         elbowL: bendSign('armL') * (35 + 35 * Math.sin(s * 2.1)),
         elbowR: bendSign('armR') * (35 + 35 * Math.sin(s * 2.1 + 1.2)),

@@ -32,6 +32,8 @@ export interface Pose {
   anger: number
   surprise: number
   thinking: number
+  /** 1 while a greeting is spoken (3D characters wave). */
+  greet: number
   elbowL: number
   elbowR: number
   kneeL: number
@@ -39,7 +41,7 @@ export interface Pose {
 }
 export const REST: Pose = {
   mouth: 0, wide: 0, blink: 0, armL: 0, armR: 0, legL: 0, legR: 0, sway: 0, lift: 0, joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0,
-  elbowL: 0, elbowR: 0, kneeL: 0, kneeR: 0,
+  greet: 0, elbowL: 0, elbowR: 0, kneeL: 0, kneeR: 0,
 }
 export const LIMB_ROLES = ['armL', 'armR', 'legL', 'legR'] as const
 /** The pose angle that bends each limb role at its joint. */

@@ -123,7 +123,7 @@ export class PoseGen {
    * Pose at time `t` (ms, monotonic) for the current loudness `level` (0..1). `still` (reduced motion) keeps
    * the figure in place: no sway and no gestures, but the mouth and blinking still work.
    */
-  step(t: number, level: number, still = false, shape?: { wide: number; fric: number; close?: number; ended?: number; emotion?: Emotion }): Pose {
+  step(t: number, level: number, still = false, shape?: { wide: number; fric: number; close?: number; ended?: number; emotion?: Emotion; greet?: boolean }): Pose {
     // Long frames (a hidden window) are capped so nothing jumps.
     const dt = this.last === null ? 16 : Math.min(100, Math.max(0, t - this.last))
     this.last = t
@@ -157,6 +157,7 @@ export class PoseGen {
     const pose: Pose = { ...REST, mouth: this.mouth, wide: this.wide, blink: PoseGen.blinkCurve(t - this.nextBlink) }
     for (const m of MOODS) pose[m] = this.mood[m] * this.gain[m]
     if (still) return pose
+    pose.greet = shape?.greet ? 1 : 0
     const e = this.energy
     // Arms swing outward a little with energy (armL is on the image's right, so outward is anticlockwise).
     pose.armL = clampAngle(-ARM_LIFT * e + ARM_SWING * e * this.wave(0, t))

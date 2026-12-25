@@ -13,6 +13,8 @@ export interface AvatarSentence {
   close?: number[]
   /** Mood of the sentence's text (emotion.ts); absent from older senders and for neutral text. */
   emotion?: Emotion
+  /** The sentence greets (emotion.ts isGreeting). */
+  greet?: boolean
   /** Who sent it ('chat', 'test'); `avatar://stop` from one source leaves the others playing. */
   source?: string
   /** When the main window sent the event (epoch ms); only used to measure delivery latency. */
@@ -28,6 +30,8 @@ export interface MouthSample {
   ended: number
   /** Mood of the sentence being played now (the latest one when they overlap); undefined between sentences. */
   emotion?: Emotion
+  /** The sentence being played now greets. */
+  greet?: boolean
 }
 
 /**
@@ -80,6 +84,8 @@ export class EnvelopeQueue {
       // The mood belongs to the whole sentence, so it holds through pauses inside it.
       if (s.emotion) out.emotion = s.emotion
       else delete out.emotion
+      if (s.greet) out.greet = true
+      else delete out.greet
     }
     return out
   }

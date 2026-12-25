@@ -60,6 +60,11 @@ function mood(word: string): Mood | null {
   return null
 }
 
+/** A sentence that opens with a greeting (German, English) or has a waving hand: the figure waves (gestureRecipes.ts). */
+const GREETING =
+  /^[^\p{L}]*(hallo|hi|hey|huhu|hello|servus|moin|(herzlich )?willkommen|welcome|grüß (dich|euch|gott)|guten (morgen|tag|abend)|good (morning|afternoon|evening))(?![\p{L}'-])/iu
+export const isGreeting = (text: string) => GREETING.test(text) || text.includes('👋')
+
 export function analyseEmotion(text: string): Emotion {
   const score: Record<Mood, number> = { joy: 0, sadness: 0, anger: 0, surprise: 0, thinking: 0 }
   const words = text.toLowerCase().match(/[\p{L}']+/gu) ?? []

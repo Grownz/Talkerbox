@@ -76,7 +76,7 @@ spoken replies:
   clothes that swing when you drag the window); it breathes, blinks, sways and looks at you, moves its mouth with the
   speech (the model's A, I, U, E, O mouth shapes), shows the emotions (happy, sad, angry, surprised), tilts its head
   and looks up while thinking, gestures with its arms (and with arms, head and
-  chest when a mood sets in), and shifts its weight with soft knees while its feet stay in place (models without
+  chest when a mood sets in, and a wave when it greets), and shifts its weight with soft knees while its feet stay in place (models without
   complete leg bones move as a whole). A model without expressions gets mouth,
   blink and moods under "Face parts" in Edit model: mark the eyes and the upper and lower lip on the preview. Hair and clothes move with the model's own spring bones; two sliders on the Avatar
   page (shown while a 3D character is active) make them stiffer or softer and calm them down sooner or later;

@@ -1,7 +1,7 @@
 // Sentence-by-sentence speech: streamed text in, WebAudio playback out.
 import { api, errText } from './api'
 import { avatarShown, onResync, sendToPuppet } from './avatar.svelte'
-import { moodOf, type Detector, type Emotion } from './emotion'
+import { isGreeting, moodOf, type Detector, type Emotion } from './emotion'
 import { envelope } from './envelope'
 import type { AvatarSentence } from './avatarQueue'
 import { chunkLong, speakable, SpeechText } from './sentences'
@@ -13,12 +13,13 @@ const HOP_MS = 20
 /** Crossfade of a voice change mid-sentence (s): short, but long enough not to click. */
 const FADE = 0.1
 
-type Item = { text: string; emotion: () => Emotion; cut?: Cut }
+type Item = { text: string; emotion: () => Emotion; greet?: boolean; cut?: Cut }
 /** A sentence scheduled and not yet over; `msg` is its avatar data, computed when first needed. */
 type Live = {
   buf: AudioBuffer
   at: number
   emotion: Emotion
+  greet?: boolean
   msg?: AvatarSentence
   text: string
   src: AudioBufferSourceNode
@@ -157,7 +158,9 @@ export class Speaker {
       left--
       return mood()
     }
-    this.queue.push(...chunks.map((t) => ({ text: t, emotion })))
+    const greet = isGreeting(raw)
+    // Only the first chunk carries the greeting: a pause before the next one must not wave again.
+    this.queue.push(...chunks.map((t, i) => ({ text: t, emotion, greet: greet && i === 0 })))
     this.update()
     void this.run()
   }
@@ -178,7 +181,7 @@ export class Speaker {
     try {
       while (this.queue.length && gen === this.gen) {
         const item = (this.inflight = this.queue.shift()!)
-        const { text, emotion } = item
+        const { text, emotion, greet } = item
         const switches = this.switches
         try {
           const voice = this.voice
@@ -193,7 +196,7 @@ export class Speaker {
           if (switches !== this.switches) continue
           this.synthSec = (performance.now() - t0) / 1000
           if (item.cut) this.crossfade(item.cut, buf, text)
-          else this.play(buf, emotion(), text)
+          else this.play(buf, emotion(), text, undefined, greet)
         } catch (e) {
           // A sentence cancelled by stop() (e.g. speech switched off) or by a voice change failing is no error to report.
           if (gen === this.gen && switches === this.switches) this.onError(`Speech failed: ${errText(e)}`)
@@ -218,6 +221,7 @@ export class Speaker {
       ...visemes(pcm, buf.sampleRate, HOP_MS),
       source: this.source,
       ...(e.emotion.kind !== 'neutral' && { emotion: e.emotion }),
+      ...(e.greet && { greet: true }),
     }
     return { ...e.msg, sentMs: performance.timeOrigin + performance.now() }
   }
@@ -249,7 +253,7 @@ export class Speaker {
       if (e.at > now) {
         // Not heard yet: queued again (a crossfade into it is taken back, so the sentence it cuts plays on).
         if (e.cut) this.uncut(e.cut.entry)
-        items.push({ text: e.text, emotion: () => e.emotion, cut: e.cut })
+        items.push({ text: e.text, emotion: () => e.emotion, greet: e.greet, cut: e.cut })
         e.src.onended = null
         e.src.stop()
         this.sources.delete(e.src)
@@ -303,7 +307,7 @@ export class Speaker {
     for (const s of this.activeSentences()) sendToPuppet('avatar://sentence', s)
   }
 
-  private play(buf: AudioBuffer, emotion: Emotion, text: string, cut?: Cut) {
+  private play(buf: AudioBuffer, emotion: Emotion, text: string, cut?: Cut, greet?: boolean) {
     const ctx = this.ctx!
     const src = ctx.createBufferSource()
     src.buffer = buf
@@ -319,7 +323,7 @@ export class Speaker {
     src.start(at)
     this.nextStart = at + buf.duration
     this.sources.add(src)
-    const entry: Live = { buf, at, emotion, text, src, gain, cut }
+    const entry: Live = { buf, at, emotion, greet, text, src, gain, cut }
     this.live.add(entry)
     if (avatarShown()) sendToPuppet('avatar://sentence', this.sentence(entry))
     src.onended = () => {

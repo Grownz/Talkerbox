@@ -63,3 +63,14 @@ test('arms and palms never jump, also when moods interrupt each other', () => {
   // A palm that flips is several thousand; the elbow's own twist on a fast raise stays below this.
   assert.ok(worst < 1200, `${worst}`)
 })
+
+test('a greeting waves once, and a cheerful mood does not cut the wave off', () => {
+  const p = new EmotionGestures(rng)
+  const feel = { ...calm, joy: 0.6, greet: 1 }
+  let raised = 0
+  for (let i = 0; i < 30 * 10; i++) {
+    const s = p.step(1 / 30, i < 60 ? feel : calm, base)
+    if (s.palm[0] > 0.9 && s.arms[4] > 0.5) raised++
+  }
+  assert.ok(raised > 30, `${raised}`)
+})

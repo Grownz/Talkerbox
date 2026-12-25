@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { analyseEmotion, NEUTRAL } from '../src/lib/emotion.ts'
+import { analyseEmotion, NEUTRAL, isGreeting } from '../src/lib/emotion.ts'
 
 const kind = (t: string) => analyseEmotion(t).kind
 
@@ -59,4 +59,9 @@ test('the strongest mood wins; markdown and odd input do not break it', () => {
   assert.equal(kind('Leider, schade, traurig, aber ich freue mich.'), 'sadness')
   assert.equal(kind('**Super** _toll_ `code`'), 'joy')
   assert.doesNotThrow(() => analyseEmotion('\u0000\uD83D' + 'x'.repeat(10000)))
+})
+
+test('greetings are found at the start of a sentence only', () => {
+  for (const t of ['Hallo!', 'Hi, wie geht es?', '**Guten Morgen**', '😊 Hey there', 'Herzlich willkommen.', 'Schön, dich zu sehen 👋']) assert.ok(isGreeting(t), t)
+  for (const t of ['Die Halle ist groß.', 'History matters.', 'Ich sage hallo.', 'Guten Appetit!', 'Hi-Fi is nice.']) assert.ok(!isGreeting(t), t)
 })
