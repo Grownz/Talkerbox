@@ -497,7 +497,7 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   or idle; `channels` with OpenXR face weight names; `frames`; `head` quaternions; `fps`; optional `gain`) or
   `{ "clips": [ ... ] }`. Jaw and lip shapes are dropped, so the lip sync is untouched. `src/lib/faceRigs.ts` maps the
   weights to the model's morph targets: its own ARKit/OpenXR shapes, else a mix of the artist's morphs for known kinds
-  of models (VRoid and two sample models); other models keep their mood expressions and only get the head movement.
+  of models (by VRoid and two other morph naming schemes); other models keep their mood expressions and only get the head movement.
 - **Recorded arm gestures (3D characters)**: the arms play clips read from rendered DWPose videos instead of the
   procedural swing (which 2D characters keep), speaking or not; mouth, blink and moods run on top. Idle clips follow
   each other in random order without an immediate repeat and crossfade (`src/lib/gesturePlayer.ts`); the thinking clips

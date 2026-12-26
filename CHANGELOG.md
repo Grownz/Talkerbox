@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/) (pre-1.0: minor versi
 
 ## [Unreleased]
 
+### Added
+
+- 3D characters play recorded brows, eyes, cheeks, mouth corners and head movements for each mood (VRoid models, models with ARKit or OpenXR face shapes and two other morph naming schemes; other models get the head movement only). Jaw and lips stay with the lip sync. "Face animations" on the Avatar page, or a drop on Characters, adds your own `.json` animations, also idle ones.
+- 3D characters gesture with arms, head and chest when a mood sets in, and wave when a spoken sentence greets.
+
 ### Changed
 
 - 3D models may have up to 4,096 joints in one skin, and MMD models up to 4,096 bones (before: 1,024).
