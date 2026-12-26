@@ -194,6 +194,10 @@ spoken replies:
 - **Facial expression**: brows, lids and mouth corners follow the mood of the spoken text (joy, sadness, anger,
   surprise, thinking); mark the brows as "Left brow" and "Right brow" parts for the best result. On the Avatar page an
   Expression slider sets how strong it is (0 % turns it off), with an intensity slider per emotion.
+- **Recorded faces (3D)**: VRoid models and models with ARKit ("Perfect Sync") or OpenXR face shapes play recorded
+  brows, eyes, cheeks, mouth corners and head movements for each mood, instead of the model's mood expression (an
+  expression you choose in Edit model wins). "Face animations" on the Avatar page (or a drop on Characters) adds your
+  own `.json` animations, also idle ones that play while nothing is said.
 - **Mood detection**: by default a built-in word list (German and English words, emoji, punctuation) reads the mood.
   For better results choose Gemma 4 through your Ollama (most accurate, also recognises thinking; about 7 GB of VRAM
   next to the chat model) or a local emotion encoder (runs on the CPU in the speech engine, no Ollama needed). Both

@@ -369,6 +369,10 @@ export const api = {
   /** Licence data and statistics of a 3D character. */
   avatarModelInfo: (id: string) => invoke<ModelManifest>('avatar_model_info', { id }),
   avatarLoad: (id: string) => invoke<Rig>('avatar_load', { id }),
+  /** The face animations the user added (faceClips.ts reads `data`). */
+  faceAnimList: () => invoke<{ name: string; data: string }[]>('face_anim_list'),
+  faceAnimAdd: (path: string) => invoke<void>('face_anim_add', { path }),
+  faceAnimRemove: (name: string) => invoke<void>('face_anim_remove', { name }),
   /** Id, image and createdAt stay as stored; kind is re-derived from the parts. */
   avatarSave: (rig: Rig) => invoke<Rig>('avatar_save', { rig }),
   /** Writes the character (rig, image, AI fill or 3D model) as a `.tbavatar` package to `path`. `acknowledgedRights`: the

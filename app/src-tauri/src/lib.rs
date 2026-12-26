@@ -6,6 +6,7 @@ mod discovery;
 mod download;
 mod emotion;
 mod face;
+mod faceanim;
 mod fbx;
 mod featured;
 mod hf;
@@ -1398,6 +1399,9 @@ pub fn run() {
             sam: Arc::default(),
         })
         .invoke_handler(tauri::generate_handler![
+            faceanim::face_anim_list,
+            faceanim::face_anim_add,
+            faceanim::face_anim_remove,
             get_settings,
             save_settings,
             ollama_status,

@@ -210,6 +210,10 @@
       )
         return
       for (const { path, kind } of files) {
+        if (kind === 'animation') {
+          await addAnimation(path)
+          continue
+        }
         try {
           converting = kind === 'model' && isBlend(path)
           if (kind === 'model') stage = converting ? 'blender' : 'read'
@@ -327,7 +331,7 @@
         dropOver = false
         if (!overCard(p.position) || importing) return
         const { files, skipped } = sortDrop(p.paths)
-        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm, .glb, .fbx, .blend or .pmx models, a .zip with a .pmx or .fbx model, or .tbavatar files): ${skipped.join(', ')}`)
+        if (skipped.length) onError(`Not imported (use PNG, JPEG or WebP images, .vrm, .glb, .fbx, .blend or .pmx models, a .zip with a .pmx or .fbx model, .tbavatar files, or .json face animations): ${skipped.join(', ')}`)
         if (files.length) void addFiles(files)
       }
     })
@@ -390,6 +394,44 @@
       onError(`Test failed: ${errText(e)}`)
     } finally {
       testing = false
+    }
+  }
+
+  // Face animations on top of the built-in ones: .json files of the capture tool (also dropped on the Characters card).
+  let animations = $state<{ name: string; emotions: string }[]>([])
+  async function listAnimations() {
+    const files = await api.faceAnimList()
+    const { parseAnimations, CATEGORIES } = await import('./faceClips')
+    animations = files.map(({ name, data }) => {
+      try {
+        const own = parseAnimations(JSON.parse(data))
+        return { name, emotions: CATEGORIES.filter((c) => own[c].length).map((c) => `${c} ${own[c].length}`).join(', ') }
+      } catch (e) {
+        return { name, emotions: `not usable: ${errText(e)}` }
+      }
+    })
+  }
+  onMount(() => void listAnimations().catch((e) => onError(`Reading the face animations failed: ${errText(e)}`)))
+  async function addAnimation(path: string) {
+    try {
+      await api.faceAnimAdd(path)
+      await listAnimations()
+      avatar.animRev++
+    } catch (e) {
+      onError(`Adding the animation failed: ${errText(e)}`)
+    }
+  }
+  async function chooseAnimations() {
+    const paths = await open({ title: 'Choose face animations', multiple: true, filters: [{ name: 'Face animations', extensions: ['json'] }] })
+    for (const path of paths ?? []) await addAnimation(path)
+  }
+  async function removeAnimation(name: string) {
+    try {
+      await api.faceAnimRemove(name)
+      await listAnimations()
+      avatar.animRev++
+    } catch (e) {
+      onError(`Removing the animation failed: ${errText(e)}`)
     }
   }
 
@@ -523,6 +565,20 @@
         </label>
       {/each}
     </div>
+  </details>
+  <details>
+    <summary class="label">Face animations{animations.length ? ` (${animations.length} added)` : ''}</summary>
+    <p class="help">
+      3D characters with ARKit or OpenXR face shapes, and VRoid models, play recorded faces for each mood. Add your own .json
+      files here (or drop them on Characters); files with the emotion <code>idle</code> play while nothing is said.
+    </p>
+    <button type="button" class="sm" onclick={chooseAnimations}>Add animations…</button>
+    {#each animations as a (a.name)}
+      <div class="row">
+        <span>{a.name} · {a.emotions}</span>
+        <button type="button" class="sm" title="Remove this file (Talkerbox deletes its copy; your file stays)" onclick={() => removeAnimation(a.name)}><Icon name="trash" />Remove</button>
+      </div>
+    {/each}
   </details>
   <fieldset class="mood" disabled={!settings.avatarExpression}>
     <legend class="label" id="mood-h">Mood detection</legend>

@@ -177,6 +177,15 @@
     const now = () => performance.timeOrigin + performance.now()
     const still = matchMedia('(prefers-reduced-motion: reduce)')
     const gen = new PoseGen(Math.random, performance.now())
+    // The added face animations: read on the first options and again when the list changes. The 3D code is a
+    // separate chunk, so it is only loaded when there is something to hand over.
+    let animRev: number | null = null
+    const animations = () =>
+      api.faceAnimList().then(async (files) => {
+        const { setAdded } = await import('./faceClips')
+        const bad = setAdded(files)
+        if (bad.length) console.warn(`Face animations that could not be read: ${bad.join(', ')}`)
+      }, report('Reading the face animations'))
     let raf = 0
     const budget = new FrameBudget(docked ? DOCKED_FPS : MAX_FPS)
     const meter = new FpsMeter()
@@ -233,6 +242,10 @@
         puppet.springs?.(opts.stiffness, opts.damping)
         puppet.clothes?.(opts.cloth)
         graphics()
+        if (animRev !== (opts.animRev ?? 0)) {
+          animRev = opts.animRev ?? 0
+          void animations()
+        }
         // A saved edit (new rev) reloads the same character.
         const key = opts.character ? `${opts.character}#${opts.rev ?? 0}` : 'demo'
         if (key !== shown) {

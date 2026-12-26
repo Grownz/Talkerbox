@@ -4,6 +4,9 @@
 identifier = "main-window"
 description = "Every app command; granted to the main window only."
 permissions = [
+  "allow-face-anim-list",
+  "allow-face-anim-add",
+  "allow-face-anim-remove",
   "allow-get-settings",
   "allow-save-settings",
   "allow-ollama-status",

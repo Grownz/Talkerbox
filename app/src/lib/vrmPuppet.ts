@@ -63,11 +63,13 @@ import {
   type Target,
   type Vec3,
 } from './look3d.ts'
-import { ARM_DOWN, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
+import { ARM_DOWN, MOOD_MOUTH_DUCK, MOOD_PRESETS, MOUTH_PART, MOUTH_PRESETS, THINK_LOOK_UP, armRestDown, blankPose3d, pose3d, speechEnvelope, splitMorph } from './pose3d.ts'
 import { BodyShift, FOV, FrameBudget, MAX_FPS, SHADOW_MAP, View3dError, addReach, centreOffset, dockedShadowMap, frameCamera, shadowFrustum, isBareMetal, isSoftwareRenderer, scaleSpring, springSteps, type Reach } from './view3d.ts'
 import { SWING, chainKind, chainWeights, findChains, mixWeights, springOf, surfaceGraph, zoneShape, type ChainKind, type Surface } from './swing3d.ts'
 import { MAX_DT, SoftZones, layerOf, softJoints, softScale, softWeights } from './softZones.ts'
 import { canStand, legLength, stand, type Leg } from './legIk.ts'
+import { CHANNELS, FacePlayer, type FaceFrame } from './faceClips.ts'
+import { faceBinding, morphValue, type MorphMix } from './faceRigs.ts'
 import { GesturePlayer } from './gesturePlayer.ts'
 import { EmotionGestures } from './gestureRecipes.ts'
 import { armPose } from './armPose.ts'
@@ -1135,6 +1137,26 @@ function faceExpressions(vrm: VRM, added: Map<string, THREE.Mesh[]>) {
   }
 }
 
+/** The morph targets under `root` that show the recorded faces (faceRigs.ts). */
+function faceMorphs(root: THREE.Object3D) {
+  const meshes: THREE.Mesh[] = []
+  root.traverse((o) => void ((o as THREE.Mesh).morphTargetDictionary && (o as THREE.Mesh).morphTargetInfluences && meshes.push(o as THREE.Mesh)))
+  const binding = faceBinding([...new Set(meshes.flatMap((m) => Object.keys(m.morphTargetDictionary!)))]) ?? []
+  const mixes = new Map(binding.map((b) => [b.name, b]))
+  return meshes.flatMap((m) =>
+    Object.entries(m.morphTargetDictionary!).flatMap(([name, at]) => {
+      const mix = mixes.get(name)
+      return mix ? [{ weights: m.morphTargetInfluences!, at, mix }] : []
+    }),
+  )
+}
+
+/** Turn of the eyes (radians: to the figure's left, up) from the recorded gaze; drawn irises vanish beyond about this. */
+function gaze(face: FaceFrame) {
+  const mean = (name: string) => (face[CHANNELS.indexOf(`${name}_l`)] + face[CHANNELS.indexOf(`${name}_r`)]) / 2
+  return [(mean('eyes_look_left') - mean('eyes_look_right')) * THREE.MathUtils.degToRad(10), (mean('eyes_look_up') - mean('eyes_look_down')) * THREE.MathUtils.degToRad(8)]
+}
+
 /** Contact shadow: a radial gradient on a plane under the feet, one unit wide (not the key light's shadow map, so it fades out on a transparent window). */
 function blobShadow() {
   const c = document.createElement('canvas')
@@ -1231,6 +1253,9 @@ export class VrmPuppet implements Puppet {
   private p3 = blankPose3d()
   private speech = { level: 0, hold: 0 }
   private gestures = new GesturePlayer(clips)
+  /** Recorded faces per mood (faceClips.ts) and the morph targets of this model that show them. */
+  private face = new FacePlayer()
+  private faceMorphs: { weights: number[]; at: number; mix: MorphMix }[] = []
   private emotions = new EmotionGestures()
   /** What the eyes follow: the camera, raised while thinking. */
   private look = new THREE.Object3D()
@@ -1287,6 +1312,7 @@ export class VrmPuppet implements Puppet {
     v.vrm.scene.traverse((o) => void ((o as THREE.SkinnedMesh).isSkinnedMesh || this.rest.set(o, o.matrixWorld.clone())))
     const gl = v.renderer.getContext()
     this.maxSide = Math.min(v.renderer.capabilities.maxTextureSize, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number)
+    this.faceMorphs = faceMorphs(v.vrm.scene)
     this.graphics(gfx)
     this.setLook(look)
     const c = v.renderer.domElement
@@ -1410,7 +1436,9 @@ export class VrmPuppet implements Puppet {
     if (this.v.renderer.getPixelRatio() !== this.ratio()) this.resize()
     const { vrm, camera, box, xz, offset } = this.v
     const bone = (n: Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0]) => vrm.humanoid.getNormalizedBoneNode(n)
-    const p = pose3d(pose, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
+    const moods = this.recordedMoods(pose)
+    const face = this.editor ? null : this.face.step(dt, moods.recorded, t !== 0)
+    const p = pose3d(moods.expressions, this.p3, speechEnvelope(this.speech, pose.mouth, dt))
     const em = vrm.expressionManager
     // Each target into the expression chosen for it; two targets on one expression add up (at most 1).
     const w = this.weights
@@ -1428,6 +1456,14 @@ export class VrmPuppet implements Puppet {
     this.look.position.copy(camera.position).applyAxisAngle(UP, -this.yaw)
     this.look.position.y += this.look.position.z * Math.tan(THREE.MathUtils.degToRad(p.lookUp))
     add(this.map.lookUp, p.lookUp / THINK_LOOK_UP)
+    if (face && vrm.lookAt) {
+      // The recorded gaze moves what the eyes follow (+x is the figure's left).
+      const [x, y] = gaze(face)
+      this.look.position.x += this.look.position.z * Math.tan(x)
+      this.look.position.y += this.look.position.z * Math.tan(y)
+    }
+    // Written again after vrm.update: an expression that shares a morph has reset it by then, the others stayed.
+    for (const m of this.faceMorphs) m.weights[m.at] = 0
     if (em) for (const n of this.driven) em.setValue(n, Math.min(1, w.get(n) ?? 0))
     this.arm(-1, bone('leftUpperArm'), bone('leftLowerArm'), p.armInL, p.armFwdL, p.elbowL)
     this.arm(1, bone('rightUpperArm'), bone('rightLowerArm'), p.armInR, p.armFwdR, p.elbowR)
@@ -1440,7 +1476,9 @@ export class VrmPuppet implements Puppet {
     this.gesture(g, 6, 1, bone('leftUpperArm'), bone('leftLowerArm'), bone('leftHand'), felt?.palm[1])
     const [yaw, pitch, roll] = felt ? felt.head.map(THREE.MathUtils.degToRad) : [0, 0, 0]
     const head = bone('head')
-    if (head) head.rotation.set(xz * (p.headPitch + pitch), p.headYaw + yaw, xz * (p.headRoll + roll))
+    // The recorded head movement comes on top; not with reduced motion.
+    const [fy, fp, fr] = face && t ? face.slice(CHANNELS.length).map(THREE.MathUtils.degToRad) : [0, 0, 0]
+    if (head) head.rotation.set(xz * (p.headPitch + pitch + fp), p.headYaw + yaw + fy, xz * (p.headRoll + roll + fr))
     // Breathing at 0.25 Hz; `t` is 0 with reduced motion, which holds the figure still.
     const breath = t ? Math.sin((t / 1000) * Math.PI * 0.5) : 0
     const { legs } = this.v
@@ -1466,11 +1504,40 @@ export class VrmPuppet implements Puppet {
       vrm.scene.position.set(offset.x + this.shift.x, this.shift.y + up, offset.z)
     }
     vrm.update(dt)
+    if (face) this.showFace(face, p.blink, pose.mouth)
     this.v.soft.update(dt, legs ? this.shift.x - this.moved[0] : 0, legs ? this.shift.y - this.moved[1] : 0)
     // With reduced motion (`t` 0) nothing would move the clothes: they stay skinned.
     this.dress(t && this.clothOn ? this.settings.cloth : undefined, now)
     this.cloth?.frame(dt)
     this.draw()
+  }
+
+  /**
+   * Who shows each mood: the recorded face, or (`expressions`) the model's expression. A recording replaces the
+   * expression where the model has shapes for it; an expression chosen in Edit model (or none) keeps the recording out.
+   */
+  private recordedMoods(pose: Pose) {
+    const expressions = { ...pose }
+    const recorded = { ...pose }
+    if (!this.editor && this.faceMorphs.length)
+      for (const [mood, preset] of Object.entries(MOOD_PRESETS) as [keyof typeof MOOD_PRESETS, Target][]) {
+        if (this.settings.map[preset] !== undefined) recorded[mood] = 0
+        else if (this.face.has(mood)) expressions[mood] = 0
+      }
+    return { expressions, recorded }
+  }
+
+  /** Adds the recorded face to the morph targets. The mouth corners give way to the open mouth, the lids to a blink. */
+  private showFace(face: FaceFrame, blink: number, mouth: number) {
+    const bySpeech = 1 - MOOD_MOUTH_DUCK * Math.min(1, Math.max(0, mouth))
+    const frame = face.map((v, i) => {
+      const name = CHANNELS[i] ?? ''
+      if (/^(lip_|dimpler)/.test(name)) return v * bySpeech
+      if (name.startsWith('eyes_closed')) return v * (1 - blink)
+      // With lookAt the recorded gaze has moved the eyes already.
+      return name.startsWith('eyes_look') && this.v.vrm.lookAt ? 0 : v
+    })
+    for (const m of this.faceMorphs) m.weights[m.at] = Math.min(1, m.weights[m.at] + morphValue(m.mix, frame))
   }
 
   /** Starts, checks and ends the simulated clothes. */

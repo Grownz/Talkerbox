@@ -163,6 +163,7 @@
     cloth: settings?.avatarCloth ?? true,
     character: settings?.avatarActive ?? null,
     rev: avatar.rev,
+    animRev: avatar.animRev,
   })
 
   // Docking state is changed by the avatar switch, the window's dock button and undocking; it is restored at start.

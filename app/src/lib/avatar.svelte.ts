@@ -30,6 +30,8 @@ export interface AvatarOptions {
   character: string | null
   /** Bumped when a saved character changes, so the puppet reloads it. */
   rev: number
+  /** Bumped when face animations are added or removed. */
+  animRev?: number
 }
 
 /**
@@ -37,7 +39,7 @@ export interface AvatarOptions {
  * `docked`: the avatar is shown in the main window's sidebar instead (App.svelte keeps `settings.avatarDocked` in sync).
  * `rev` is bumped after a character is saved (see AvatarOptions.rev).
  */
-export const avatar = $state({ open: false, docked: false, rev: 0 })
+export const avatar = $state({ open: false, docked: false, rev: 0, animRev: 0 })
 
 /** The avatar is shown somewhere (window or sidebar), so speech should send it mouth data. */
 export const avatarShown = () => avatar.open || avatar.docked

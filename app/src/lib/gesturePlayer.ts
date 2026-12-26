@@ -16,8 +16,8 @@ export const FADE = 1.2
 const smoothstep = (t: number) => t * t * (3 - 2 * t)
 const mix = (a: Frame, b: Frame, k: number) => a.map((v, i) => v + (b[i] - v) * k)
 
-/** One endless sequence over `clips`. */
-class Track {
+/** One endless sequence over `clips` (also the recorded faces, faceClips.ts). */
+export class Track {
   private cur = -1
   private next = -1
   /** Seconds into the current clip. */

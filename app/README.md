@@ -491,6 +491,13 @@ separate TTS sidecar in `../tts-sidecar` (Kokoro ONNX or Kartoffel TinyVoca).
   function it replaces in three's shader chunk; the default type is not touched. `src/lib/skinHair3d.ts` (skin glow, hair
   highlight) finds materials by name (`materialKind`) and adds light in their shaders through `onBeforeCompile`, and
   `restore` puts the materials back. Tests check that these changes still fit the shaders of three.js and three-vrm.
+- **Recorded faces (3D characters)**: `src/lib/faceClips.ts` plays `faceClips.json` (made from the capture tool's saved
+  animations with `node scripts/face-clips.ts <folder>`, neutral start and end cut off) plus the files the user added
+  (`faceanim.rs`, `<data dir>/animations`). A file is one animation (`emotion` joy, sadness, anger, surprise, thinking
+  or idle; `channels` with OpenXR face weight names; `frames`; `head` quaternions; `fps`; optional `gain`) or
+  `{ "clips": [ ... ] }`. Jaw and lip shapes are dropped, so the lip sync is untouched. `src/lib/faceRigs.ts` maps the
+  weights to the model's morph targets: its own ARKit/OpenXR shapes, else a mix of the artist's morphs for known kinds
+  of models (VRoid and two sample models); other models keep their mood expressions and only get the head movement.
 - **Recorded arm gestures (3D characters)**: the arms play clips read from rendered DWPose videos instead of the
   procedural swing (which 2D characters keep), speaking or not; mouth, blink and moods run on top. Idle clips follow
   each other in random order without an immediate repeat and crossfade (`src/lib/gesturePlayer.ts`); the thinking clips
